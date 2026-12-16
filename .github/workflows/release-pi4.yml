@@ -175,8 +175,14 @@ jobs:
       - name: Upload GitHub Pages APT artifact
         uses: actions/upload-pages-artifact@v3
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: ./apt-repo
+
+      - name: Wait for artifact indexing
+        run: sleep 5
 
       - name: Deploy APT repository to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
