@@ -2358,6 +2358,13 @@
       $('ctl-volume').value = rx.volume;
       $('val-volume').textContent = `${Math.round(rx.volume * 100)}%`;
     }
+    if (typeof rx.audio_gain_db === 'number' && $('ctl-audio-gain')) {
+      const g = Math.round(rx.audio_gain_db);
+      $('ctl-audio-gain').value = g;
+      $('val-audio-gain').textContent = g > 0 ? `+${g} dB` : '0 dB';
+    }
+    if (typeof rx.voice_enhance === 'boolean' && $('ctl-voice-enhance')) $('ctl-voice-enhance').checked = rx.voice_enhance;
+    if (typeof rx.audio_comp === 'boolean' && $('ctl-audio-comp')) $('ctl-audio-comp').checked = rx.audio_comp;
     if (typeof rx.squelch_db === 'number') {
       $('ctl-squelch').value = rx.squelch_db;
       $('val-squelch').textContent = rx.squelch_db <= -118 ? 'OFF' : `${Math.round(rx.squelch_db)} dB`;
@@ -2756,6 +2763,13 @@
   };
 
   $('ctl-volume').oninput = (e) => { const v = Number(e.target.value); $('val-volume').textContent = `${Math.round(v * 100)}%`; sendJson({ type: 'audio', volume: v }); };
+  if ($('ctl-audio-gain')) $('ctl-audio-gain').oninput = (e) => {
+    const g = Number(e.target.value);
+    $('val-audio-gain').textContent = g > 0 ? `+${g} dB` : '0 dB';
+    sendJson({ type: 'audio', audio_gain_db: g });
+  };
+  if ($('ctl-voice-enhance')) $('ctl-voice-enhance').onchange = (e) => sendJson({ type: 'audio', voice_enhance: e.target.checked });
+  if ($('ctl-audio-comp')) $('ctl-audio-comp').onchange = (e) => sendJson({ type: 'audio', audio_comp: e.target.checked });
   $('ctl-squelch').oninput = (e) => { const v = Number(e.target.value); $('val-squelch').textContent = v <= -118 ? 'OFF' : `${v} dB`; sendJson({ type: 'audio', squelch_db: v }); };
   $('ctl-lowcut').oninput = (e) => { state.lowCutHz = Number(e.target.value); updateFilterLabels(); sendJson({ type: 'filter', low_cut_hz: state.lowCutHz, high_cut_hz: state.highCutHz }); drawRuler(); };
   $('ctl-highcut').oninput = (e) => { state.highCutHz = Number(e.target.value); updateFilterLabels(); sendJson({ type: 'filter', low_cut_hz: state.lowCutHz, high_cut_hz: state.highCutHz }); drawRuler(); };

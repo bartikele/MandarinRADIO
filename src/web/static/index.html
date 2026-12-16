@@ -598,6 +598,11 @@
               <input id="ctl-volume" type="range" min="0" max="1.5" step="0.02" value="0.75" />
               <span id="val-volume" class="tnum">75%</span>
             </div>
+            <div class="slider-row" title="Cyfrowe wzmocnienie cichych stacji NFM / DMR / SSB (0 do +24 dB)">
+              <label>Wzmocnienie</label>
+              <input id="ctl-audio-gain" type="range" min="0" max="24" step="1" value="0" />
+              <span id="val-audio-gain" class="tnum">0 dB</span>
+            </div>
             <div class="slider-row">
               <label>Squelch</label>
               <input id="ctl-squelch" type="range" min="-120" max="-10" step="1" value="-120" />
@@ -614,6 +619,8 @@
               <span id="val-highcut" class="tnum">+110.0 kHz</span>
             </div>
             <div class="toggle-row">
+              <label class="chk" title="Korekcja głosu DMR (De-Robotizer) i klarowność mowy NFM/SSB"><input id="ctl-voice-enhance" type="checkbox" checked /> Procesor mowy</label>
+              <label class="chk" title="Kompresor dynamiki / wyrównywacz głośności z miękkim limiterem"><input id="ctl-audio-comp" type="checkbox" checked /> Kompresor</label>
               <label class="chk"><input id="ctl-agc" type="checkbox" checked /> AGC</label>
               <label class="chk"><input id="ctl-nr" type="checkbox" /> Redukcja szumu</label>
               <label class="inline-select">De-emph

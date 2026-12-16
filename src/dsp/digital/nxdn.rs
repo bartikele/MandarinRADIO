@@ -9,11 +9,13 @@
 //! - Exact NXDN `nW/nX/nY/nZ` AMBE+2 deinterleave -> `blip25-vocoder::halfrate::frame::decode_code_vectors`
 //!   -> `Vocoder(Rate::HalfRate2450x2450)` + Classical enhancement -> 48 kHz audio!
 
-use blip25_vocoder::enhancement::EnhancementMode;
 use blip25_vocoder::halfrate::frame::decode_code_vectors;
 use blip25_vocoder::vocoder::{FrameStatus, Rate, Vocoder, FRAME_SAMPLES};
 
-use super::voice_common::{dibit_to_symbol, symbol_to_dibit, RrcFilter, VoiceAudioOut};
+use super::voice_common::{
+    dibit_to_symbol, symbol_to_dibit, warm_vocoder_enhancement, RrcFilter, VoiceAudioOut,
+    VoiceAudioParams,
+};
 use super::DigitalMessage;
 
 const FSW_SYMS: usize = 10; // 20-bit NXDN Frame Sync Word = 0xCDF59
@@ -242,7 +244,7 @@ impl NxdnDecoder {
     pub fn new() -> Self {
         let (fsw_tmpl, fsw_mean, fsw_var) = build_fsw_template();
         let mut vocoder = Vocoder::new(Rate::HalfRate2450x2450);
-        vocoder.set_enhancement(EnhancementMode::Classical(Default::default()));
+        vocoder.set_enhancement(warm_vocoder_enhancement());
         Self {
             fsw_tmpl,
             fsw_mean,
@@ -274,7 +276,7 @@ impl NxdnDecoder {
     pub fn process(
         &mut self,
         disc_48k: &[f32],
-        volume: f32,
+        audio: VoiceAudioParams,
         out_msgs: &mut Vec<DigitalMessage>,
     ) -> Vec<i16> {
         for &raw_s in disc_48k {
@@ -298,7 +300,7 @@ impl NxdnDecoder {
             }
             self.sample_idx += 1;
         }
-        self.audio_out.drain_48k(disc_48k.len(), volume)
+        self.audio_out.drain_48k(disc_48k.len(), audio)
     }
 
     fn decode_nxdn_frame(
@@ -479,7 +481,7 @@ mod tests {
         let mut msgs = Vec::new();
         let mut all_pcm = Vec::new();
         for chunk in stream.chunks(1536) {
-            all_pcm.extend_from_slice(&dec.process(chunk, 1.0, &mut msgs));
+            all_pcm.extend_from_slice(&dec.process(chunk, VoiceAudioParams::default(), &mut msgs));
         }
 
         assert!(dec.is_synced(), "NxdnDecoder failed to lock on NXDN48 FSW!");

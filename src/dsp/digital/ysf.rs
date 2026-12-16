@@ -11,13 +11,15 @@
 //! - Frame Sync: 20 symbols (`0xD471C9634D`) + FICH (200 bits: 20×5 deinterleave + Viterbi K=5 +
 //!   4× Golay(24,12) + CRC16-CCITT).
 
-use blip25_vocoder::enhancement::EnhancementMode;
 use blip25_vocoder::fec::golay_24_12_decode;
 use blip25_vocoder::fullrate::frame as fullrate_frame;
 use blip25_vocoder::halfrate::frame as halfrate_frame;
 use blip25_vocoder::vocoder::{FrameStatus, Rate, Vocoder, FRAME_SAMPLES};
 
-use super::voice_common::{dibit_to_symbol, symbol_to_dibit, RrcFilter, VoiceAudioOut};
+use super::voice_common::{
+    dibit_to_symbol, symbol_to_dibit, warm_vocoder_enhancement, RrcFilter, VoiceAudioOut,
+    VoiceAudioParams,
+};
 use super::DigitalMessage;
 
 const SAMPLES_PER_SYM: usize = 10; // 48,000 / 4,800
@@ -158,9 +160,9 @@ impl YsfDecoder {
     pub fn new() -> Self {
         let (tmpl, tmpl_mean, tmpl_var) = build_ysf_sync_template();
         let mut vocoder_hr = Vocoder::new(Rate::HalfRate2450x2450);
-        vocoder_hr.set_enhancement(EnhancementMode::Classical(Default::default()));
+        vocoder_hr.set_enhancement(warm_vocoder_enhancement());
         let mut vocoder_fr = Vocoder::new(Rate::FullRate7200x4400);
-        vocoder_fr.set_enhancement(EnhancementMode::Classical(Default::default()));
+        vocoder_fr.set_enhancement(warm_vocoder_enhancement());
         Self {
             rrc: RrcFilter::new(SAMPLES_PER_SYM, 0.2, 4),
             tmpl,
@@ -254,7 +256,7 @@ impl YsfDecoder {
     pub fn process(
         &mut self,
         disc_48k: &[f32],
-        volume: f32,
+        audio: VoiceAudioParams,
         out_msgs: &mut Vec<DigitalMessage>,
     ) -> Vec<i16> {
         for &raw_s in disc_48k {
@@ -307,7 +309,7 @@ impl YsfDecoder {
 
             self.sample_idx += 1;
         }
-        self.audio_out.drain_48k(disc_48k.len(), volume)
+        self.audio_out.drain_48k(disc_48k.len(), audio)
     }
 
     fn decode_ysf_frame(&mut self, dibits: &[u8; 460], out_msgs: &mut Vec<DigitalMessage>) {
@@ -911,7 +913,7 @@ mod tests {
         let mut msgs = Vec::new();
         let mut all_pcm = Vec::new();
         for chunk in stream.chunks(1536) {
-            all_pcm.extend_from_slice(&dec.process(chunk, 1.0, &mut msgs));
+            all_pcm.extend_from_slice(&dec.process(chunk, VoiceAudioParams::default(), &mut msgs));
         }
 
         assert!(dec.is_synced(), "YsfDecoder failed to lock on YSF FS!");

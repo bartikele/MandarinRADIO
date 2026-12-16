@@ -8,10 +8,12 @@
 //! - Soft-decision LLR extraction of all **9 × 144-bit IMBE frames** per LDU1/LDU2 ->
 //!   `blip25-vocoder` `Rate::FullRate7200x4400` + Classical enhancement -> 48 kHz audio.
 
-use blip25_vocoder::enhancement::EnhancementMode;
 use blip25_vocoder::vocoder::{Rate, Vocoder, FRAME_SAMPLES};
 
-use super::voice_common::{dibit_to_symbol, symbol_to_dibit, symbol_to_soft_pair, RrcFilter, VoiceAudioOut};
+use super::voice_common::{
+    dibit_to_symbol, symbol_to_dibit, symbol_to_soft_pair, warm_vocoder_enhancement, RrcFilter,
+    VoiceAudioOut, VoiceAudioParams,
+};
 use super::DigitalMessage;
 
 const SAMPLES_PER_SYM: usize = 10; // 48,000 / 4,800
@@ -90,7 +92,7 @@ pub struct P25Decoder {
 impl P25Decoder {
     pub fn new() -> Self {
         let mut vocoder = Vocoder::new(Rate::FullRate7200x4400);
-        vocoder.set_enhancement(EnhancementMode::Classical(Default::default()));
+        vocoder.set_enhancement(warm_vocoder_enhancement());
         Self {
             rrc: RrcFilter::new(SAMPLES_PER_SYM, 0.2, 4),
             tmpl: build_p25_sync_template(),
@@ -172,7 +174,7 @@ impl P25Decoder {
     pub fn process(
         &mut self,
         disc_48k: &[f32],
-        volume: f32,
+        audio: VoiceAudioParams,
         out_msgs: &mut Vec<DigitalMessage>,
     ) -> Vec<i16> {
         for &raw_s in disc_48k {
@@ -203,7 +205,7 @@ impl P25Decoder {
             self.sample_idx += 1;
         }
 
-        self.audio_out.drain_48k(disc_48k.len(), volume)
+        self.audio_out.drain_48k(disc_48k.len(), audio)
     }
 
     fn commit_sync(&mut self) {
@@ -556,7 +558,7 @@ mod tests {
         let mut msgs = Vec::new();
         let mut all_pcm = Vec::new();
         for chunk in stream.chunks(1536) {
-            all_pcm.extend_from_slice(&dec.process(chunk, 1.0, &mut msgs));
+            all_pcm.extend_from_slice(&dec.process(chunk, VoiceAudioParams::default(), &mut msgs));
         }
 
         assert!(dec.is_synced(), "P25Decoder failed to lock on Frame Sync!");

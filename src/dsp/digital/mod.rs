@@ -222,7 +222,7 @@ impl DigitalEngine {
         baseband_iq: &[Complex32],
         raw_iq_u8: &[u8],
         raw_sample_rate: u32,
-        volume: f32,
+        audio: voice_common::VoiceAudioParams,
     ) -> (Vec<DigitalMessage>, Option<Vec<i16>>) {
         let mut msgs = Vec::new();
         if let Some(m) = self.set_mode(mode) {
@@ -245,22 +245,22 @@ impl DigitalEngine {
             }
             DemodMode::Dmr => {
                 // Always replace raw 4FSK discriminator buzzing with decoded AMBE+2 voice (or clean silence when idle!)
-                native_audio = Some(self.dmr.process(&demod.audio_f32, volume, &mut msgs));
+                native_audio = Some(self.dmr.process(&demod.audio_f32, audio, &mut msgs));
             }
             DemodMode::P25 => {
-                native_audio = Some(self.p25.process(&demod.audio_f32, volume, &mut msgs));
+                native_audio = Some(self.p25.process(&demod.audio_f32, audio, &mut msgs));
             }
             DemodMode::Nxdn => {
-                native_audio = Some(self.nxdn.process(&demod.audio_f32, volume, &mut msgs));
+                native_audio = Some(self.nxdn.process(&demod.audio_f32, audio, &mut msgs));
             }
             DemodMode::Ysf => {
-                native_audio = Some(self.ysf.process(&demod.audio_f32, volume, &mut msgs));
+                native_audio = Some(self.ysf.process(&demod.audio_f32, audio, &mut msgs));
             }
             DemodMode::M17 => {
-                native_audio = Some(self.m17.process(&demod.audio_f32, volume, &mut msgs));
+                native_audio = Some(self.m17.process(&demod.audio_f32, audio, &mut msgs));
             }
             DemodMode::DStar => {
-                native_audio = Some(self.dstar.process(&demod.audio_f32, volume, &mut msgs));
+                native_audio = Some(self.dstar.process(&demod.audio_f32, audio, &mut msgs));
             }
             DemodMode::Cw => {
                 self.cw.process(&demod.audio_f32, &mut msgs);

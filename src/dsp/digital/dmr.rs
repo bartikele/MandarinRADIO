@@ -13,14 +13,12 @@
 //!   Golay(24,12) + Golay(23,12) + PN scrambling + MBE synthesis + Classical enhancement)
 //! - Jitter-buffered 8 kHz -> 48 kHz upsampling with 3.4 kHz LPF and smooth fade-in/out (zero 60 ms chops!)
 
-use blip25_vocoder::enhancement::EnhancementMode;
 use blip25_vocoder::vocoder::{Rate, Vocoder, FRAME_SAMPLES};
-use std::collections::VecDeque;
 use std::f32::consts::PI;
 
+use super::voice_common::{warm_vocoder_enhancement, VoiceAudioOut, VoiceAudioParams};
 use super::DigitalMessage;
 
-const SAMPLE_RATE: f32 = 48_000.0;
 const SAMPLES_PER_SYM: usize = 10; // Exact 48,000 / 4,800 = 10 samples/symbol
 const BURST_SYMS: usize = 132; // 264 bits = 54 left + 24 sync/emb + 54 right
 const SYNC_SYMS: usize = 24; // 48 bits
@@ -188,43 +186,6 @@ impl RrcFilter {
     }
 }
 
-/// 2-pole Butterworth 3.4 kHz audio low-pass at 48 kHz for crisp 8->48 kHz upsampling.
-struct AudioLpf48k {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: f32,
-    z2: f32,
-}
-
-impl AudioLpf48k {
-    fn new(cutoff_hz: f32) -> Self {
-        let w0 = 2.0 * PI * cutoff_hz / SAMPLE_RATE;
-        let (s, c) = w0.sin_cos();
-        let alpha = s / (2.0 * 0.70710678);
-        let a0 = 1.0 + alpha;
-        Self {
-            b0: ((1.0 - c) * 0.5) / a0,
-            b1: (1.0 - c) / a0,
-            b2: ((1.0 - c) * 0.5) / a0,
-            a1: (-2.0 * c) / a0,
-            a2: (1.0 - alpha) / a0,
-            z1: 0.0,
-            z2: 0.0,
-        }
-    }
-
-    #[inline]
-    fn process(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
-        y
-    }
-}
-
 struct PendingBurst {
     /// Absolute sample index at which symbol 131 (end of burst) arrives in the RRC stream
     end_sample: u64,
@@ -259,7 +220,7 @@ struct SlotState {
 impl SlotState {
     fn new() -> Self {
         let mut vocoder = Vocoder::new(Rate::HalfRate3600x2450);
-        vocoder.set_enhancement(EnhancementMode::Classical(Default::default()));
+        vocoder.set_enhancement(warm_vocoder_enhancement());
         Self {
             vocoder,
             active_until_sample: 0,
@@ -293,11 +254,8 @@ pub struct DmrDecoder {
     active_slot: usize,
     slot_phase_anchor: Option<u64>,
 
-    // Upsampler 8 kHz -> 48 kHz + jitter-buffered output queue (eliminates 60 ms silence chops!)
-    prev_8k: f32,
-    lpf_48k: AudioLpf48k,
-    audio_out_q: VecDeque<f32>,
-    audio_primed: bool,
+    // Cubic 8 kHz -> 48 kHz upsampler + 4th-order LPF + toggleable De-Robotizer EQ & Compressor
+    audio_out: VoiceAudioOut,
     last_sync_sample: u64,
 }
 
@@ -319,10 +277,7 @@ impl DmrDecoder {
             slots: [SlotState::new(), SlotState::new()],
             active_slot: 0,
             slot_phase_anchor: None,
-            prev_8k: 0.0,
-            lpf_48k: AudioLpf48k::new(3400.0),
-            audio_out_q: VecDeque::with_capacity(16384),
-            audio_primed: false,
+            audio_out: VoiceAudioOut::new(40),
             last_sync_sample: 0,
         }
     }
@@ -340,8 +295,7 @@ impl DmrDecoder {
             s.color_code = None;
         }
         self.slot_phase_anchor = None;
-        self.audio_out_q.clear();
-        self.audio_primed = false;
+        self.audio_out.reset();
         self.last_sync_sample = 0;
     }
 
@@ -400,7 +354,7 @@ impl DmrDecoder {
     pub fn process(
         &mut self,
         disc_48k: &[f32],
-        volume: f32,
+        audio: VoiceAudioParams,
         out_msgs: &mut Vec<DigitalMessage>,
     ) -> Vec<i16> {
         for &raw_s in disc_48k {
@@ -432,33 +386,7 @@ impl DmrDecoder {
             self.sample_idx += 1;
         }
 
-        // Jitter pre-buffer: wait for 40 ms (1920 samples) before draining so 60 ms DMR bursts
-        // play continuously across 32 ms WebSocket blocks with ZERO 4 ms silence gaps!
-        if !self.audio_primed && self.audio_out_q.len() >= 1920 {
-            self.audio_primed = true;
-        }
-
-        let gain = (volume * 1.55).clamp(0.0, 3.2);
-        let mut pcm_out = Vec::with_capacity(disc_48k.len());
-        for _ in 0..disc_48k.len() {
-            if self.audio_primed {
-                if let Some(v) = self.audio_out_q.pop_front() {
-                    let scaled = (v * gain).clamp(-32768.0, 32767.0) as i16;
-                    pcm_out.push(scaled);
-                } else {
-                    self.audio_primed = false;
-                    pcm_out.push(0);
-                }
-            } else {
-                pcm_out.push(0);
-            }
-        }
-        // Keep latency tight (max ~240 ms queued)
-        if self.audio_out_q.len() > 11_520 {
-            let drop_n = self.audio_out_q.len() - 3_840;
-            self.audio_out_q.drain(0..drop_n);
-        }
-        pcm_out
+        self.audio_out.drain_48k(disc_48k.len(), audio)
     }
 
     fn scan_sync_at(&mut self, end_sync_idx: u64) {
@@ -739,7 +667,7 @@ impl DmrDecoder {
                     total_fec_errs += epst as u16;
                 }
                 if emit_audio {
-                    self.push_8k_upsampled_48k(&pcm_8k);
+                    self.audio_out.push_8k(&pcm_8k);
                 }
             }
         }
@@ -779,22 +707,6 @@ impl DmrDecoder {
                 ));
             }
         }
-    }
-
-    /// Upsamples 160 samples @ 8 kHz -> 960 samples @ 48 kHz (6x linear interpolation + 3.4 kHz Butterworth LPF).
-    fn push_8k_upsampled_48k(&mut self, pcm_8k: &[i16; FRAME_SAMPLES]) {
-        let mut prev = self.prev_8k;
-        for &s16 in pcm_8k {
-            let cur = s16 as f32;
-            let step = (cur - prev) / 6.0;
-            for k in 1..=6 {
-                let interp = prev + step * (k as f32);
-                let filtered = self.lpf_48k.process(interp);
-                self.audio_out_q.push_back(filtered);
-            }
-            prev = cur;
-        }
-        self.prev_8k = prev;
     }
 }
 
@@ -1035,7 +947,7 @@ mod tests {
         let mut msgs = Vec::new();
         let mut all_pcm = Vec::new();
         for chunk in stream.chunks(1536) {
-            let pcm = dec.process(chunk, 1.0, &mut msgs);
+            let pcm = dec.process(chunk, VoiceAudioParams::default(), &mut msgs);
             all_pcm.extend_from_slice(&pcm);
         }
 
@@ -1124,7 +1036,7 @@ mod tests {
         let mut msgs = Vec::new();
         let mut all_pcm = Vec::new();
         for chunk in stream.chunks(1536) {
-            all_pcm.extend_from_slice(&dec.process(chunk, 1.0, &mut msgs));
+            all_pcm.extend_from_slice(&dec.process(chunk, VoiceAudioParams::default(), &mut msgs));
         }
 
         assert!(dec.is_synced(), "DmrDecoder failed to lock on DMO Voice TS2!");

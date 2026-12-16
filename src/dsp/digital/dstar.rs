@@ -9,12 +9,11 @@
 //!   D-STAR AMBE-2400 parameter remap (`b0..b8`) -> `blip25-vocoder` MBE synthesis + Classical enhancement
 //! - Slow-Data descrambler (`0x70, 0x4F, 0x93`) extracting 20-char D-STAR text messages and callsigns!
 
-use blip25_vocoder::enhancement::EnhancementMode;
 use blip25_vocoder::halfrate::frame::decode_code_vectors;
 use blip25_vocoder::halfrate::priority::prioritize;
 use blip25_vocoder::vocoder::{FrameStatus, Rate, Vocoder, FRAME_SAMPLES};
 
-use super::voice_common::VoiceAudioOut;
+use super::voice_common::{warm_vocoder_enhancement, VoiceAudioOut, VoiceAudioParams};
 use super::DigitalMessage;
 
 const SAMPLES_PER_BIT: usize = 10; // 48,000 / 4,800 bps
@@ -155,7 +154,7 @@ pub struct DStarDecoder {
 impl DStarDecoder {
     pub fn new() -> Self {
         let mut vocoder = Vocoder::new(Rate::HalfRate2450x2450);
-        vocoder.set_enhancement(EnhancementMode::Classical(Default::default()));
+        vocoder.set_enhancement(warm_vocoder_enhancement());
         Self {
             gauss: GaussianFilter::new(),
             tmpl: build_dstar_sync(),
@@ -231,7 +230,7 @@ impl DStarDecoder {
     pub fn process(
         &mut self,
         disc_48k: &[f32],
-        volume: f32,
+        audio: VoiceAudioParams,
         out_msgs: &mut Vec<DigitalMessage>,
     ) -> Vec<i16> {
         for &raw_s in disc_48k {
@@ -267,7 +266,7 @@ impl DStarDecoder {
 
             self.sample_idx += 1;
         }
-        self.audio_out.drain_48k(disc_48k.len(), volume)
+        self.audio_out.drain_48k(disc_48k.len(), audio)
     }
 
     fn commit_sync(&mut self, out_msgs: &mut Vec<DigitalMessage>) {
@@ -602,7 +601,7 @@ mod tests {
         let mut msgs = Vec::new();
         let mut all_pcm = Vec::new();
         for chunk in stream.chunks(1536) {
-            all_pcm.extend_from_slice(&dec.process(chunk, 1.0, &mut msgs));
+            all_pcm.extend_from_slice(&dec.process(chunk, VoiceAudioParams::default(), &mut msgs));
         }
 
         assert!(dec.is_synced(), "DStarDecoder failed to lock on D-STAR Voice Sync!");

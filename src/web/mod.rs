@@ -34,6 +34,7 @@ use crate::dsp::{
     digital::{
         external::probe_all_decoders,
         sstv::{SstvDecodedImage, SstvOutput},
+        voice_common::VoiceAudioParams,
         DigitalEngine, DigitalMessage,
     },
     tone::{CTCSS_TONES, DCS_CODES},
@@ -75,6 +76,9 @@ pub struct SharedReceiverState {
     pub high_cut_hz: f32,
     pub squelch_db: f32,
     pub volume: f32,
+    pub audio_gain_db: f32,
+    pub voice_enhance: bool,
+    pub audio_comp: bool,
     pub agc_enabled: bool,
     pub nr_enabled: bool,
     pub deemphasis_us: f32,
@@ -104,6 +108,9 @@ impl SharedReceiverState {
             high_cut_hz: cfg.last_high_cut_hz,
             squelch_db: cfg.last_squelch_db,
             volume: cfg.last_volume,
+            audio_gain_db: cfg.last_audio_gain_db.clamp(0.0, 24.0),
+            voice_enhance: cfg.last_voice_enhance,
+            audio_comp: cfg.last_audio_comp,
             agc_enabled: cfg.last_agc,
             nr_enabled: cfg.last_nr,
             deemphasis_us: cfg.last_deemphasis_us,
@@ -141,6 +148,9 @@ impl SharedReceiverState {
             deemphasis_us: self.deemphasis_us,
             agc_enabled: self.agc_enabled,
             volume: self.volume,
+            audio_gain_db: self.audio_gain_db,
+            voice_enhance: self.voice_enhance,
+            audio_comp: self.audio_comp,
             nr_enabled: self.nr_enabled,
             fm_enhance: self.fm_enhance,
             fm_dehiss: self.fm_dehiss,
@@ -161,6 +171,9 @@ impl SharedReceiverState {
         cfg.last_high_cut_hz = self.high_cut_hz;
         cfg.last_squelch_db = self.squelch_db;
         cfg.last_volume = self.volume;
+        cfg.last_audio_gain_db = self.audio_gain_db;
+        cfg.last_voice_enhance = self.voice_enhance;
+        cfg.last_audio_comp = self.audio_comp;
         cfg.last_agc = self.agc_enabled;
         cfg.last_nr = self.nr_enabled;
         cfg.last_deemphasis_us = self.deemphasis_us;
@@ -1183,6 +1196,9 @@ enum ClientMsg {
     Audio {
         squelch_db: Option<f32>,
         volume: Option<f32>,
+        audio_gain_db: Option<f32>,
+        voice_enhance: Option<bool>,
+        audio_comp: Option<bool>,
         agc: Option<bool>,
         nr: Option<bool>,
         deemphasis_us: Option<f32>,
@@ -1606,13 +1622,19 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     let _ = dsp_out_tx.try_send(Message::Text(log_payload.to_string().into()));
                 }
             }
+            let voice_audio = VoiceAudioParams {
+                volume: params.volume,
+                audio_gain_db: params.audio_gain_db,
+                voice_enhance: params.voice_enhance,
+                audio_comp: params.audio_comp,
+            };
             let (dig_msgs, ext_pcm) = digital.process(
                 params.mode,
                 &out,
                 &baseband_buf,
                 &block.samples,
                 block.sample_rate,
-                params.volume,
+                voice_audio,
             );
 
             for msg in dig_msgs {
@@ -1780,6 +1802,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 Ok(ClientMsg::Audio {
                     squelch_db,
                     volume,
+                    audio_gain_db,
+                    voice_enhance,
+                    audio_comp,
                     agc,
                     nr,
                     deemphasis_us,
@@ -1802,6 +1827,18 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         }
                         if let Some(v) = volume {
                             p.volume = v;
+                            shared_changed = true;
+                        }
+                        if let Some(g) = audio_gain_db {
+                            p.audio_gain_db = g.clamp(0.0, 24.0);
+                            shared_changed = true;
+                        }
+                        if let Some(ve) = voice_enhance {
+                            p.voice_enhance = ve;
+                            shared_changed = true;
+                        }
+                        if let Some(ac) = audio_comp {
+                            p.audio_comp = ac;
                             shared_changed = true;
                         }
                         if let Some(a) = agc {

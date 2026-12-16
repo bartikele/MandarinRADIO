@@ -11,7 +11,7 @@ use codec2::{Codec2, Codec2Mode};
 use m17core::modem::{Demodulator as M17ModemDemod, SoftDemodulator};
 use m17core::protocol::{DataType, EncryptionType, Frame as M17Frame, LichCollection, LsfFrame};
 
-use super::voice_common::VoiceAudioOut;
+use super::voice_common::{VoiceAudioOut, VoiceAudioParams};
 use super::DigitalMessage;
 
 pub struct M17VoiceDecoder {
@@ -74,7 +74,7 @@ impl M17VoiceDecoder {
     pub fn process(
         &mut self,
         disc_48k: &[f32],
-        volume: f32,
+        audio: VoiceAudioParams,
         out_msgs: &mut Vec<DigitalMessage>,
     ) -> Vec<i16> {
         let mut pcm_160 = [0i16; 160];
@@ -175,7 +175,7 @@ impl M17VoiceDecoder {
             self.sample_idx += 1;
         }
 
-        self.audio_out.drain_48k(disc_48k.len(), volume)
+        self.audio_out.drain_48k(disc_48k.len(), audio)
     }
 
     fn handle_lsf(&mut self, lsf: &LsfFrame, tag: &str, out_msgs: &mut Vec<DigitalMessage>) {
@@ -297,7 +297,7 @@ mod tests {
         let mut msgs = Vec::new();
         let mut all_pcm = Vec::new();
         for chunk in disc.chunks(1536) {
-            all_pcm.extend_from_slice(&dec.process(chunk, 1.0, &mut msgs));
+            all_pcm.extend_from_slice(&dec.process(chunk, VoiceAudioParams::default(), &mut msgs));
         }
 
         assert!(dec.is_synced(), "M17VoiceDecoder failed to lock on M17 frames!");

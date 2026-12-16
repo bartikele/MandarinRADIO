@@ -1,10 +1,54 @@
 //! Shared DSP primitives for Native Pure-Rust Digital Voice Decoders
 //! (DMR, P25 Phase 1, NXDN48/96, YSF C4FM, M17, D-STAR).
+//!
+//! Includes a toggleable **Digital Voice De-Robotizer & Naturalizer** (Catmull-Rom cubic 8 -> 48 kHz
+//! upsampling, 4th-order 3.15 kHz reconstruction LPF, warm 210 Hz chest shelf, -4.5 dB @ 2.85 kHz
+//! anti-metallic notch, +2.0 dB @ 1.35 kHz vocal clarity, smooth RMS voice compressor, soft limiter,
+//! and 0..+24 dB digital gain boost).
 
+use blip25_vocoder::enhancement::{Biquad as VocoderBiquad, ClassicalConfig, EnhancementMode};
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 
+use crate::dsp::Biquad;
+
 pub const VOICE_SAMPLE_RATE: f32 = 48_000.0;
+
+/// Live user-toggleable audio processing parameters passed into all digital voice decoders.
+#[derive(Debug, Clone, Copy)]
+pub struct VoiceAudioParams {
+    pub volume: f32,
+    pub audio_gain_db: f32, // 0.0 .. +24.0 dB digital boost
+    pub voice_enhance: bool, // De-Robotizer / Warm Vocal Naturalizer EQ
+    pub audio_comp: bool,    // Broadcast RMS Voice Compressor & Soft Limiter
+}
+
+impl Default for VoiceAudioParams {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            audio_gain_db: 0.0,
+            voice_enhance: true,
+            audio_comp: true,
+        }
+    }
+}
+
+/// Returns a warm, natural `blip25-vocoder` post-decode configuration (instead of `ClassicalConfig::default()`
+/// which cut below 250 Hz and boosted +3 dB at 2.5 kHz, making AMBE+2 sound overly thin & robotic!).
+pub fn warm_vocoder_enhancement() -> EnhancementMode {
+    EnhancementMode::Classical(ClassicalConfig {
+        biquads: [
+            // Gentle 115 Hz sub-rumble filter preserves full male/female chest warmth (130-260 Hz)
+            Some(VocoderBiquad::high_pass(8_000.0, 115.0, 0.707)),
+            None,
+        ],
+        compressor: None,
+        // 6 ms raised-cosine fade-in after concealed frames removes clicks & chop artifacts
+        boundary_fade_samples: 48,
+        output_gain_db: 0.0,
+    })
+}
 
 /// Maps a 2-bit C4FM/4FSK dibit to ideal symbol deviation level
 /// (standard for DMR, P25, NXDN, YSF, M17):
@@ -33,7 +77,7 @@ pub fn symbol_to_dibit(x: f32) -> u8 {
     }
 }
 
-/// Converts a slice of normalized 4FSK symbols into soft LLRs (`i8`)
+/// Converts a normalized 4FSK symbol into a pair of soft LLRs (`i8`)
 /// matching `blip25-vocoder` convention (`s > 0 => bit 1`, `s <= 0 => bit 0`).
 #[inline]
 pub fn symbol_to_soft_pair(x: f32) -> (i8, i8) {
@@ -114,53 +158,24 @@ impl RrcFilter {
     }
 }
 
-/// 2-pole Butterworth 3.4 kHz audio low-pass at 48 kHz for crisp 8 -> 48 kHz voice upsampling.
-pub struct AudioLpf48k {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: f32,
-    z2: f32,
-}
-
-impl AudioLpf48k {
-    pub fn new(cutoff_hz: f32) -> Self {
-        let w0 = 2.0 * PI * cutoff_hz / VOICE_SAMPLE_RATE;
-        let (s, c) = w0.sin_cos();
-        let alpha = s / (2.0 * 0.70710678);
-        let a0 = 1.0 + alpha;
-        Self {
-            b0: ((1.0 - c) * 0.5) / a0,
-            b1: (1.0 - c) / a0,
-            b2: ((1.0 - c) * 0.5) / a0,
-            a1: (-2.0 * c) / a0,
-            a2: (1.0 - alpha) / a0,
-            z1: 0.0,
-            z2: 0.0,
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.z1 = 0.0;
-        self.z2 = 0.0;
-    }
-
-    #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
-        y
-    }
-}
-
-/// Jitter-buffered 8 kHz -> 48 kHz voice audio output stage.
-/// Eliminates block-boundary silence chops across 20/40/60/80/100/180 ms digital voice bursts.
+/// Jitter-buffered 8 kHz -> 48 kHz digital voice output stage with Catmull-Rom cubic upsampling,
+/// 4th-order anti-alias reconstruction LPF, and toggleable De-Robotizer EQ + Voice Compressor.
 pub struct VoiceAudioOut {
-    prev_8k: f32,
-    lpf: AudioLpf48k,
+    // 4-point history for smooth Catmull-Rom cubic interpolation (eliminates linear-interp buzz!)
+    h0: f32,
+    h1: f32,
+    h2: f32,
+    // 4th-order Butterworth reconstruction LPF (2 cascaded biquads @ 3.15 kHz)
+    recon_lpf1: Biquad,
+    recon_lpf2: Biquad,
+    // Toggleable Digital Voice De-Robotizer / Naturalizer EQ chain (at 48 kHz)
+    hpf_120: Biquad,
+    warm_shelf: Biquad,    // +3.8 dB @ 210 Hz (restores human chest warmth)
+    presence_eq: Biquad,   // +2.0 dB @ 1350 Hz (natural speech intelligibility)
+    derobot_cut: Biquad,   // -4.5 dB @ 2850 Hz (removes metallic AMBE/MBE tin-can buzz)
+    smooth_lpf: Biquad,    // 2.95 kHz gentle upper roll-off when De-Robotizer is active
+    // Smooth RMS Compressor / Leveler state
+    comp_env: f32,
     queue: VecDeque<f32>,
     primed: bool,
     prime_samples: usize,
@@ -169,8 +184,17 @@ pub struct VoiceAudioOut {
 impl VoiceAudioOut {
     pub fn new(prime_ms: usize) -> Self {
         Self {
-            prev_8k: 0.0,
-            lpf: AudioLpf48k::new(3400.0),
+            h0: 0.0,
+            h1: 0.0,
+            h2: 0.0,
+            recon_lpf1: Biquad::lowpass(VOICE_SAMPLE_RATE, 3_350.0, 0.5412),
+            recon_lpf2: Biquad::lowpass(VOICE_SAMPLE_RATE, 3_350.0, 1.3066),
+            hpf_120: Biquad::highpass(VOICE_SAMPLE_RATE, 120.0, 0.707),
+            warm_shelf: Biquad::low_shelf(VOICE_SAMPLE_RATE, 210.0, 3.8),
+            presence_eq: Biquad::peaking_eq(VOICE_SAMPLE_RATE, 1_350.0, 0.9, 2.0),
+            derobot_cut: Biquad::peaking_eq(VOICE_SAMPLE_RATE, 2_850.0, 1.2, -4.5),
+            smooth_lpf: Biquad::lowpass(VOICE_SAMPLE_RATE, 2_950.0, 0.707),
+            comp_env: 0.08,
             queue: VecDeque::with_capacity(16384),
             primed: false,
             prime_samples: (prime_ms * 48).clamp(960, 4800),
@@ -178,41 +202,89 @@ impl VoiceAudioOut {
     }
 
     pub fn reset(&mut self) {
-        self.prev_8k = 0.0;
-        self.lpf.reset();
+        self.h0 = 0.0;
+        self.h1 = 0.0;
+        self.h2 = 0.0;
+        self.recon_lpf1 = Biquad::lowpass(VOICE_SAMPLE_RATE, 3_350.0, 0.5412);
+        self.recon_lpf2 = Biquad::lowpass(VOICE_SAMPLE_RATE, 3_350.0, 1.3066);
+        self.hpf_120 = Biquad::highpass(VOICE_SAMPLE_RATE, 120.0, 0.707);
+        self.warm_shelf = Biquad::low_shelf(VOICE_SAMPLE_RATE, 210.0, 3.8);
+        self.presence_eq = Biquad::peaking_eq(VOICE_SAMPLE_RATE, 1_350.0, 0.9, 2.0);
+        self.derobot_cut = Biquad::peaking_eq(VOICE_SAMPLE_RATE, 2_850.0, 1.2, -4.5);
+        self.smooth_lpf = Biquad::lowpass(VOICE_SAMPLE_RATE, 2_950.0, 0.707);
+        self.comp_env = 0.08;
         self.queue.clear();
         self.primed = false;
     }
 
     /// Push a slice of 8 kHz `i16` vocoder speech samples (e.g. 160 samples = 20 ms)
-    /// and upsample 6x to 48 kHz with linear interpolation + 3.4 kHz Butterworth LPF.
+    /// and upsample 6x to 48 kHz using Catmull-Rom cubic interpolation + 4th-order Butterworth LPF.
     pub fn push_8k(&mut self, pcm_8k: &[i16]) {
-        let mut prev = self.prev_8k;
         for &s16 in pcm_8k {
-            let cur = s16 as f32;
-            let step = (cur - prev) / 6.0;
+            let p3 = s16 as f32 / 32768.0;
+            let p0 = self.h0;
+            let p1 = self.h1;
+            let p2 = self.h2;
+
+            // 6 cubic-interpolated steps between p1 and p2 (t = 1/6 .. 6/6)
             for k in 1..=6 {
-                let interp = prev + step * (k as f32);
-                let filtered = self.lpf.process(interp);
-                self.queue.push_back(filtered);
+                let t = k as f32 / 6.0;
+                let t2 = t * t;
+                let t3 = t2 * t;
+                let cubic = 0.5
+                    * ((2.0 * p1)
+                        + (-p0 + p2) * t
+                        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+                let lp = self.recon_lpf2.process(self.recon_lpf1.process(cubic));
+                self.queue.push_back(lp);
             }
-            prev = cur;
+
+            self.h0 = p1;
+            self.h1 = p2;
+            self.h2 = p3;
         }
-        self.prev_8k = prev;
     }
 
-    /// Drain exactly `out_len` 48 kHz PCM samples (scaled by `volume`),
-    /// outputting clean silence when no decoded voice is queued.
-    pub fn drain_48k(&mut self, out_len: usize, volume: f32) -> Vec<i16> {
+    /// Drain exactly `out_len` 48 kHz PCM samples with toggleable De-Robotizer EQ,
+    /// Broadcast Voice Compressor/Limiter, and 0..+24 dB digital gain boost.
+    pub fn drain_48k(&mut self, out_len: usize, audio: VoiceAudioParams) -> Vec<i16> {
         if !self.primed && self.queue.len() >= self.prime_samples {
             self.primed = true;
         }
-        let gain = (volume * 1.55).clamp(0.0, 3.2);
+        let vol = audio.volume.clamp(0.0, 2.0);
+        let boost_lin = 10.0f32.powf(audio.audio_gain_db.clamp(0.0, 24.0) / 20.0);
         let mut pcm_out = Vec::with_capacity(out_len);
+
         for _ in 0..out_len {
             if self.primed {
-                if let Some(v) = self.queue.pop_front() {
-                    pcm_out.push((v * gain).clamp(-32768.0, 32767.0) as i16);
+                if let Some(mut s) = self.queue.pop_front() {
+                    // 1. Toggleable De-Robotizer / Warm Vocal Naturalizer EQ
+                    if audio.voice_enhance {
+                        s = self.hpf_120.process(s);
+                        s = self.warm_shelf.process(s);
+                        s = self.presence_eq.process(s);
+                        s = self.derobot_cut.process(s);
+                        s = self.smooth_lpf.process(s);
+                    }
+
+                    // 2. Apply user digital gain boost
+                    s *= boost_lin;
+
+                    // 3. Toggleable Broadcast Voice Compressor / Soft Limiter
+                    if audio.audio_comp {
+                        let mag = s.abs();
+                        // Fast attack (~8 ms), smooth speech release (~160 ms)
+                        let rate = if mag > self.comp_env { 0.0026 } else { 0.00013 };
+                        self.comp_env += rate * (mag - self.comp_env);
+                        let target_gain = (0.34 / (self.comp_env + 0.055)).clamp(0.5, 4.2);
+                        s = (s * target_gain).tanh() * 0.92;
+                    } else {
+                        s = (s * 1.45).clamp(-0.98, 0.98);
+                    }
+
+                    let scaled = (s * vol * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                    pcm_out.push(scaled);
                 } else {
                     self.primed = false;
                     pcm_out.push(0);
