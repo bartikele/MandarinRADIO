@@ -1,0 +1,167 @@
+name: Build & Publish Raspberry Pi 4B APT Repo (.deb)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version override (default: from Cargo.toml)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build-pi4-arm64:
+    runs-on: ubuntu-latest
+    # Debian 12 Bookworm container guarantees glibc 2.36 compatibility
+    # on BOTH Raspberry Pi OS 12 (Bookworm) and Raspberry Pi OS 13 (Trixie)!
+    container:
+      image: rust:1-bookworm
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      deb_name: ${{ steps.pkg.outputs.deb_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ARM64 cross-compiler & dpkg-dev
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu \
+            g++-aarch64-linux-gnu \
+            libc6-dev-arm64-cross \
+            dpkg-dev \
+            ca-certificates
+          rustup target add aarch64-unknown-linux-gnu
+
+      - name: Resolve package version
+        id: ver
+        shell: bash
+        run: |
+          if [[ -n "${{ inputs.version }}" ]]; then
+            VER="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Building MandarinSDR v${VER} for Raspberry Pi 4B (arm64 Cortex-A72 + NEON)"
+
+      - name: Run Rust unit tests
+        run: cargo test --locked
+
+      - name: Cross-compile optimized Raspberry Pi 4B binary (ARM64 Cortex-A72 + NEON)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+          RUSTFLAGS: "-C target-cpu=cortex-a72 -C target-feature=+neon"
+        run: cargo build --release --locked --target aarch64-unknown-linux-gnu
+
+      - name: Build Debian .deb package
+        id: pkg
+        shell: bash
+        run: |
+          chmod +x deploy/build-deb.sh
+          ./deploy/build-deb.sh target/aarch64-unknown-linux-gnu/release/mandarinsdr arm64 "${{ steps.ver.outputs.version }}"
+          DEB_FILE="$(ls -t dist/mandarinsdr_*_arm64.deb | head -n1)"
+          echo "deb_name=$(basename "$DEB_FILE")" >> "$GITHUB_OUTPUT"
+          dpkg-deb --info "$DEB_FILE"
+          dpkg-deb --contents "$DEB_FILE"
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mandarinsdr-pi4-arm64-deb
+          path: |
+            dist/*.deb
+            target/aarch64-unknown-linux-gnu/release/mandarinsdr
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: MandarinSDR v${{ steps.ver.outputs.version }} (Raspberry Pi 4B ARM64)
+          generate_release_notes: true
+          files: dist/*.deb
+
+  publish-apt-repo:
+    needs: build-pi4-arm64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built .deb
+        uses: actions/download-artifact@v4
+        with:
+          name: mandarinsdr-pi4-arm64-deb
+          path: dist
+
+      - name: Install dpkg-dev & apt-utils for APT index
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils
+
+      - name: Build Debian APT Repository for GitHub Pages
+        shell: bash
+        run: |
+          OWNER="${GITHUB_REPOSITORY_OWNER}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          APT_URL="https://${OWNER}.github.io/${REPO_NAME}"
+
+          mkdir -p apt-repo/pool/main
+          mkdir -p apt-repo/dists/stable/main/binary-arm64
+          cp dist/*.deb apt-repo/pool/main/
+
+          (
+            cd apt-repo
+            dpkg-scanpackages --arch arm64 pool/main > dists/stable/main/binary-arm64/Packages
+            gzip -9c dists/stable/main/binary-arm64/Packages > dists/stable/main/binary-arm64/Packages.gz
+          )
+
+          (
+            cd apt-repo/dists/stable
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="MandarinSDR" \
+              -o APT::FTPArchive::Release::Label="MandarinSDR Raspberry Pi 4B APT" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="arm64" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release . > Release
+          )
+
+          sed "s|__MANDARINSDR_APT_URL__|${APT_URL}|g" deploy/install-pi4.sh > apt-repo/install.sh
+          chmod +x apt-repo/install.sh
+
+          cat > apt-repo/index.html <<EOF
+          <!DOCTYPE html>
+          <html lang="pl">
+          <head><meta charset="utf-8"><title>MandarinSDR APT Repo (Raspberry Pi 4B)</title></head>
+          <body style="font-family:system-ui,sans-serif;background:#0a0a0c;color:#f5f5f7;padding:32px;max-width:760px;margin:auto">
+            <h1>MandarinSDR — Repozytorium APT dla Raspberry Pi 4B (arm64)</h1>
+            <p>Instalacja 1 poleceniem na Raspberry Pi OS 64-bit:</p>
+            <pre style="background:#1c1c1e;padding:14px;border-radius:10px;overflow:auto">curl -fsSL ${APT_URL}/install.sh | sudo bash</pre>
+            <p>Aktualizacja:</p>
+            <pre style="background:#1c1c1e;padding:14px;border-radius:10px;overflow:auto">sudo apt update &amp;&amp; sudo apt upgrade -y</pre>
+            <p>Zarządzanie usługą:</p>
+            <pre style="background:#1c1c1e;padding:14px;border-radius:10px;overflow:auto">mandarinsdr-ctl status | logs | restart | update</pre>
+          </body>
+          </html>
+          EOF
+
+      - name: Deploy APT repository to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./apt-repo
+          keep_files: true

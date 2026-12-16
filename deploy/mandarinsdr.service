@@ -1,0 +1,23 @@
+[Unit]
+Description=MandarinSDR — Turbo Rust WebSDR & rtl_tcp Server (RTL-SDR Blog V3/V4)
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mandarinsdr
+Group=plugdev
+SupplementaryGroups=plugdev
+StateDirectory=mandarinsdr
+WorkingDirectory=/var/lib/mandarinsdr
+EnvironmentFile=-/etc/default/mandarinsdr
+ExecStart=/usr/bin/mandarinsdr --data-dir /var/lib/mandarinsdr $MANDARINSDR_ARGS
+Restart=always
+RestartSec=3
+Nice=-5
+LimitNOFILE=65536
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

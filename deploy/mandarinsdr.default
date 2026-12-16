@@ -1,0 +1,5 @@
+# MandarinSDR service arguments (preserved across `apt upgrade`)
+# Examples:
+#   MANDARINSDR_ARGS="--bind 0.0.0.0:8073"
+#   MANDARINSDR_ARGS="--bind 0.0.0.0:8073 --rtltcp-server-port 1234"
+MANDARINSDR_ARGS="--bind 0.0.0.0:8073"

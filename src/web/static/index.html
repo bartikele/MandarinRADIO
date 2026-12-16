@@ -1,0 +1,1128 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="MandarinSDR" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" href="/logo.png" />
+  <link rel="apple-touch-icon" href="/logo.png" />
+  <title>MandarinSDR</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body class="locked-auth">
+  <!-- INLINE VECTOR SVG ICON SPRITE (SF-Symbols-inspired clean stroke icons, ZERO emojis) -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
+    <symbol id="i-radio" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/>
+      <circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>
+    </symbol>
+    <symbol id="i-stations" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/>
+    </symbol>
+    <symbol id="i-map" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/>
+    </symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>
+    </symbol>
+    <symbol id="i-crosshair" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"/><line x1="22" y1="12" x2="18" y2="12"/><line x1="6" y1="12" x2="2" y2="12"/><line x1="12" y1="6" x2="12" y2="2"/><line x1="12" y1="22" x2="12" y2="18"/>
+    </symbol>
+    <symbol id="i-antenna" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 22V8"/><path d="M5 12H2a10 10 0 0 0 20 0h-3"/><circle cx="12" cy="5" r="3"/>
+    </symbol>
+    <symbol id="i-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+    </symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+    </symbol>
+    <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
+    </symbol>
+    <symbol id="i-play" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <polygon points="7 4 20 12 7 20 7 4"/>
+    </symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <rect x="6" y="6" width="12" height="12" rx="2.5"/>
+    </symbol>
+    <symbol id="i-chev-l" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="15 18 9 12 15 6"/>
+    </symbol>
+    <symbol id="i-chev-r" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="9 18 15 12 9 6"/>
+    </symbol>
+    <symbol id="i-chev-d" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="6 9 12 15 18 9"/>
+    </symbol>
+    <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11" cy="11" r="7.5"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+    </symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+    </symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+    </symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+    </symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>
+    </symbol>
+    <symbol id="i-usb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="10" cy="7" r="1.5"/><circle cx="4" cy="20" r="1.5"/><path d="M4.7 19.3 19 5"/><path d="m21 3-3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5"/><path d="m10 14 5 2 3.5-3.5"/><path d="m18 12 1-1 1 1-1 1Z"/>
+    </symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="20 6 9 17 4 12"/>
+    </symbol>
+    <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+    </symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="11" width="16" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+    </symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
+    </symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+    </symbol>
+    <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+    </symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>
+    </symbol>
+    <symbol id="i-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>
+    </symbol>
+    <symbol id="i-image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+    </symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+    </symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+    </symbol>
+    <symbol id="i-network" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="3" width="20" height="6" rx="2"/><rect x="2" y="15" width="20" height="6" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>
+    </symbol>
+  </svg>
+
+  <!-- FULL-SCREEN APPLE-STYLE AUTH GATE (Required before accessing ANY SDR feature!) -->
+  <div id="auth-gate" class="auth-gate">
+    <div class="auth-card">
+      <img src="/logo.png" alt="MandarinSDR" class="auth-logo" />
+      <h1 class="auth-title">MandarinSDR</h1>
+      <p class="auth-sub">Zaloguj się, aby uzyskać dostęp do odbiornika i mapy RF</p>
+
+      <div class="auth-form">
+        <div class="apple-field">
+          <input id="gate-user" type="text" autocomplete="username" placeholder="Nazwa użytkownika" />
+        </div>
+        <div class="apple-field">
+          <input id="gate-pass" type="password" autocomplete="current-password" placeholder="Hasło" />
+        </div>
+        <button id="btn-gate-login" class="btn btn-primary btn-lg">Zaloguj się</button>
+        <div id="gate-msg" class="auth-msg"></div>
+      </div>
+
+      <p class="auth-foot">Sesja pozostaje aktywna przez 90 dni • Konta tworzy administrator</p>
+    </div>
+  </div>
+
+  <!-- MAIN APPLICATION SHELL (Hidden until authenticated) -->
+  <div id="app-shell" class="app-shell hidden">
+
+    <!-- STARTUP CONFIGURATION WIZARD MODAL (Admin only) -->
+    <div id="startup-modal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div class="brand">
+            <img src="/logo.png" alt="MandarinSDR" class="brand-logo" />
+            <div>
+              <h2>Konfiguracja MandarinSDR</h2>
+              <p class="modal-sub">RTL-SDR Blog V3 (R820T2) i Blog V4 (R828D + HF Upconverter)</p>
+            </div>
+          </div>
+          <button id="btn-wizard-close" class="btn btn-icon" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+
+        <div id="wiz-driver-box" class="driver-banner">
+          <div class="driver-banner-top">
+            <div>
+              <strong class="title-with-ico"><svg class="ico"><use href="#i-usb"/></svg> Sterownik USB Windows (WinUSB / Zadig)</strong>
+              <div id="wiz-driver-summary" class="driver-summary">Sprawdzanie statusu sterownika...</div>
+            </div>
+            <div class="driver-actions">
+              <button id="btn-wiz-driver-check" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Sprawdź</button>
+              <button id="btn-wiz-driver-install" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-download"/></svg> Zainstaluj WinUSB</button>
+            </div>
+          </div>
+          <pre id="wiz-driver-log" class="driver-log hidden"></pre>
+        </div>
+
+        <div class="wizard-grid">
+          <div class="wizard-section">
+            <h4>Odbiornik SDR</h4>
+            <label class="form-row">
+              <span>Źródło sygnału</span>
+              <select id="wiz-backend">
+                <option value="usb">Bezpośrednie USB (RTL-SDR V3 / V4)</option>
+                <option value="rtl_tcp">Zdalny rtl_tcp</option>
+              </select>
+            </label>
+            <label class="form-row">
+              <span>Model sprzętu</span>
+              <select id="wiz-model">
+                <option value="auto">Auto-detekcja (R828D = V4 / R820T2 = V3)</option>
+                <option value="v4">RTL-SDR Blog V4 (R828D)</option>
+                <option value="v3">RTL-SDR Blog V3 (R820T2)</option>
+              </select>
+            </label>
+            <label class="form-row">
+              <span>Urządzenie USB</span>
+              <div class="inline-field">
+                <select id="wiz-usb-device"><option value="0">[0] Skanowanie USB...</option></select>
+                <button id="btn-wiz-scan" class="btn btn-icon btn-sm" title="Odśwież"><svg class="ico"><use href="#i-refresh"/></svg></button>
+              </div>
+            </label>
+            <label class="form-row">
+              <span>Adres rtl_tcp</span>
+              <input id="wiz-rtltcp" type="text" value="127.0.0.1:1234" />
+            </label>
+          </div>
+
+          <div class="wizard-section">
+            <h4>Parametry RF i Waterfall</h4>
+            <label class="form-row">
+              <span>Częstotliwość startowa</span>
+              <input id="wiz-freq" type="text" value="100M" />
+            </label>
+            <label class="form-row">
+              <span>Próbkowanie</span>
+              <select id="wiz-rate">
+                <option value="1024000">1.024 MSPS</option>
+                <option value="1536000">1.536 MSPS</option>
+                <option value="2048000" selected>2.048 MSPS (Zalecane)</option>
+                <option value="2400000">2.400 MSPS</option>
+                <option value="2560000">2.560 MSPS</option>
+              </select>
+            </label>
+            <div class="inline-field">
+              <label class="form-row" style="flex:1"><span>FFT</span>
+                <select id="wiz-fft"><option value="2048">2048</option><option value="4096" selected>4096</option><option value="8192">8192</option></select>
+              </label>
+              <label class="form-row" style="flex:1"><span>FPS</span>
+                <select id="wiz-fps"><option value="20">20</option><option value="30" selected>30</option><option value="45">45</option></select>
+              </label>
+              <label class="form-row" style="flex:1"><span>PPM</span>
+                <input id="wiz-ppm" type="number" value="0" min="-200" max="200" />
+              </label>
+            </div>
+            <label class="chk"><input id="wiz-v4-notch" type="checkbox" checked /> Filtr Notch Blog V4</label>
+            <label class="chk"><input id="wiz-show-on-start" type="checkbox" /> Pokazuj ten panel przy starcie</label>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <span id="wiz-status-msg" class="status-note"></span>
+          <button id="btn-wiz-apply" class="btn btn-primary">Zapisz i uruchom</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MOBILE DIRECT FREQUENCY INPUT SHEET -->
+    <div id="mob-freq-modal" class="modal-backdrop hidden">
+      <div class="modal-card modal-compact">
+        <div class="modal-header">
+          <h3>Wpisz częstotliwość</h3>
+          <button id="btn-mob-freq-close" class="btn btn-icon" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="inline-field">
+          <input id="mob-freq-input" type="text" placeholder="np. 94.6M, 144.8M, 223.936M" />
+          <button id="btn-mob-freq-go" class="btn btn-primary">Strój</button>
+        </div>
+        <div class="quick-freq-grid">
+          <button class="btn btn-sm mob-qf" data-f="92300000" data-m="wfm">92.3 FM</button>
+          <button class="btn btn-sm mob-qf" data-f="94600000" data-m="wfm">94.6 FM</button>
+          <button class="btn btn-sm mob-qf" data-f="144800000" data-m="aprs">144.8 APRS</button>
+          <button class="btn btn-sm mob-qf" data-f="145500000" data-m="fm">145.5 2m</button>
+          <button class="btn btn-sm mob-qf" data-f="223936000" data-m="dab">12A DAB+</button>
+          <button class="btn btn-sm mob-qf" data-f="446006250" data-m="fm">PMR446</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TOP BAR (Clean Apple Glass Header — Desktop full nav + Mobile slim App Header) -->
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <img src="/logo.png" alt="MandarinSDR" class="brand-logo" />
+          <div class="brand-text">
+            <span class="brand-name">MandarinSDR</span>
+            <span id="brand-hw-badge" class="badge-hw">RTL-SDR</span>
+          </div>
+          <span class="status-dot" id="hw-status-dot"></span>
+          <span id="hw-device-name" class="hw-chip desktop-only">Łączenie...</span>
+        </div>
+
+        <!-- Desktop Segmented Navigation -->
+        <nav class="nav-tabs desktop-only" aria-label="Nawigacja">
+          <button class="nav-tab active" data-view="sdr"><svg class="ico"><use href="#i-radio"/></svg> Radio</button>
+          <button class="nav-tab" data-view="map"><svg class="ico"><use href="#i-map"/></svg> Mapa</button>
+          <button class="nav-tab" data-view="accounts"><svg class="ico"><use href="#i-star"/></svg> Kanały</button>
+          <button class="nav-tab" data-view="settings"><svg class="ico"><use href="#i-settings"/></svg> Ustawienia</button>
+          <button class="nav-tab" data-view="monitor"><svg class="ico"><use href="#i-activity"/></svg> System</button>
+        </nav>
+
+        <div class="top-right-actions">
+          <button id="btn-audio-toggle" class="btn btn-primary desktop-only">
+            <svg class="ico" id="audio-btn-ico"><use href="#i-play"/></svg>
+            <span id="audio-btn-label">Słuchaj</span>
+          </button>
+          <button id="btn-user-pill" class="btn btn-ghost">
+            <svg class="ico"><use href="#i-user"/></svg>
+            <span id="user-pill-label">Konto</span>
+          </button>
+          <button id="btn-open-wizard" class="btn btn-icon desktop-only" title="Konfiguracja SDR"><svg class="ico"><use href="#i-sliders"/></svg></button>
+        </div>
+      </div>
+
+      <!-- Desktop Tuner Bar (Hidden on mobile — mobile uses its own dedicated Apple Music-style Now Playing card!) -->
+      <div class="tuner-row desktop-only">
+        <div class="freq-box">
+          <button id="btn-step-down" class="btn btn-icon" title="Krok w dół"><svg class="ico"><use href="#i-chev-l"/></svg></button>
+          <div id="freq-digits" class="freq-digits" title="Kółko myszy lub klik na cyfrę"></div>
+          <button id="btn-step-up" class="btn btn-icon" title="Krok w górę"><svg class="ico"><use href="#i-chev-r"/></svg></button>
+          <button id="btn-quick-bookmark" class="btn btn-icon" title="Zapisz kanał"><svg class="ico"><use href="#i-star"/></svg></button>
+          <div class="freq-direct">
+            <input id="freq-direct-input" type="text" placeholder="np. 94.6M, 144.8M" />
+            <button id="btn-freq-go" class="btn btn-sm">Idź</button>
+          </div>
+        </div>
+
+        <div class="smeter-box">
+          <div class="smeter-top">
+            <span id="smeter-sunit" class="tnum">S0</span>
+            <span id="smeter-db" class="tnum">-120.0 dBFS</span>
+            <span class="ind" id="ind-sql">SQL</span>
+            <span class="ind" id="ind-stereo">STEREO</span>
+            <span class="ind" id="ind-pll">LOCK</span>
+            <span class="ind hidden" id="ind-tone">CTCSS</span>
+          </div>
+          <div class="smeter-bar-bg">
+            <div class="smeter-bar-fill" id="smeter-bar"></div>
+          </div>
+        </div>
+
+        <div class="hud-stats">
+          <div><span class="hud-label">CPU</span><span id="hud-cpu" class="tnum">0%</span></div>
+          <div><span class="hud-label">RAM</span><span id="hud-ram" class="tnum">0 MB</span></div>
+          <div><span class="hud-label">RATE</span><span id="hud-rate" class="tnum">—</span></div>
+          <div><span class="hud-label">FPS</span><span id="hud-fps" class="tnum">0</span></div>
+        </div>
+      </div>
+    </header>
+
+    <!-- VIEW 1: RADIO (Desktop Cockpit + Dedicated iOS Now Playing Mobile Experience) -->
+    <main id="view-sdr" class="main-stage">
+      <div id="hw-error-banner" class="hw-error-banner hidden">
+        <div class="hw-error-left">
+          <svg class="ico ico-lg ico-danger"><use href="#i-alert"/></svg>
+          <div>
+            <strong>Brak odbiornika RTL-SDR</strong>
+            <div id="hw-error-text">Nie wykryto odbiornika USB RTL-SDR V3/V4.</div>
+          </div>
+        </div>
+        <div class="driver-actions">
+          <button id="btn-hw-reconnect" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-refresh"/></svg> Połącz</button>
+          <button id="btn-hw-goto-settings" class="btn btn-sm">Ustawienia</button>
+        </div>
+      </div>
+
+      <!-- EXCLUSIVE RTL-TCP SERVER MODE BANNER (Shown when Settings mode is switched to rtl_tcp) -->
+      <div id="rtltcp-exclusive-banner" class="rtltcp-exclusive-banner hidden">
+        <div class="rtltcp-excl-left">
+          <svg class="ico ico-lg" style="color:var(--accent)"><use href="#i-network"/></svg>
+          <div>
+            <strong>Tryb wyłącznego serwera rtl_tcp — WebSDR wstrzymany</strong>
+            <div class="rtltcp-excl-sub">
+              Odbiornik RTL-SDR jest w 100% udostępniony dla zdalnych programów (SDR#, SDR++, GQRX, OpenWebRX).
+              Połącz się pod adresem: <code id="excl-rtltcp-addr">—</code> • Klienci: <span id="excl-rtltcp-clients" class="tnum">0</span>
+            </div>
+          </div>
+        </div>
+        <div class="driver-actions">
+          <button id="btn-excl-rtltcp-copy" class="btn btn-sm"><svg class="ico"><use href="#i-copy"/></svg> Kopiuj adres</button>
+          <button id="btn-excl-goto-settings" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-settings"/></svg> Zmień tryb w Ustawieniach</button>
+        </div>
+      </div>
+
+      <!-- SPECTRUM & WATERFALL -->
+      <section class="waterfall-section">
+        <div class="wf-toolbar desktop-only">
+          <div class="wf-group">
+            <label>Krok
+              <select id="step-select">
+                <option value="10">10 Hz</option>
+                <option value="100">100 Hz</option>
+                <option value="500">500 Hz</option>
+                <option value="1000" selected>1 kHz</option>
+                <option value="2500">2.5 kHz</option>
+                <option value="5000">5 kHz</option>
+                <option value="6250">6.25 kHz</option>
+                <option value="12500">12.5 kHz</option>
+                <option value="25000">25 kHz</option>
+                <option value="100000">100 kHz</option>
+              </select>
+            </label>
+            <label class="range-inline">Zoom
+              <input id="wf-zoom" type="range" min="1" max="16" step="0.5" value="1" />
+              <span id="wf-zoom-val" class="tnum">1.0x</span>
+            </label>
+            <button id="btn-center-tune" class="btn btn-sm">Wyśrodkuj</button>
+          </div>
+          <div class="wf-group">
+            <label>Paleta
+              <select id="wf-colormap">
+                <option value="turbo" selected>Turbo</option>
+                <option value="openwebrx">Klasyczna</option>
+                <option value="viridis">Viridis</option>
+                <option value="magma">Magma</option>
+                <option value="gray">Monochrom</option>
+              </select>
+            </label>
+            <label class="range-inline">Min
+              <input id="wf-min-db" type="range" min="-135" max="-30" value="-98" />
+              <span id="wf-min-val" class="tnum">-98</span>
+            </label>
+            <label class="range-inline">Max
+              <input id="wf-max-db" type="range" min="-70" max="-5" value="-25" />
+              <span id="wf-max-val" class="tnum">-25</span>
+            </label>
+            <button id="btn-auto-level" class="btn btn-sm">Auto</button>
+          </div>
+        </div>
+
+        <div class="canvas-stack" id="canvas-stack">
+          <canvas id="spectrum-canvas"></canvas>
+          <canvas id="ruler-canvas"></canvas>
+          <canvas id="waterfall-canvas"></canvas>
+          <div class="wf-hint desktop-only">Kliknij = strój • Przeciągnij = przesuń • Kółko = strój • Shift+Kółko = zoom</div>
+        </div>
+      </section>
+
+      <!-- DEDICATED iOS MOBILE PLAYER CARD (Visible ONLY on phones <= 820px!) -->
+      <section class="mobile-only mobile-player-card" id="mobile-player-card">
+        <div class="mob-np-top">
+          <img id="mob-station-logo" class="mob-np-logo hidden" alt="" />
+          <div class="mob-np-meta">
+            <button id="mob-freq-btn" class="mob-freq-btn tnum" title="Kliknij, aby wpisać częstotliwość">100.000 MHz</button>
+            <div class="mob-np-title" id="mob-station-title">Odbiornik FM / SDR</div>
+            <div class="mob-np-sub" id="mob-station-sub">Stuknij na widmo lub wybierz stację</div>
+          </div>
+          <button id="btn-mob-fav" class="btn btn-icon btn-circle" title="Zapisz stację"><svg class="ico"><use href="#i-star"/></svg></button>
+        </div>
+
+        <div class="mob-signal-row">
+          <div class="smeter-bar-bg" style="flex:1"><div class="smeter-bar-fill" id="mob-smeter-bar"></div></div>
+          <span class="mob-sig-val tnum" id="mob-smeter-text">S0 • -120 dB</span>
+        </div>
+
+        <div class="mob-transport">
+          <button id="btn-mob-prev" class="mob-tr-btn" title="Poprzednia / Krok -"><svg class="ico ico-lg"><use href="#i-chev-l"/></svg></button>
+          <button id="btn-mob-play" class="mob-play-btn" title="Odtwarzaj / Zatrzymaj"><svg class="ico ico-xl" id="mob-play-ico"><use href="#i-play"/></svg></button>
+          <button id="btn-mob-next" class="mob-tr-btn" title="Następna / Krok +"><svg class="ico ico-lg"><use href="#i-chev-r"/></svg></button>
+        </div>
+
+        <!-- Horizontal iOS Snap Mode Strip -->
+        <div class="mob-mode-strip" id="mob-mode-strip">
+          <button class="mob-pill active" data-mode="wfm">FM Radio</button>
+          <button class="mob-pill" data-mode="dab">DAB+</button>
+          <button class="mob-pill" data-mode="dmr">DMR</button>
+          <button class="mob-pill" data-mode="aprs">APRS 2m</button>
+          <button class="mob-pill" data-mode="fm">NFM</button>
+          <button class="mob-pill" data-mode="am">AM</button>
+          <button class="mob-pill" data-mode="usb">USB</button>
+          <button class="mob-pill" data-mode="lsb">LSB</button>
+          <button class="mob-pill" data-mode="cw">CW</button>
+          <button class="mob-pill" data-mode="m17">M17</button>
+          <button class="mob-pill" data-mode="ft8">FT8</button>
+          <button class="mob-pill" data-mode="adsb">ADS-B</button>
+        </div>
+
+        <!-- Quick iOS Disclosure Drawers for Advanced Controls -->
+        <div class="mob-quick-actions">
+          <button id="btn-mob-open-stations" class="mob-action-tile">
+            <svg class="ico"><use href="#i-stations"/></svg><span>Lista stacji FM & DAB+</span><svg class="ico ico-dim"><use href="#i-chev-r"/></svg>
+          </button>
+          <button id="btn-mob-toggle-deck" class="mob-action-tile">
+            <svg class="ico"><use href="#i-sliders"/></svg><span>Dźwięk, Filtry, SDR i Dekodery</span><svg class="ico ico-dim" id="mob-deck-chev"><use href="#i-chev-d"/></svg>
+          </button>
+        </div>
+      </section>
+
+      <!-- COMMERCIAL FM BROADCAST RDS + AUDIO ENHANCER BAR -->
+      <section id="fm-broadcast-bar" class="broadcast-bar">
+        <div class="rds-main-row">
+          <img id="rds-station-logo" class="rds-station-logo hidden" alt="" />
+          <div class="rds-display">
+            <div class="rds-ps-box">
+              <span class="rds-tag" id="rds-sync-badge">RDS</span>
+              <span class="rds-ps" id="rds-ps">--------</span>
+              <span class="rds-pi" id="rds-pi">PI:----</span>
+              <span class="pill" id="rds-pty">Brak PTY</span>
+              <span class="ind" id="rds-tp">TP</span>
+              <span class="ind" id="rds-ta">TA</span>
+            </div>
+            <div class="rds-rt" id="rds-rt">Oczekiwanie na sygnał RDS (57 kHz)...</div>
+            <div class="rds-af" id="rds-af"></div>
+          </div>
+        </div>
+
+        <div class="fm-enhance-box">
+          <div class="fm-enhance-title"><svg class="ico"><use href="#i-sparkles"/></svg> Jakość dźwięku FM</div>
+          <div class="fm-enhance-controls">
+            <label class="chk"><input id="ctl-fm-enhance" type="checkbox" checked /> EQ + Limiter</label>
+            <label class="chk"><input id="ctl-fm-dehiss" type="checkbox" checked /> De-Hiss</label>
+            <label class="fm-sl">Bas <input id="ctl-fm-bass" type="range" min="-4" max="8" step="0.5" value="2.5" /><span id="val-fm-bass" class="tnum">+2.5 dB</span></label>
+            <label class="fm-sl">Klarowność <input id="ctl-fm-clarity" type="range" min="-4" max="7" step="0.5" value="2" /><span id="val-fm-clarity" class="tnum">+2.0 dB</span></label>
+          </div>
+        </div>
+      </section>
+
+      <!-- DAB+ BAND III ENSEMBLE & STATION LIST -->
+      <section id="dab-ensemble-bar" class="broadcast-bar dab-bar hidden">
+        <div class="dab-header">
+          <div class="dab-title-wrap">
+            <span class="pill" id="dab-ens-ch">DAB+</span>
+            <strong id="dab-ens-name">Multipleks DAB+</strong>
+            <span class="mode-desc" id="dab-ens-note">Wybierz kanał Band III lub uruchom skan</span>
+          </div>
+          <div class="dab-actions">
+            <select id="dab-quick-ch" title="Kanał DAB+ Band III"></select>
+            <button id="btn-dab-probe" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-refresh"/></svg> Odśwież</button>
+          </div>
+        </div>
+        <div id="dab-services-grid" class="dab-services-grid"></div>
+      </section>
+
+      <!-- LIVE TEXT & MESSAGE DECODER WINDOW (Auto-shown for CW, RTTY, PSK31, APRS, POCSAG, FT8, WSPR, ADS-B, DMR, M17, etc.) -->
+      <section id="text-decoder-bar" class="broadcast-bar text-decoder-bar hidden">
+        <div class="td-header">
+          <div class="td-title-wrap">
+            <svg class="ico"><use href="#i-terminal"/></svg>
+            <span class="pill pill-accent" id="td-proto-badge">CW</span>
+            <strong id="td-title">Odbiór tekstu na żywo</strong>
+            <span class="pill" id="td-count">0 wiadomości</span>
+            <span class="mode-desc" id="td-status">Nasłuchiwanie sygnału...</span>
+          </div>
+          <div class="td-actions">
+            <label class="chk" title="Automatyczne przewijanie"><input id="ctl-td-autoscroll" type="checkbox" checked /> Auto-scroll</label>
+            <button id="btn-td-copy" class="btn btn-sm" title="Kopiuj odebrany tekst"><svg class="ico"><use href="#i-copy"/></svg> Kopiuj</button>
+            <button id="btn-td-clear" class="btn btn-sm" title="Wyczyść okno"><svg class="ico"><use href="#i-trash"/></svg> Wyczyść</button>
+          </div>
+        </div>
+        <div id="td-output" class="td-output" aria-live="polite"></div>
+      </section>
+
+      <!-- 3-COLUMN CONTROL DECK (Always shown on Desktop; expandable drawer on Mobile!) -->
+      <section class="deck" id="sdr-control-deck">
+        <div class="card">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-sliders"/></svg> Modulacja i Audio</h3>
+            <span class="pill" id="active-mode-badge">WFM</span>
+          </div>
+          <div class="mode-groups" id="mode-groups"></div>
+          <div class="mode-desc" id="active-mode-desc">Wideband FM Broadcast (Stereo / RDS)</div>
+
+          <div class="audio-controls">
+            <div class="slider-row">
+              <label>Głośność</label>
+              <input id="ctl-volume" type="range" min="0" max="1.5" step="0.02" value="0.75" />
+              <span id="val-volume" class="tnum">75%</span>
+            </div>
+            <div class="slider-row">
+              <label>Squelch</label>
+              <input id="ctl-squelch" type="range" min="-120" max="-10" step="1" value="-120" />
+              <span id="val-squelch" class="tnum">OFF</span>
+            </div>
+            <div class="slider-row">
+              <label>Filtr Low</label>
+              <input id="ctl-lowcut" type="range" min="-110000" max="15000" step="50" value="-110000" />
+              <span id="val-lowcut" class="tnum">-110.0 kHz</span>
+            </div>
+            <div class="slider-row">
+              <label>Filtr High</label>
+              <input id="ctl-highcut" type="range" min="-15000" max="110000" step="50" value="110000" />
+              <span id="val-highcut" class="tnum">+110.0 kHz</span>
+            </div>
+            <div class="toggle-row">
+              <label class="chk"><input id="ctl-agc" type="checkbox" checked /> AGC</label>
+              <label class="chk"><input id="ctl-nr" type="checkbox" /> Redukcja szumu</label>
+              <label class="inline-select">De-emph
+                <select id="ctl-deemph">
+                  <option value="50" selected>50 µs (EU)</option>
+                  <option value="75">75 µs (US)</option>
+                </select>
+              </label>
+            </div>
+            <div class="tone-squelch-row" id="tone-squelch-box">
+              <label>CTCSS / DCS</label>
+              <div class="tone-controls-wrap">
+                <select id="ctl-tone-mode" title="Blokada tonowa NFM (CTCSS / DCS)">
+                  <option value="off" selected>Wył. (CSQ)</option>
+                  <option value="ctcss">CTCSS</option>
+                  <option value="dcs">DCS</option>
+                </select>
+                <select id="ctl-ctcss-sel" class="hidden" title="Ton CTCSS (Hz)"></select>
+                <select id="ctl-dcs-sel" class="hidden" title="Kod cyfrowy DCS (N = normalny, I = odwrócony)"></select>
+                <span id="tone-detect-pill" class="ind" title="Wykryty ton CTCSS / kod DCS (kliknij, aby ustawić blokadę)">Auto</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-antenna"/></svg> Odbiornik i Pasma</h3>
+            <span class="pill" id="ds-active-badge">RTL-SDR</span>
+          </div>
+          <div class="preset-select-row">
+            <select id="preset-select"></select>
+            <button id="btn-preset-apply" class="btn btn-sm btn-primary">Zastosuj</button>
+          </div>
+          <div class="hw-grid">
+            <div class="slider-row">
+              <label>Sample Rate</label>
+              <select id="hw-rate">
+                <option value="250000">250 kSPS</option>
+                <option value="1024000">1.024 MSPS</option>
+                <option value="1536000">1.536 MSPS</option>
+                <option value="2048000" selected>2.048 MSPS</option>
+                <option value="2400000">2.400 MSPS</option>
+                <option value="2560000">2.560 MSPS</option>
+              </select>
+            </div>
+            <div class="slider-row">
+              <label>RF Gain</label>
+              <input id="hw-gain" type="range" min="0" max="496" step="1" value="297" />
+              <span id="val-hw-gain" class="tnum">AUTO</span>
+            </div>
+            <div class="toggle-row">
+              <label class="chk"><input id="hw-gain-auto" type="checkbox" checked /> Auto Gain</label>
+              <label class="chk"><input id="hw-rtl-agc" type="checkbox" /> RTL AGC</label>
+              <label class="chk"><input id="hw-v4-notch" type="checkbox" checked /> V4 Notch</label>
+            </div>
+            <div class="slider-row">
+              <label>Korekcja PPM</label>
+              <input id="hw-ppm" type="number" min="-200" max="200" step="1" value="0" />
+            </div>
+            <div class="slider-row">
+              <label>HF (V3/V4)</label>
+              <select id="hw-direct-sampling">
+                <option value="auto_hf" selected>Auto HF</option>
+                <option value="off">Wył. (VHF/UHF)</option>
+                <option value="q_branch">V3 Direct Q</option>
+                <option value="i_branch">V3 Direct I</option>
+              </select>
+            </div>
+            <div class="biastee-box">
+              <label class="chk">
+                <input id="hw-biastee" type="checkbox" />
+                <svg class="ico"><use href="#i-zap"/></svg>
+                <span>Bias-Tee 4.5V (tylko aktywna antena/LNA)</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card card-console">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-terminal"/></svg> Dekodery i Skanery</h3>
+            <div class="tab-btns">
+              <button id="tab-log" class="btn btn-sm btn-seg-active">Log</button>
+              <button id="tab-fmscan" class="btn btn-sm">FM</button>
+              <button id="tab-dabscan" class="btn btn-sm">DAB+</button>
+              <button id="tab-tools" class="btn btn-sm">Status</button>
+              <button id="btn-clear-log" class="btn btn-icon btn-sm" title="Wyczyść"><svg class="ico"><use href="#i-x"/></svg></button>
+            </div>
+          </div>
+          <div id="decoder-log" class="decoder-log"></div>
+          <div id="panel-fmscan" class="scanner-panel hidden">
+            <div class="scanner-top">
+              <button id="btn-scan-fm" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-search"/></svg> Skanuj FM + RDS</button>
+              <button id="btn-save-all-fm" class="btn btn-sm hidden"><svg class="ico"><use href="#i-star"/></svg> Zapisz wszystkie</button>
+              <span id="fm-scan-status" class="mode-desc">Wyszukuje lokalne stacje FM i zapisuje nazwy RDS</span>
+            </div>
+            <div id="fm-scan-list" class="scan-list"></div>
+          </div>
+          <div id="panel-dabscan" class="scanner-panel hidden">
+            <div class="scanner-top">
+              <button id="btn-scan-dab" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-search"/></svg> Skanuj DAB+</button>
+              <span id="dab-scan-status" class="mode-desc">Wyszukuje multipleksy Band III (5A–13F)</span>
+            </div>
+            <div id="dab-scan-list" class="scan-list"></div>
+          </div>
+          <div id="decoder-tools" class="decoder-tools hidden"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- DEDICATED MOBILE STATIONS VIEW (FM + DAB+ + SAVED in iOS Segmented App Layout!) -->
+    <main id="view-stations" class="main-stage hidden">
+      <div class="ios-segmented" id="mob-stations-seg">
+        <button class="ios-seg-btn active" data-sub="fm">FM Radio</button>
+        <button class="ios-seg-btn" data-sub="dab">DAB+</button>
+        <button class="ios-seg-btn" data-sub="fav">Zapisane</button>
+      </div>
+
+      <div id="mob-sub-fm" class="mob-sub-panel">
+        <div class="mob-section-bar">
+          <button id="btn-mob-scan-fm" class="btn btn-primary btn-sm"><svg class="ico"><use href="#i-search"/></svg> Skanuj FM</button>
+          <span id="mob-fm-status" class="mode-desc">Lokalne stacje FM z RDS</span>
+        </div>
+        <div id="mob-fm-list" class="mob-station-cards"></div>
+      </div>
+
+      <div id="mob-sub-dab" class="mob-sub-panel hidden">
+        <div class="mob-section-bar">
+          <button id="btn-mob-scan-dab" class="btn btn-primary btn-sm"><svg class="ico"><use href="#i-search"/></svg> Skanuj DAB+</button>
+          <select id="mob-dab-ch-sel" style="flex:1"></select>
+        </div>
+        <div id="mob-dab-status" class="mode-desc" style="margin-bottom:8px">Wybierz kanał lub zeskanuj pasmo Band III</div>
+        <div id="mob-dab-mux-list" class="mob-station-cards" style="margin-bottom:10px"></div>
+        <div id="mob-dab-svc-list" class="mob-station-cards"></div>
+      </div>
+
+      <div id="mob-sub-fav" class="mob-sub-panel hidden">
+        <div class="mob-section-bar">
+          <button id="btn-mob-add-cur-fav" class="btn btn-primary btn-sm"><svg class="ico"><use href="#i-plus"/></svg> Zapisz bieżący kanał</button>
+          <span class="mode-desc" id="mob-fav-count">0 kanałów</span>
+        </div>
+        <div id="mob-fav-list" class="mob-station-cards"></div>
+      </div>
+    </main>
+
+    <!-- VIEW 2: AMATEUR RADIO & RF DISTANCE MAP (APRS 2m / FT8 / WSPR / M17 / Maidenhead) -->
+    <main id="view-map" class="main-stage hidden">
+      <div class="map-layout">
+        <div class="map-stage-card">
+          <div class="map-top-bar">
+            <div class="map-stats-pills">
+              <span class="pill" id="map-qth-pill"><svg class="ico"><use href="#i-pin"/></svg> QTH: Nieustawione</span>
+              <span class="pill" id="map-count-pill">Stacje: 0</span>
+              <span class="pill pill-accent" id="map-dx-pill">Rekord DX: —</span>
+            </div>
+            <div class="map-quick-btns">
+              <button id="btn-map-tune-aprs" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-radio"/></svg> 2m APRS (144.800)</button>
+              <button id="btn-map-center" class="btn btn-sm" title="Wyśrodkuj na QTH"><svg class="ico"><use href="#i-crosshair"/></svg></button>
+            </div>
+          </div>
+
+          <div id="rf-map-container" class="rf-map-container">
+            <canvas id="rf-map-fallback" class="rf-map-fallback hidden"></canvas>
+          </div>
+
+          <div id="map-pick-banner" class="map-pick-banner hidden">
+            Kliknij dowolny punkt na mapie, aby ustawić lokalizację serwera QTH (ESC anuluje)
+          </div>
+        </div>
+
+        <aside class="map-sidebar">
+          <!-- Admin QTH Location Panel -->
+          <div id="map-admin-qth-card" class="card hidden">
+            <div class="card-header">
+              <h3 class="title-with-ico"><svg class="ico"><use href="#i-pin"/></svg> Lokalizacja Serwera (QTH)</h3>
+              <span class="pill">ADMIN</span>
+            </div>
+            <div class="form-row">
+              <label>Nazwa QTH</label>
+              <input id="qth-name-input" type="text" placeholder="np. Poznań — Antena X300" />
+            </div>
+            <div class="inline-field">
+              <div class="form-row" style="flex:1">
+                <label>Szerokość (Lat)</label>
+                <input id="qth-lat-input" type="number" step="0.0001" placeholder="52.4064" />
+              </div>
+              <div class="form-row" style="flex:1">
+                <label>Długość (Lon)</label>
+                <input id="qth-lon-input" type="number" step="0.0001" placeholder="16.9252" />
+              </div>
+            </div>
+            <div class="tab-btns">
+              <button id="btn-qth-gps" class="btn btn-sm"><svg class="ico"><use href="#i-crosshair"/></svg> Użyj GPS</button>
+              <button id="btn-qth-pick" class="btn btn-sm"><svg class="ico"><use href="#i-pin"/></svg> Wskaż na mapie</button>
+              <button id="btn-qth-save" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-save"/></svg> Zapisz QTH</button>
+            </div>
+            <span id="qth-msg" class="status-note"></span>
+          </div>
+
+          <!-- Heard Stations List with Distance & Bearing -->
+          <div class="card map-list-card">
+            <div class="card-header">
+              <h3 class="title-with-ico"><svg class="ico"><use href="#i-antenna"/></svg> Odebrane Stacje</h3>
+              <div class="tab-btns">
+                <select id="map-proto-filter" class="compact-sel">
+                  <option value="all">Wszystkie</option>
+                  <option value="APRS">APRS (2m)</option>
+                  <option value="FT8">FT8 / WSPR</option>
+                  <option value="M17">M17 / Digi</option>
+                </select>
+                <button id="btn-map-clear" class="btn btn-icon btn-sm hidden" title="Wyczyść mapę (Admin)"><svg class="ico"><use href="#i-trash"/></svg></button>
+              </div>
+            </div>
+            <div id="map-stations-list" class="scan-list map-scan-list">
+              <div class="mode-desc">Nastrój pasmo 2m APRS (144.800 MHz), FT8, WSPR, PSK31 lub M17 — odebrane stacje z lokalizacją pojawią się tutaj wraz z dystansem w km.</div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- VIEW 3: ACCOUNTS, ADMIN PANEL & SAVED CHANNELS -->
+    <main id="view-accounts" class="main-stage hidden">
+      <div class="settings-grid">
+        <div class="card">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-user"/></svg> Twoje Konto</h3>
+            <span class="pill" id="acc-role-badge">Użytkownik</span>
+          </div>
+
+          <div id="acc-logged-box">
+            <div class="drv-item">
+              <div>
+                <strong id="acc-logged-name">—</strong>
+                <div class="tool-hint" id="acc-logged-role">—</div>
+              </div>
+              <button id="btn-do-logout" class="btn btn-sm btn-danger"><svg class="ico"><use href="#i-logout"/></svg> Wyloguj</button>
+            </div>
+            <div class="form-row" style="margin-top:12px">
+              <label>Zmień hasło</label>
+              <div class="inline-field">
+                <input id="acc-new-pass" type="password" placeholder="Nowe hasło (min. 4 znaki)" />
+                <button id="btn-change-pass" class="btn btn-sm btn-primary">Zmień</button>
+              </div>
+              <span id="acc-pass-msg" class="status-note"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-star"/></svg> Zapisane Kanały</h3>
+            <span class="pill" id="bm-count-badge">0 kanałów</span>
+          </div>
+
+          <div id="bm-add-form">
+            <div class="form-row">
+              <label>Zapisz aktualny kanał (<span id="bm-cur-preview">—</span>)</label>
+              <div class="inline-field">
+                <input id="bm-name-input" type="text" placeholder="Nazwa kanału (np. RMF FM, 2m APRS)" />
+                <button id="btn-bm-save" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-star"/></svg> Zapisz</button>
+              </div>
+              <input id="bm-notes-input" type="text" placeholder="Notatka (opcjonalnie)" />
+            </div>
+            <span id="bm-msg" class="status-note"></span>
+          </div>
+
+          <div id="bm-list" class="scan-list"></div>
+        </div>
+
+        <div id="admin-users-card" class="card settings-wide hidden">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-shield"/></svg> Panel Administratora — Konta</h3>
+            <button id="btn-admin-refresh" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Odśwież</button>
+          </div>
+          <div class="admin-create-row">
+            <input id="adm-new-user" type="text" placeholder="Nowy login" />
+            <input id="adm-new-pass" type="password" placeholder="Hasło (min. 4 znaki)" />
+            <select id="adm-new-role">
+              <option value="user" selected>Użytkownik</option>
+              <option value="admin">Administrator</option>
+            </select>
+            <button id="btn-adm-create" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-plus"/></svg> Dodaj konto</button>
+            <span id="adm-msg" class="status-note"></span>
+          </div>
+          <div id="adm-users-list" class="drv-table"></div>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW 4: SETTINGS -->
+    <main id="view-settings" class="main-stage hidden">
+      <div class="mobile-only ios-segmented" style="margin-bottom:4px">
+        <button class="ios-seg-btn active" data-sys-sub="settings">Ustawienia</button>
+        <button class="ios-seg-btn" data-sys-sub="monitor">Zasoby</button>
+      </div>
+      <div class="settings-grid">
+        <div class="card">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-antenna"/></svg> Odbiornik RTL-SDR V3 / V4</h3>
+            <span class="pill">rustsdr.json</span>
+          </div>
+          <div class="form-row"><label>Źródło</label>
+            <select id="set-backend"><option value="usb">USB (RTL-SDR V3 / V4)</option><option value="rtl_tcp">Zdalny rtl_tcp</option></select>
+          </div>
+          <div class="form-row"><label>Model</label>
+            <select id="set-model"><option value="auto">Auto-detekcja</option><option value="v4">RTL-SDR Blog V4</option><option value="v3">RTL-SDR Blog V3</option></select>
+          </div>
+          <div class="form-row"><label>Urządzenie USB</label>
+            <div class="inline-field">
+              <select id="set-usb-device"><option value="0">[0] Skanowanie...</option></select>
+              <button id="btn-set-scan" class="btn btn-icon btn-sm"><svg class="ico"><use href="#i-refresh"/></svg></button>
+            </div>
+          </div>
+          <div class="form-row"><label>rtl_tcp</label><input id="set-rtltcp" type="text" value="127.0.0.1:1234" /></div>
+          <div class="form-row"><label>Częstotliwość startowa</label><input id="set-freq" type="text" value="100M" /></div>
+          <div class="form-row"><label>Sample Rate</label>
+            <select id="set-rate">
+              <option value="250000">250 kSPS</option><option value="1024000">1.024 MSPS</option>
+              <option value="1536000">1.536 MSPS</option><option value="2048000" selected>2.048 MSPS</option>
+              <option value="2400000">2.400 MSPS</option><option value="2560000">2.560 MSPS</option>
+            </select>
+          </div>
+          <div class="form-row"><label>PPM</label><input id="set-ppm" type="number" min="-200" max="200" value="0" /></div>
+          <label class="chk"><input id="set-v4-notch" type="checkbox" checked /> Filtr Notch Blog V4</label>
+          <label class="chk"><input id="set-show-wizard" type="checkbox" /> Panel startowy przy otwarciu</label>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-sliders"/></svg> Silnik FFT i Waterfall</h3>
+            <span class="pill">SIMD</span>
+          </div>
+          <div class="form-row"><label>Rozmiar FFT</label>
+            <select id="set-fft"><option value="1024">1024</option><option value="2048">2048</option><option value="4096" selected>4096</option><option value="8192">8192</option><option value="16384">16384</option></select>
+          </div>
+          <div class="form-row"><label>FPS Waterfalla (<span id="set-fps-val" class="tnum">30 FPS</span>)</label>
+            <input id="set-fps" type="range" min="5" max="60" step="1" value="30" />
+          </div>
+          <div class="form-row"><label>Wygładzanie (<span id="set-smooth-val" class="tnum">0.45</span>)</label>
+            <input id="set-smooth" type="range" min="0.05" max="0.95" step="0.05" value="0.45" />
+          </div>
+          <div class="form-row"><label>Domyślny tryb</label>
+            <select id="set-default-mode">
+              <option value="wfm">WFM</option><option value="fm">NFM</option><option value="am">AM</option>
+              <option value="usb">USB</option><option value="lsb">LSB</option><option value="cw">CW</option>
+              <option value="aprs">APRS 2m</option><option value="dab">DAB+</option>
+            </select>
+          </div>
+          <div class="settings-save-bar">
+            <button id="btn-set-save" class="btn btn-primary"><svg class="ico"><use href="#i-save"/></svg> Zapisz i zastosuj</button>
+            <span id="set-save-msg" class="status-note"></span>
+          </div>
+        </div>
+
+        <div class="card settings-wide" id="rtltcp-server-card">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-network"/></svg> Tryb pracy odbiornika: WebSDR ↔ Serwer rtl_tcp</h3>
+            <span class="ind" id="set-rtltcp-status-pill">Tryb WebSDR</span>
+          </div>
+          <p class="mode-desc">Przełącz cały odbiornik pomiędzy lokalnym <strong>WebSDR</strong> a wyłącznym serwerem <strong>rtl_tcp</strong>. W trybie <strong>rtl_tcp</strong> lokalny WebSDR (wodospad, demodulacja, skanery) zostaje wstrzymany i oddaje 100% kontroli nad RTL-SDR zdalnemu komputerowi (SDR#, SDR++, GQRX, CubicSDR, OpenWebRX).</p>
+          <div class="op-mode-switch" id="op-mode-switch">
+            <button type="button" class="op-mode-btn active" data-op="websdr">
+              <svg class="ico"><use href="#i-radio"/></svg>
+              <div>
+                <strong>Tryb WebSDR</strong>
+                <span>Lokalny odbiór, wodospad, RDS, DAB+, DMR, APRS</span>
+              </div>
+            </button>
+            <button type="button" class="op-mode-btn" data-op="rtltcp">
+              <svg class="ico"><use href="#i-network"/></svg>
+              <div>
+                <strong>Wyłączny serwer rtl_tcp</strong>
+                <span>Przekazuje RTL-SDR po sieci i oddaje 100% sterowania</span>
+              </div>
+            </button>
+          </div>
+          <div class="rtltcp-srv-grid">
+            <div class="rtltcp-srv-form">
+              <div class="inline-field">
+                <div class="form-row" style="flex:1">
+                  <label>Adres nasłuchu (0.0.0.0 = cała sieć LAN)</label>
+                  <input id="set-rtltcp-srv-bind" type="text" value="0.0.0.0" placeholder="0.0.0.0" />
+                </div>
+                <div class="form-row" style="width:110px">
+                  <label>Port TCP</label>
+                  <input id="set-rtltcp-srv-port" type="number" min="1024" max="65535" value="1234" />
+                </div>
+              </div>
+              <div class="form-row">
+                <label>Optymalizacja sieci (Profil Wi-Fi / LAN)</label>
+                <select id="set-rtltcp-profile">
+                  <option value="wifi" selected>Wi-Fi 5 GHz — Zalecane (bufor 8 MB, SO_SNDBUF 2 MB, 256 KB)</option>
+                  <option value="wifi_weak">Wi-Fi 2.4 GHz / Słaby zasięg — Maks. płynność (16 MB, 4 MB, 512 KB)</option>
+                  <option value="lan">Kabel LAN — Najniższe opóźnienie (2 MB, 1 MB, TCP_NODELAY)</option>
+                  <option value="custom">Własne parametry</option>
+                </select>
+              </div>
+              <div class="inline-field">
+                <div class="form-row" style="flex:1">
+                  <label>Bufor jitter Wi-Fi (<span id="val-rtltcp-buf" class="tnum">8 MB</span>)</label>
+                  <input id="set-rtltcp-buf" type="range" min="2" max="32" step="2" value="8" />
+                </div>
+                <div class="form-row" style="width:125px">
+                  <label>TCP SO_SNDBUF</label>
+                  <select id="set-rtltcp-sndbuf">
+                    <option value="512">512 KB</option>
+                    <option value="1024">1 MB</option>
+                    <option value="2048" selected>2 MB</option>
+                    <option value="4096">4 MB</option>
+                  </select>
+                </div>
+                <div class="form-row" style="width:125px">
+                  <label>Pakietowanie</label>
+                  <select id="set-rtltcp-coalesce">
+                    <option value="64">64 KB</option>
+                    <option value="128">128 KB</option>
+                    <option value="256" selected>256 KB</option>
+                    <option value="512">512 KB</option>
+                  </select>
+                </div>
+              </div>
+              <label class="chk"><input id="set-rtltcp-nodelay" type="checkbox" /> TCP_NODELAY (wyłączone = płynniejsze ramki A-MPDU po Wi-Fi)</label>
+              <div class="settings-save-bar">
+                <button id="btn-rtltcp-apply" class="btn btn-primary"><svg class="ico"><use href="#i-save"/></svg> Zastosuj ustawienia</button>
+                <span id="set-rtltcp-msg" class="status-note"></span>
+              </div>
+            </div>
+            <div class="rtltcp-srv-info">
+              <div class="form-row">
+                <label>Adres do wpisania w SDR# / SDR++ / GQRX</label>
+                <div class="inline-field">
+                  <input id="set-rtltcp-connect-addr" type="text" readonly value="—" />
+                  <button id="btn-rtltcp-copy" class="btn btn-sm"><svg class="ico"><use href="#i-copy"/></svg> Kopiuj</button>
+                </div>
+              </div>
+              <div class="rtltcp-bw-box" id="set-rtltcp-bw-tip">
+                <div class="rtltcp-bw-top">
+                  <span>Aktualny strumień RTL-SDR:</span>
+                  <strong id="set-rtltcp-bw-val" class="tnum">2.048 MSPS • 32.8 Mbps</strong>
+                </div>
+                <div class="mode-desc">Wskazówka Wi-Fi: jeśli tnie na słabym Wi-Fi 2.4 GHz, zmniejsz w SDR#/SDR++ <strong>Sample Rate</strong> z 2.048/2.4 MSPS na <strong>1.024 MSPS (16 Mbps)</strong> lub <strong>0.25 MSPS (4 Mbps)</strong> — to natychmiast zmniejsza ruch 2–8×.</div>
+              </div>
+              <div class="form-row">
+                <label>Połączeni zdalni klienci (<span id="set-rtltcp-client-cnt">0</span>)</label>
+                <div id="set-rtltcp-clients-list" class="rtltcp-clients-list">
+                  <span class="mode-desc">Tryb WebSDR — serwer rtl_tcp jest wyłączony.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card settings-wide">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-usb"/></svg> Sterownik Windows WinUSB</h3>
+            <div class="driver-actions">
+              <button id="btn-drv-refresh" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Odśwież</button>
+              <button id="btn-drv-install" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-download"/></svg> Zainstaluj WinUSB</button>
+            </div>
+          </div>
+          <div id="drv-status-banner" class="driver-summary">Sprawdzanie urządzeń USB...</div>
+          <div id="drv-devices-list" class="drv-table"></div>
+          <pre id="drv-install-log" class="driver-log hidden"></pre>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW 5: SYSTEM RESOURCES MONITOR -->
+    <main id="view-monitor" class="main-stage hidden">
+      <div class="mobile-only ios-segmented" style="margin-bottom:4px">
+        <button class="ios-seg-btn" data-sys-sub="settings">Ustawienia</button>
+        <button class="ios-seg-btn active" data-sys-sub="monitor">Zasoby</button>
+      </div>
+      <div class="monitor-grid">
+        <div class="card metric-card">
+          <div class="metric-label">CPU</div>
+          <div class="metric-big tnum" id="mon-cpu-pct">0.0%</div>
+          <div class="metric-sub" id="mon-cpu-brand">—</div>
+          <div class="bar-bg"><div class="bar-fill bar-accent" id="mon-cpu-bar"></div></div>
+        </div>
+        <div class="card metric-card">
+          <div class="metric-label">Pamięć RAM</div>
+          <div class="metric-big tnum" id="mon-ram-pct">0.0%</div>
+          <div class="metric-sub" id="mon-ram-detail">—</div>
+          <div class="bar-bg"><div class="bar-fill bar-green" id="mon-ram-bar"></div></div>
+        </div>
+        <div class="card metric-card">
+          <div class="metric-label">MandarinSDR</div>
+          <div class="metric-big tnum" id="mon-proc-ram">0 MB</div>
+          <div class="metric-sub" id="mon-proc-cpu">—</div>
+          <div class="bar-bg"><div class="bar-fill bar-accent" id="mon-proc-bar"></div></div>
+        </div>
+        <div class="card metric-card">
+          <div class="metric-label">Temperatura</div>
+          <div class="metric-big tnum" id="mon-temp">—</div>
+          <div class="metric-sub" id="mon-os-info">—</div>
+          <div class="bar-bg"><div class="bar-fill bar-green" id="mon-temp-bar"></div></div>
+        </div>
+        <div class="card metric-card">
+          <div class="metric-label">Strumień IQ</div>
+          <div class="metric-big tnum" id="mon-iq-mbps">0.00 MB/s</div>
+          <div class="metric-sub" id="mon-iq-detail">—</div>
+        </div>
+        <div class="card metric-card">
+          <div class="metric-label">DSP / Uptime</div>
+          <div class="metric-mid" id="mon-simd">—</div>
+          <div class="metric-sub" id="mon-uptime">—</div>
+        </div>
+      </div>
+
+      <div class="monitor-bottom">
+        <div class="card">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-cpu"/></svg> Rdzenie CPU</h3>
+            <span class="pill" id="mon-cores-badge">0</span>
+          </div>
+          <div id="mon-cores-grid" class="cores-grid"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-activity"/></svg> Historia (60s)</h3>
+            <span class="pill" id="mon-hw-path">—</span>
+          </div>
+          <canvas id="mon-history-canvas" height="170"></canvas>
+          <div class="meta-grid" id="mon-meta-grid"></div>
+        </div>
+      </div>
+    </main>
+
+    <!-- FLOATING iOS-STYLE MOBILE BOTTOM TAB BAR (Visible ONLY on phones <= 820px!) -->
+    <nav class="mobile-bottom-nav" aria-label="Nawigacja mobilna">
+      <button class="mnav-tab active" data-view="sdr"><svg class="ico"><use href="#i-radio"/></svg><span>Radio</span></button>
+      <button class="mnav-tab" data-view="stations"><svg class="ico"><use href="#i-stations"/></svg><span>Stacje</span></button>
+      <button class="mnav-tab" data-view="map"><svg class="ico"><use href="#i-map"/></svg><span>Mapa</span></button>
+      <button class="mnav-tab" data-view="accounts"><svg class="ico"><use href="#i-user"/></svg><span>Konto</span></button>
+      <button class="mnav-tab" data-view="settings"><svg class="ico"><use href="#i-settings"/></svg><span>System</span></button>
+    </nav>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/app.js"></script>
+</body>
+</html>

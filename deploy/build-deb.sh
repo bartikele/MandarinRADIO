@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Builds a clean Debian/Raspberry Pi OS .deb package for MandarinSDR.
+# Usage:
+#   ./deploy/build-deb.sh <path-to-mandarinsdr-binary> [arch] [version]
+# Example:
+#   ./deploy/build-deb.sh target/aarch64-unknown-linux-gnu/release/mandarinsdr arm64
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN_PATH="${1:-${ROOT_DIR}/target/aarch64-unknown-linux-gnu/release/mandarinsdr}"
+ARCH="${2:-arm64}"
+VERSION="${3:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "${ROOT_DIR}/Cargo.toml" | head -n1)}"
+VERSION="${VERSION#v}"
+
+if [[ ! -f "$BIN_PATH" ]]; then
+    echo "ERROR: Binary not found: $BIN_PATH" >&2
+    exit 1
+fi
+
+OUT_DIR="${ROOT_DIR}/dist"
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+
+mkdir -p "$OUT_DIR"
+mkdir -p \
+    "${STAGE}/DEBIAN" \
+    "${STAGE}/usr/bin" \
+    "${STAGE}/lib/systemd/system" \
+    "${STAGE}/etc/default" \
+    "${STAGE}/etc/udev/rules.d" \
+    "${STAGE}/etc/modprobe.d"
+
+install -m 0755 "$BIN_PATH" "${STAGE}/usr/bin/mandarinsdr"
+install -m 0755 "${ROOT_DIR}/deploy/mandarinsdr-ctl" "${STAGE}/usr/bin/mandarinsdr-ctl"
+install -m 0644 "${ROOT_DIR}/deploy/mandarinsdr.service" "${STAGE}/lib/systemd/system/mandarinsdr.service"
+install -m 0644 "${ROOT_DIR}/deploy/mandarinsdr.default" "${STAGE}/etc/default/mandarinsdr"
+install -m 0644 "${ROOT_DIR}/deploy/99-rtlsdr.rules" "${STAGE}/etc/udev/rules.d/99-mandarinsdr-rtlsdr.rules"
+install -m 0644 "${ROOT_DIR}/deploy/blacklist-mandarinsdr-rtlsdr.conf" "${STAGE}/etc/modprobe.d/blacklist-mandarinsdr-rtlsdr.conf"
+
+# Normalize any CRLF if edited on Windows
+sed -i 's/\r$//' \
+    "${STAGE}/usr/bin/mandarinsdr-ctl" \
+    "${STAGE}/lib/systemd/system/mandarinsdr.service" \
+    "${STAGE}/etc/default/mandarinsdr" \
+    "${STAGE}/etc/udev/rules.d/99-mandarinsdr-rtlsdr.rules" \
+    "${STAGE}/etc/modprobe.d/blacklist-mandarinsdr-rtlsdr.conf"
+
+INSTALLED_KB="$(du -sk "${STAGE}/usr" "${STAGE}/lib" "${STAGE}/etc" | awk '{s+=$1} END {print s}')"
+
+cat > "${STAGE}/DEBIAN/control" <<EOF
+Package: mandarinsdr
+Version: ${VERSION}
+Section: hamradio
+Priority: optional
+Architecture: ${ARCH}
+Installed-Size: ${INSTALLED_KB}
+Maintainer: MandarinSDR <noreply@mandarinsdr.local>
+Depends: libc6, systemd, udev
+Description: MandarinSDR WebSDR & rtl_tcp server for RTL-SDR Blog V3 & V4
+ Turbo-optimized Rust WebSDR server with native FM RDS, DAB/DAB+ (HE-AAC + MOT),
+ DMR AMBE+2 voice, CTCSS/DCS tone squelch, APRS/FT8 OpenStreetMap distance map,
+ and Wi-Fi-optimized rtl_tcp relay for Raspberry Pi 4B.
+EOF
+
+cat > "${STAGE}/DEBIAN/conffiles" <<'EOF'
+/etc/default/mandarinsdr
+EOF
+
+cat > "${STAGE}/DEBIAN/postinst" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if ! getent group plugdev >/dev/null 2>&1; then
+    groupadd --system plugdev || true
+fi
+
+if ! id -u mandarinsdr >/dev/null 2>&1; then
+    useradd --system --no-create-home --home-dir /var/lib/mandarinsdr --shell /usr/sbin/nologin --gid plugdev mandarinsdr || true
+else
+    usermod -aG plugdev mandarinsdr || true
+fi
+
+mkdir -p /var/lib/mandarinsdr
+chown -R mandarinsdr:plugdev /var/lib/mandarinsdr
+
+# Unload kernel DVB-T driver immediately so RTL-SDR works without rebooting
+if command -v modprobe >/dev/null 2>&1; then
+    modprobe -r dvb_usb_rtl28xxu rtl2832_sdr rtl2832 rtl2830 2>/dev/null || true
+fi
+
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules 2>/dev/null || true
+    udevadm trigger --subsystem-match=usb 2>/dev/null || true
+fi
+
+if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    systemctl daemon-reload
+    systemctl enable mandarinsdr.service
+    systemctl restart mandarinsdr.service
+    IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
+    echo ""
+    echo "=========================================================="
+    echo "  MandarinSDR zainstalowany i uruchomiony!"
+    echo "  Panel WWW:   http://${IP}:8073"
+    echo "  Aktualizacja: sudo apt update && sudo apt upgrade -y"
+    echo "  Zarządzanie:  mandarinsdr-ctl status | logs | update"
+    echo "=========================================================="
+fi
+EOF
+chmod 0755 "${STAGE}/DEBIAN/postinst"
+
+cat > "${STAGE}/DEBIAN/prerm" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "remove" ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    systemctl stop mandarinsdr.service || true
+    systemctl disable mandarinsdr.service || true
+fi
+EOF
+chmod 0755 "${STAGE}/DEBIAN/prerm"
+
+cat > "${STAGE}/DEBIAN/postrm" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    systemctl daemon-reload || true
+fi
+if [[ "${1:-}" == "purge" ]]; then
+    rm -rf /var/lib/mandarinsdr
+fi
+EOF
+chmod 0755 "${STAGE}/DEBIAN/postrm"
+
+DEB_FILE="${OUT_DIR}/mandarinsdr_${VERSION}_${ARCH}.deb"
+dpkg-deb --build --root-owner-group "$STAGE" "$DEB_FILE"
+echo "Built Debian package: ${DEB_FILE} ($(du -h "$DEB_FILE" | awk '{print $1}'))"

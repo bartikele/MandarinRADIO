@@ -1,0 +1,2898 @@
+// MandarinSDR Frontend — Apple/Google Minimalist WebSDR, Native iOS Mobile App, Auth Gate & RF Distance Map
+(() => {
+  'use strict';
+
+  const ico = (id, cls = '') => `<svg class="ico ${cls}"><use href="#${id}"/></svg>`;
+
+  const state = {
+    ws: null,
+    wsReconnectTimer: null,
+    clientId: 0,
+    activeView: 'sdr',
+    centerFreqHz: 100_000_000,
+    sampleRate: 2_048_000,
+    tuneFreqHz: 100_000_000,
+    mode: 'wfm',
+    lowCutHz: -110000,
+    highCutHz: 110000,
+    modes: [],
+    presets: [],
+    decoders: [],
+    ctcssTones: [],
+    dcsCodes: [],
+    toneMode: 'off',
+    ctcssHz: 88.5,
+    dcsCode: 23,
+    dcsInverted: false,
+    detectedTone: { ctcss_hz: null, dcs_code: null, dcs_inverted: false, dcs_label: null },
+    dabChannels: [],
+    config: null,
+    hardware: null,
+    rtltcpServer: null,
+    authToken: localStorage.getItem('mandarinsdr_token') || '',
+    user: null,
+    rds: null,
+    lastRdsLogoKey: '',
+    fmStations: [],
+    dabEnsembles: {},
+    dabScanList: [],
+    activeDabChannel: null,
+    lastAutoProbedDabCh: null,
+    // Map state
+    mapQth: { lat: null, lon: null, name: 'MandarinSDR QTH', grid: null },
+    mapStations: [],
+    mapFilter: 'all',
+    mapPickMode: false,
+    leafletMap: null,
+    leafletLayer: null,
+    // Live text decoder window state
+    tdAutoScroll: true,
+    tdStreamText: '',
+    tdItems: [],
+    tdLastMode: '',
+    // Waterfall & audio
+    stepHz: 1000,
+    zoom: 1.0,
+    viewCenterOffsetHz: 0,
+    wfMinDb: -98,
+    wfMaxDb: -25,
+    colormapName: 'turbo',
+    colormap: new Uint8Array(256 * 3),
+    lastSpectrum: null,
+    lastFftMinDb: -115,
+    lastFftMaxDb: -5,
+    wfFrameCount: 0,
+    wfFps: 0,
+    wizardShownOnce: false,
+    cpuHist: [],
+    ramHist: [],
+    audioCtx: null,
+    audioNode: null,
+    audioMode: null, // 'worklet' | 'script'
+    scriptBuf: null,
+    scriptRead: 0,
+    scriptWrite: 0,
+    scriptAvail: 0,
+    scriptStarted: false,
+    scriptPhase: 0,
+    audioActive: false,
+    dragging: false,
+    dragStartX: 0,
+    dragStartCenterFreq: 0,
+    dragMoved: false,
+    pinchStartDist: 0,
+    pinchStartZoom: 1.0,
+    lastTuneSendMs: 0,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const specCanvas = $('spectrum-canvas');
+  const rulerCanvas = $('ruler-canvas');
+  const wfCanvas = $('waterfall-canvas');
+  const specCtx = specCanvas.getContext('2d');
+  const rulerCtx = rulerCanvas.getContext('2d');
+  const wfCtx = wfCanvas.getContext('2d', { alpha: false });
+  const canvasStack = $('canvas-stack');
+  const monCanvas = $('mon-history-canvas');
+  const monCtx = monCanvas.getContext('2d');
+
+  // ---- Auth Helpers & Authorized Fetch ----
+  function authHeaders(json = true) {
+    const h = {};
+    if (json) h['Content-Type'] = 'application/json';
+    if (state.authToken) h['X-Auth-Token'] = state.authToken;
+    return h;
+  }
+
+  async function apiFetch(url, opts = {}) {
+    const merged = {
+      credentials: 'same-origin',
+      ...opts,
+      headers: { ...authHeaders(!!opts.body), ...(opts.headers || {}) },
+    };
+    const resp = await fetch(url, merged);
+    if (resp.status === 401 && !url.startsWith('/api/auth/')) {
+      showAuthGate('Sesja wygasła. Zaloguj się ponownie.');
+    }
+    return resp;
+  }
+
+  function showAuthGate(message = '') {
+    state.user = null;
+    if (state.ws) {
+      try { state.ws.close(); } catch (_) { }
+      state.ws = null;
+    }
+    if (state.wsReconnectTimer) {
+      clearTimeout(state.wsReconnectTimer);
+      state.wsReconnectTimer = null;
+    }
+    document.body.classList.add('locked-auth');
+    $('app-shell').classList.add('hidden');
+    $('auth-gate').classList.remove('hidden');
+    $('gate-msg').textContent = message;
+  }
+
+  function unlockAppShell(user) {
+    document.body.classList.remove('locked-auth');
+    $('auth-gate').classList.add('hidden');
+    $('app-shell').classList.remove('hidden');
+    applyAuthUi(user);
+    requestAnimationFrame(resizeCanvases);
+    if (!state.ws || state.ws.readyState > 1) {
+      connectWs();
+    }
+  }
+
+  async function checkSession() {
+    try {
+      const res = await fetch('/api/auth/me', {
+        credentials: 'same-origin',
+        headers: authHeaders(false),
+      }).then((r) => r.json());
+      if (res && res.user) {
+        unlockAppShell(res.user);
+      } else {
+        showAuthGate('');
+      }
+    } catch (_) {
+      showAuthGate('Błąd połączenia z serwerem.');
+    }
+  }
+
+  // ---- Navigation (Desktop Tabs + iOS Bottom Tab Bar) ----
+  function switchView(viewName) {
+    state.activeView = viewName;
+    document.querySelectorAll('.nav-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.view === viewName);
+    });
+    document.querySelectorAll('.mnav-tab').forEach((b) => {
+      const v = b.dataset.view;
+      const isSys = (viewName === 'settings' || viewName === 'monitor') && v === 'settings';
+      b.classList.toggle('active', v === viewName || isSys);
+    });
+
+    for (const id of ['sdr', 'stations', 'map', 'accounts', 'settings', 'monitor']) {
+      const el = $('view-' + id);
+      if (el) el.classList.toggle('hidden', id !== viewName);
+    }
+
+    if (viewName === 'sdr') {
+      requestAnimationFrame(resizeCanvases);
+    } else if (viewName === 'stations') {
+      renderMobileStationsView();
+    } else if (viewName === 'map') {
+      requestAnimationFrame(() => {
+        ensureMapInit();
+        renderMap();
+      });
+    } else if (viewName === 'accounts') {
+      updateBookmarkPreview();
+      if (state.user && state.user.role === 'admin') loadAdminUsers();
+    } else if (viewName === 'settings') {
+      refreshUsbDevices();
+      refreshDriverStatus();
+    } else if (viewName === 'monitor') {
+      drawMonitorHistory();
+    }
+  }
+
+  document.querySelectorAll('.nav-tab, .mnav-tab').forEach((btn) => {
+    btn.onclick = () => switchView(btn.dataset.view);
+  });
+
+  // Mobile System segmented switch (Settings <-> Monitor)
+  document.querySelectorAll('[data-sys-sub]').forEach((btn) => {
+    btn.onclick = () => switchView(btn.dataset.sysSub);
+  });
+
+  // ---- Scientific Colormaps (Neutral Turbo default) ----
+  function buildColormap(name) {
+    const lut = new Uint8Array(256 * 3);
+    for (let i = 0; i < 256; i++) {
+      const t = i / 255;
+      let r = 0, g = 0, b = 0;
+      if (name === 'turbo') {
+        r = Math.max(0, Math.min(1, 0.1357 + t * (4.615 + t * (-42.66 + t * (132.13 + t * (-152.94 + t * 59.28))))));
+        g = Math.max(0, Math.min(1, 0.0914 + t * (2.264 + t * (4.164 + t * (-34.10 + t * (51.20 - t * 23.62))))));
+        b = Math.max(0, Math.min(1, 0.1066 + t * (12.64 + t * (-60.58 + t * (110.36 + t * (-89.90 + t * 27.34))))));
+      } else if (name === 'openwebrx') {
+        if (t < 0.25) { b = t * 4 * 0.7; }
+        else if (t < 0.5) { g = (t - 0.25) * 4; b = 0.7 + (t - 0.25) * 1.2; }
+        else if (t < 0.75) { r = (t - 0.5) * 4; g = 1.0; b = 1.0 - (t - 0.5) * 4; }
+        else { r = 1.0; g = 1.0 - (t - 0.75) * 3.2; b = (t - 0.75) * 3.0; }
+      } else if (name === 'viridis') {
+        r = Math.max(0, Math.min(1, 0.267 + t * (-0.005 + t * (1.28 + t * -0.55))));
+        g = Math.max(0, Math.min(1, 0.005 + t * (1.42 + t * -0.52)));
+        b = Math.max(0, Math.min(1, 0.329 + t * (1.44 + t * (-2.75 + t * 1.12))));
+      } else if (name === 'magma') {
+        r = Math.max(0, Math.min(1, t * 1.5));
+        g = Math.max(0, Math.min(1, Math.pow(t, 2.2)));
+        b = Math.max(0, Math.min(1, Math.sin(t * Math.PI) * 0.75 + t * 0.3));
+      } else {
+        r = g = b = t;
+      }
+      lut[i * 3] = Math.round(r * 255);
+      lut[i * 3 + 1] = Math.round(g * 255);
+      lut[i * 3 + 2] = Math.round(b * 255);
+    }
+    state.colormap = lut;
+  }
+  buildColormap('turbo');
+
+  // ---- Responsive Canvas Resize ----
+  let wfRowImg = null;
+  function resizeCanvases() {
+    if (!canvasStack) return;
+    const w = Math.max(260, Math.floor(canvasStack.clientWidth || window.innerWidth - 24));
+    const isMobile = window.innerWidth <= 820;
+    const specH = isMobile ? 74 : 112;
+    const wfH = isMobile ? 155 : 270;
+    specCanvas.width = w;
+    specCanvas.height = specH;
+    rulerCanvas.width = w;
+    rulerCanvas.height = 24;
+    if (wfCanvas.width !== w || wfCanvas.height !== wfH) {
+      wfCanvas.width = w;
+      wfCanvas.height = wfH;
+      wfCtx.fillStyle = '#050507';
+      wfCtx.fillRect(0, 0, w, wfH);
+      wfRowImg = wfCtx.createImageData(w, 1);
+    }
+    drawRuler();
+  }
+  window.addEventListener('resize', () => {
+    if (state.activeView === 'sdr') resizeCanvases();
+    if (state.activeView === 'monitor') drawMonitorHistory();
+    if (state.activeView === 'map') {
+      if (state.leafletMap) state.leafletMap.invalidateSize();
+      else renderFallbackMap();
+    }
+  });
+
+  function visibleSpanHz() { return state.sampleRate / state.zoom; }
+  function viewStartHz() {
+    const span = visibleSpanHz();
+    const maxOffset = (state.sampleRate - span) * 0.5;
+    state.viewCenterOffsetHz = Math.max(-maxOffset, Math.min(maxOffset, state.viewCenterOffsetHz));
+    return state.centerFreqHz + state.viewCenterOffsetHz - span * 0.5;
+  }
+  function freqToX(freqHz, width) { return ((freqHz - viewStartHz()) / visibleSpanHz()) * width; }
+  function xToFreq(x, width) { return Math.round(viewStartHz() + (x / width) * visibleSpanHz()); }
+
+  // ---- Frequency Display & Mobile Player Sync ----
+  function renderFreqDigits() {
+    const container = $('freq-digits');
+    const str = Math.max(0, Math.round(state.tuneFreqHz)).toString().padStart(10, '0');
+    let html = '';
+    const powers = [1e9, 1e8, 1e7, 1e6, 1e5, 1e4, 1e3, 1e2, 1e1, 1];
+    for (let i = 0; i < 10; i++) {
+      if (i === 1 || i === 4 || i === 7) html += '<span class="fsep">.</span>';
+      const dim = i < 10 - String(Math.round(state.tuneFreqHz)).length ? ' style="opacity:0.26"' : '';
+      html += `<span class="fdigit" data-step="${powers[i]}"${dim}>${str[i]}</span>`;
+    }
+    html += '<span class="funit">Hz</span>';
+    container.innerHTML = html;
+
+    container.querySelectorAll('.fdigit').forEach((el) => {
+      el.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        setTuneFreq(state.tuneFreqHz + (e.deltaY < 0 ? 1 : -1) * Number(el.dataset.step), false);
+      }, { passive: false });
+      el.addEventListener('click', (e) => {
+        const step = Number(el.dataset.step);
+        const rect = el.getBoundingClientRect();
+        setTuneFreq(state.tuneFreqHz + (e.clientY < rect.top + rect.height / 2 ? step : -step), false);
+      });
+    });
+
+    updateMobileNowPlaying();
+  }
+
+  function updateMobileNowPlaying() {
+    const mFreq = $('mob-freq-btn');
+    if (mFreq) {
+      const mhz = state.tuneFreqHz / 1e6;
+      mFreq.textContent = mhz >= 1 ? `${mhz.toFixed(3)} MHz` : `${(state.tuneFreqHz / 1e3).toFixed(1)} kHz`;
+    }
+
+    const titleEl = $('mob-station-title');
+    const subEl = $('mob-station-sub');
+    const logoEl = $('mob-station-logo');
+    if (!titleEl || !subEl) return;
+
+    if (state.mode === 'dab') {
+      const ens = state.activeDabChannel ? state.dabEnsembles[state.activeDabChannel] : null;
+      const activeSvc = ens && ens.services ? ens.services.find((s) => s.sid === ens.active_sid) : null;
+      if (activeSvc) {
+        titleEl.textContent = activeSvc.name;
+        subEl.textContent = activeSvc.dls || `${ens.ensemble_name} • ${activeSvc.codec} ${activeSvc.bitrate_kbps}k`;
+        if (logoEl) {
+          if (logoEl.dataset.srcKey !== activeSvc.icon_url) {
+            logoEl.dataset.srcKey = activeSvc.icon_url;
+            logoEl.src = activeSvc.icon_url;
+          }
+          logoEl.classList.remove('hidden');
+        }
+        return;
+      }
+      titleEl.textContent = ens ? ens.ensemble_name : 'Radio cyfrowe DAB+';
+      subEl.textContent = ens ? ens.status_note : 'Wybierz kanał w zakładce Stacje';
+      if (logoEl) logoEl.classList.add('hidden');
+    } else if (state.mode === 'wfm') {
+      const matchFm = state.fmStations.find((s) => Math.abs(s.freq_hz - state.tuneFreqHz) <= 55_000);
+      const rdsPs = (state.rds && state.rds.ps && state.rds.ps.trim().length >= 2) ? state.rds.ps.trim() : '';
+      const rdsPi = (state.rds && state.rds.pi) || (matchFm && matchFm.rds_pi) || '';
+      const name = (matchFm && matchFm.rds_ps) || rdsPs || 'Radio FM';
+      titleEl.textContent = name;
+      subEl.textContent = (state.rds && state.rds.rt) || (state.rds && state.rds.pty_name && state.rds.pty_name !== 'Brak' ? state.rds.pty_name : 'Wideband FM Stereo / RDS');
+      if (logoEl) {
+        const key = rdsPi ? `pi:${rdsPi}` : (name !== 'Radio FM' ? `nm:${name}` : '');
+        if (key) {
+          if (logoEl.dataset.srcKey !== key) {
+            logoEl.dataset.srcKey = key;
+            logoEl.src = `/api/station/logo?name=${encodeURIComponent(name)}&pi=${encodeURIComponent(rdsPi)}`;
+          }
+          logoEl.classList.remove('hidden');
+        } else {
+          logoEl.classList.add('hidden');
+        }
+      }
+    } else {
+      const spec = state.modes.find((m) => m.id === state.mode);
+      titleEl.textContent = spec ? spec.label : state.mode.toUpperCase();
+      let subText = spec ? spec.description : '';
+      if (state.mode === 'fm' && state.detectedTone) {
+        if (state.detectedTone.ctcss_hz != null) {
+          subText = `Wykryto CTCSS ${Number(state.detectedTone.ctcss_hz).toFixed(1)} Hz`;
+        } else if (state.detectedTone.dcs_label) {
+          subText = `Wykryto DCS ${state.detectedTone.dcs_label}`;
+        } else if (state.toneMode === 'ctcss') {
+          subText = `Blokada CTCSS ${Number(state.ctcssHz).toFixed(1)} Hz`;
+        } else if (state.toneMode === 'dcs') {
+          subText = `Blokada DCS ${String(state.dcsCode).padStart(3, '0')}${state.dcsInverted ? 'I' : 'N'}`;
+        }
+      }
+      subEl.textContent = subText;
+      if (logoEl) logoEl.classList.add('hidden');
+    }
+  }
+
+  function parseFreqInput(raw) {
+    const s = String(raw).trim().toLowerCase().replace(/,/g, '.').replace(/\s+/g, '');
+    if (!s) return null;
+    let mult = 1, numStr = s;
+    if (s.endsWith('ghz') || s.endsWith('g')) { mult = 1e9; numStr = s.replace(/g(hz)?$/, ''); }
+    else if (s.endsWith('mhz') || s.endsWith('m')) { mult = 1e6; numStr = s.replace(/m(hz)?$/, ''); }
+    else if (s.endsWith('khz') || s.endsWith('k')) { mult = 1e3; numStr = s.replace(/k(hz)?$/, ''); }
+    else if (s.endsWith('hz')) { mult = 1; numStr = s.replace(/hz$/, ''); }
+    else {
+      const n = Number(s);
+      if (!Number.isFinite(n)) return null;
+      if (n < 2000) return Math.round(n * 1e6);
+      if (n < 30000) return Math.round(n * 1e3);
+      return Math.round(n);
+    }
+    const val = Number(numStr);
+    return Number.isFinite(val) ? Math.round(val * mult) : null;
+  }
+
+  function formatFreqShort(hz) {
+    if (hz >= 1e6) return (hz / 1e6).toFixed(3).replace(/\.?0+$/, '') + 'M';
+    if (hz >= 1e3) return (hz / 1e3).toFixed(1) + 'k';
+    return String(hz);
+  }
+
+  function sendJson(obj) {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify(obj));
+    }
+  }
+
+  function setTuneFreq(freqHz, alsoCenterHw = false) {
+    freqHz = Math.max(500_000, Math.min(1_766_000_000, Math.round(freqHz)));
+    state.tuneFreqHz = freqHz;
+    state.rds = null;
+    state.lastRdsLogoKey = '';
+    applyToneDetectUi({ ctcss_hz: null, dcs_code: null, dcs_inverted: false, dcs_label: null });
+    renderFreqDigits();
+
+    const payload = { type: 'tune', tune_freq_hz: freqHz };
+    if (alsoCenterHw) {
+      state.centerFreqHz = freqHz;
+      state.viewCenterOffsetHz = 0;
+      payload.center_freq_hz = freqHz;
+    } else {
+      const start = viewStartHz();
+      const span = visibleSpanHz();
+      if (freqHz < start + span * 0.08 || freqHz > start + span * 0.92) {
+        state.viewCenterOffsetHz = freqHz - state.centerFreqHz;
+      }
+    }
+    sendJson(payload);
+    drawRuler();
+    updateBroadcastBars();
+  }
+
+  function tuneSmart(freqHz) {
+    const inBand = Math.abs(freqHz - state.centerFreqHz) <= state.sampleRate * 0.42;
+    setTuneFreq(freqHz, !inBand);
+  }
+
+  // ---- Live Text Decoder Window (for CW, RTTY, PSK31, APRS, POCSAG, FT8, WSPR, DATA, DIG, ADS-B, etc.) ----
+  const TEXT_DECODER_MODES = {
+    cw: { stream: true, title: 'Dekoder tekstu — CW (Morse)', placeholder: 'Nasłuchiwanie kodu Morse’a (CW) — dekodowane litery i słowa pojawią się tutaj na żywo...' },
+    rtty: { stream: true, title: 'Dekoder tekstu — RTTY (45.45 Baudot)', placeholder: 'Nasłuchiwanie RTTY (170 Hz shift) — przesyłany tekst pojawi się tutaj na żywo...' },
+    psk31: { stream: true, title: 'Dekoder tekstu — PSK31 (Varicode)', placeholder: 'Nasłuchiwanie BPSK31 — przesyłany tekst pojawi się tutaj na żywo...' },
+    data: { stream: true, title: 'Dekoder tekstu — DATA', placeholder: 'Odbiór transmisji tekstowych / danych...' },
+    dig: { stream: true, title: 'Dekoder tekstu — DIG', placeholder: 'Odbiór cyfrowych transmisji tekstowych...' },
+    aprs: { stream: false, title: 'Odbiór pakietów i tekstu — APRS 2m', placeholder: 'Nasłuchiwanie APRS (144.800 MHz, 1200 baud AFSK) — odebrane znaki, trasy i wiadomości tekstowe pojawią się tutaj...' },
+    pocsag: { stream: false, title: 'Odbiór wiadomości — POCSAG Pager', placeholder: 'Nasłuchiwanie POCSAG (512/1200/2400 baud) — odebrane wiadomości pagerowe (RIC + tekst) pojawią się tutaj...' },
+    ft8: { stream: false, title: 'Odbiór komunikatów — FT8', placeholder: 'Nasłuchiwanie ramek FT8 (cykle 15 s) — odebrane znaki, raporty SNR i lokatory pojawią się tutaj...' },
+    wspr: { stream: false, title: 'Odbiór beaconów — WSPR', placeholder: 'Nasłuchiwanie WSPR (cykle 2 min) — odebrane stacje i lokatory pojawią się tutaj...' },
+    adsb: { stream: false, title: 'Odbiór ramek — ADS-B (1090 MHz)', placeholder: 'Nasłuchiwanie ADS-B 1090 MHz — odebrane ICAO, callsigny i dane lotu pojawią się tutaj...' },
+    m17: { stream: false, title: 'Dane i znaki — M17', placeholder: 'Nasłuchiwanie M17 4FSK — znaki SRC/DST i metadane pojawią się tutaj...' },
+    dmr: { stream: false, title: 'Ramki i metadane — DMR', placeholder: 'Nasłuchiwanie DMR 4FSK — Color Code, szczelina (TS1/TS2), TalkGroup i ID pojawią się tutaj...' },
+    ysf: { stream: false, title: 'Ramki i metadane — YSF', placeholder: 'Nasłuchiwanie Yaesu System Fusion — odebrane znaki i dane pojawią się tutaj...' },
+    dstar: { stream: false, title: 'Ramki i tekst — D-STAR', placeholder: 'Nasłuchiwanie D-STAR — odebrane znaki i wiadomości pojawią się tutaj...' },
+    p25: { stream: false, title: 'Ramki i metadane — P25', placeholder: 'Nasłuchiwanie APCO P25 — odebrane ID i komunikaty pojawią się tutaj...' },
+    nxdn: { stream: false, title: 'Ramki i metadane — NXDN', placeholder: 'Nasłuchiwanie NXDN — odebrane ramki i komunikaty pojawią się tutaj...' },
+    tetra: { stream: false, title: 'Analiza i ramki — TETRA', placeholder: 'Nasłuchiwanie TETRA — wykryte ramki i informacje sieciowe pojawią się tutaj...' },
+    freedv: { stream: false, title: 'Dane i tekst — FreeDV', placeholder: 'Nasłuchiwanie FreeDV — odebrane teksty i status synchronizacji pojawią się tutaj...' },
+    radel: { stream: false, title: 'Dane i status — RADE-L', placeholder: 'Nasłuchiwanie RADE-L — status i odebrane komunikaty pojawią się tutaj...' },
+    radeu: { stream: false, title: 'Dane i status — RADE-U', placeholder: 'Nasłuchiwanie RADE-U — status i odebrane komunikaty pojawią się tutaj...' },
+    drm: { stream: false, title: 'Tekst i stacje — DRM', placeholder: 'Nasłuchiwanie DRM — komunikaty tekstowe stacji pojawią się tutaj...' },
+  };
+
+  function clearTextDecoderWindow() {
+    state.tdStreamText = '';
+    state.tdItems = [];
+    renderTextDecoderOutput();
+  }
+
+  function updateTextDecoderBar() {
+    const bar = $('text-decoder-bar');
+    if (!bar) return;
+    const cfg = TEXT_DECODER_MODES[state.mode];
+    bar.classList.toggle('hidden', !cfg);
+    if (!cfg) return;
+
+    if (state.tdLastMode !== state.mode) {
+      state.tdLastMode = state.mode;
+      state.tdStreamText = '';
+      state.tdItems = [];
+      const stEl = $('td-status');
+      if (stEl) stEl.textContent = 'Nasłuchiwanie sygnału...';
+    }
+
+    const spec = state.modes.find((m) => m.id === state.mode);
+    const badge = $('td-proto-badge');
+    const title = $('td-title');
+    if (badge) badge.textContent = spec ? spec.label : state.mode.toUpperCase();
+    if (title) title.textContent = cfg.title;
+    renderTextDecoderOutput();
+  }
+
+  function renderTextDecoderOutput() {
+    const out = $('td-output');
+    const cnt = $('td-count');
+    const cfg = TEXT_DECODER_MODES[state.mode];
+    if (!out || !cfg) return;
+
+    out.classList.toggle('td-stream-mode', !!cfg.stream);
+
+    if (cfg.stream) {
+      const len = state.tdStreamText.length;
+      if (cnt) cnt.textContent = `${len} znaków`;
+      if (!len) {
+        out.innerHTML = `<span class="td-placeholder">${escapeHtml(cfg.placeholder)}</span><span class="td-cursor"></span>`;
+      } else {
+        out.innerHTML = `${escapeHtml(state.tdStreamText)}<span class="td-cursor"></span>`;
+      }
+    } else {
+      const n = state.tdItems.length;
+      if (cnt) cnt.textContent = n === 1 ? '1 wiadomość' : `${n} wiadomości`;
+      if (!n) {
+        out.innerHTML = `<div class="td-placeholder">${escapeHtml(cfg.placeholder)}</div>`;
+      } else {
+        out.innerHTML = state.tdItems.map((it) => {
+          const meta = it.meta ? `<span class="td-meta">${escapeHtml(it.meta)}</span>` : '';
+          return `<div class="td-row"><span class="td-ts">${escapeHtml(it.ts)}</span>${meta}<span class="td-text">${escapeHtml(it.text)}</span></div>`;
+        }).join('');
+      }
+    }
+
+    if (state.tdAutoScroll) {
+      out.scrollTop = out.scrollHeight;
+    }
+  }
+
+  function feedTextDecoderMessage(msg) {
+    const cfg = TEXT_DECODER_MODES[state.mode];
+    if (!cfg || !msg) return;
+    const proto = String(msg.protocol || '').toUpperCase();
+    // Ignore unrelated system / broadcast / tone notifications
+    if (proto === 'SYS' || proto === 'AUDIO' || proto === 'FAV' || proto === 'CTCSS' || proto === 'DCS' || proto === 'RDS' || proto.startsWith('DAB')) {
+      return;
+    }
+
+    if (msg.kind === 'status') {
+      const stEl = $('td-status');
+      if (stEl && msg.text) stEl.textContent = msg.text;
+      return;
+    }
+
+    const txt = String(msg.text || '');
+    if (!txt.trim()) return;
+
+    if (cfg.stream) {
+      if (msg.source && $('td-status')) {
+        $('td-status').textContent = `Odbiór aktywny (${msg.source})`;
+      } else if ($('td-status')) {
+        $('td-status').textContent = 'Odbiór tekstu aktywny';
+      }
+      const sep = state.tdStreamText && !state.tdStreamText.endsWith(' ') && !state.tdStreamText.endsWith('\n') && !txt.startsWith(' ') ? ' ' : '';
+      state.tdStreamText += sep + txt;
+      if (state.tdStreamText.length > 8000) {
+        state.tdStreamText = state.tdStreamText.slice(-6500);
+      }
+    } else {
+      const ts = new Date(msg.timestamp_ms || Date.now()).toTimeString().slice(0, 8);
+      const meta = msg.source
+        ? `${msg.source}${msg.target ? ' → ' + msg.target : ''}`
+        : proto;
+      state.tdItems.push({ ts, meta, text: txt });
+      if (state.tdItems.length > 120) state.tdItems.shift();
+      if ($('td-status')) $('td-status').textContent = `Ostatni odbiór: ${ts}`;
+    }
+    renderTextDecoderOutput();
+  }
+
+  // ---- Broadcast Bars (FM RDS + DAB+ + Live Text Decoder) ----
+  function updateBroadcastBars() {
+    const f = state.tuneFreqHz;
+    const isFmBand = state.mode === 'wfm' || (f >= 87_400_000 && f <= 108_100_000);
+    const isDabBand = state.mode === 'dab' || (f >= 174_000_000 && f <= 240_000_000);
+    $('fm-broadcast-bar').classList.toggle('hidden', !isFmBand);
+    $('dab-ensemble-bar').classList.toggle('hidden', !isDabBand);
+    updateTextDecoderBar();
+
+    if (isDabBand && state.dabChannels.length) {
+      const match = state.dabChannels.find(([_, cf]) => Math.abs(cf - f) <= 400_000);
+      if (match) {
+        const [chName, chFreq] = match;
+        state.activeDabChannel = chName;
+        $('dab-quick-ch').value = chName;
+        if ($('mob-dab-ch-sel')) $('mob-dab-ch-sel').value = chName;
+        $('dab-ens-ch').textContent = `DAB+ ${chName}`;
+        if (state.dabEnsembles[chName]) {
+          renderDabEnsemble(state.dabEnsembles[chName]);
+        } else if (state.mode === 'dab' && state.lastAutoProbedDabCh !== chName) {
+          state.lastAutoProbedDabCh = chName;
+          probeDabChannel(chName, chFreq);
+        }
+      }
+    }
+    updateBookmarkPreview();
+    updateMobileNowPlaying();
+  }
+
+  function applyRdsUi(rds) {
+    state.rds = rds;
+    const tag = $('rds-sync-badge');
+    tag.classList.toggle('locked', !!rds.synced);
+    tag.textContent = rds.synced ? 'RDS LOCK' : 'RDS';
+    $('rds-ps').textContent = rds.ps ? rds.ps.padEnd(8, ' ') : '--------';
+    $('rds-pi').textContent = rds.pi ? `PI:${rds.pi}` : 'PI:----';
+    $('rds-pty').textContent = rds.pty_name || 'Brak PTY';
+    $('rds-tp').className = rds.tp ? 'ind on' : 'ind';
+    $('rds-ta').className = rds.ta ? 'ind stereo-on' : 'ind';
+    $('rds-rt').textContent = rds.rt ? rds.rt : (rds.synced ? `RDS aktywny (${rds.groups_ok} grup)` : 'Oczekiwanie na sygnał RDS (57 kHz)...');
+
+    const logoEl = $('rds-station-logo');
+    const logoName = (rds.ps || '').trim();
+    const logoPi = rds.pi || '';
+    const logoKey = logoPi ? `pi:${logoPi}` : (logoName.length >= 2 ? `ps:${logoName}` : '');
+    if (logoEl) {
+      if (logoKey) {
+        if (state.lastRdsLogoKey !== logoKey) {
+          state.lastRdsLogoKey = logoKey;
+          logoEl.src = `/api/station/logo?name=${encodeURIComponent(logoName)}&pi=${encodeURIComponent(logoPi)}`;
+        }
+        logoEl.classList.remove('hidden');
+      } else {
+        state.lastRdsLogoKey = '';
+        logoEl.classList.add('hidden');
+      }
+    }
+
+    const afEl = $('rds-af');
+    if (rds.af_mhz && rds.af_mhz.length) {
+      afEl.innerHTML = '<span style="font-size:10px;color:var(--text-3)">AF:</span> ' +
+        rds.af_mhz.map((m) => `<button class="af-chip" data-mhz="${m}">${m.toFixed(1)} MHz</button>`).join('');
+      afEl.querySelectorAll('.af-chip').forEach((b) => {
+        b.onclick = () => {
+          selectMode('wfm');
+          tuneSmart(Math.round(Number(b.dataset.mhz) * 1e6));
+        };
+      });
+    } else {
+      afEl.innerHTML = '';
+    }
+
+    updateMobileNowPlaying();
+  }
+
+  function renderDabEnsemble(ens) {
+    state.dabEnsembles[ens.channel] = ens;
+    state.activeDabChannel = ens.channel;
+    $('dab-ens-ch').textContent = `DAB+ ${ens.channel}`;
+    $('dab-ens-name').textContent = ens.ensemble_name || `Multipleks ${ens.channel}`;
+    $('dab-ens-note').textContent = ens.status_note || '';
+
+    const grid = $('dab-services-grid');
+    if (!ens.services || !ens.services.length) {
+      grid.innerHTML = `<div class="mode-desc">${escapeHtml(ens.status_note || 'Brak wczytanych stacji.')}</div>`;
+    } else {
+      grid.innerHTML = ens.services.map((s) => `
+        <div class="dab-svc-card ${ens.active_sid === s.sid ? 'active' : ''}" data-sid="${escapeHtml(s.sid)}">
+          <img class="dab-svc-icon" src="${escapeHtml(s.icon_url)}" alt="${escapeHtml(s.name)}" />
+          <div class="dab-svc-meta">
+            <div class="dab-svc-name">${escapeHtml(s.name)}</div>
+            <div class="dab-svc-sub">${escapeHtml(s.codec)} • ${s.bitrate_kbps}k ${s.has_mot_icon ? ico('i-image') + ' MOT' : ''}</div>
+            ${s.dls ? `<div class="dab-svc-sub">${escapeHtml(s.dls)}</div>` : ''}
+          </div>
+          <button class="btn btn-icon btn-sm btn-save-dab" data-name="${escapeHtml(s.name)}" data-freq="${ens.freq_hz}" title="Zapisz">${ico('i-star')}</button>
+        </div>
+      `).join('');
+
+      grid.querySelectorAll('.dab-svc-card').forEach((card) => {
+        card.onclick = (e) => {
+          if (e.target.closest('.btn-save-dab')) return;
+          selectDabService(ens, card.dataset.sid);
+        };
+      });
+      grid.querySelectorAll('.btn-save-dab').forEach((btn) => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          quickSaveChannel(btn.dataset.name, Number(btn.dataset.freq), 'dab', `DAB+ ${ens.channel}`);
+        };
+      });
+    }
+
+    updateMobileNowPlaying();
+    if (state.activeView === 'stations') renderMobileDabPanel();
+  }
+
+  function selectDabService(ens, sidStr) {
+    ens.active_sid = sidStr;
+    const sidNum = Number(sidStr);
+    if (Number.isFinite(sidNum)) {
+      sendJson({ type: 'dab_select', sid: sidNum });
+    }
+    renderDabEnsemble(ens);
+    const svc = (ens.services || []).find((s) => s.sid === sidStr);
+    if (svc) {
+      appendDigitalLog({ protocol: 'DAB+', kind: 'status', text: `Odtwarzanie: ${svc.name} (${ens.channel})` });
+    }
+  }
+
+  async function probeDabChannel(chName, freqHz) {
+    $('dab-ens-note').textContent = `Synchronizacja OFDM/FIC dla kanału ${chName}...`;
+    if ($('mob-dab-status')) $('mob-dab-status').textContent = `Pobieranie stacji dla kanału ${chName}...`;
+    try {
+      const ens = await apiFetch('/api/dab/probe', {
+        method: 'POST',
+        body: JSON.stringify({ freq_hz: freqHz, channel: chName }),
+      }).then((r) => r.json());
+      if (ens && ens.channel) renderDabEnsemble(ens);
+    } catch (e) {
+      $('dab-ens-note').textContent = 'Błąd pobierania multipleksu DAB+: ' + e;
+    }
+  }
+
+  // ---- Auth UI, Admin Users & Saved Channels ----
+  function applyAuthUi(user) {
+    state.user = user;
+    const pillLbl = $('user-pill-label');
+    if (user) {
+      pillLbl.textContent = user.username;
+      $('acc-role-badge').textContent = user.role === 'admin' ? 'Administrator' : 'Użytkownik';
+      $('acc-logged-name').textContent = user.username;
+      $('acc-logged-role').textContent = `Rola: ${user.role === 'admin' ? 'Administrator' : 'Użytkownik'} • Sesja 90 dni`;
+      const isAdmin = user.role === 'admin';
+      $('admin-users-card').classList.toggle('hidden', !isAdmin);
+      $('map-admin-qth-card').classList.toggle('hidden', !isAdmin);
+      $('btn-map-clear').classList.toggle('hidden', !isAdmin);
+      renderBookmarks(user.bookmarks || []);
+      if (isAdmin) loadAdminUsers();
+    }
+    updateBookmarkPreview();
+  }
+
+  function updateBookmarkPreview() {
+    const el = $('bm-cur-preview');
+    if (!el) return;
+    const rdsHint = state.rds && state.rds.ps ? ` • ${state.rds.ps}` : '';
+    el.textContent = `${(state.tuneFreqHz / 1e6).toFixed(4)} MHz [${state.mode.toUpperCase()}]${rdsHint}`;
+  }
+
+  function renderBookmarks(list) {
+    $('bm-count-badge').textContent = `${list.length} kanałów`;
+    const el = $('bm-list');
+    if (!list.length) {
+      el.innerHTML = '<div class="mode-desc">Brak zapisanych kanałów. Kliknij gwiazdkę przy częstotliwości lub zapisz powyżej.</div>';
+    } else {
+      el.innerHTML = list.map((b) => `
+        <div class="scan-row">
+          <div class="scan-info">
+            <div><span class="scan-freq">${escapeHtml(b.name)}</span> <span class="pill">${escapeHtml(b.mode).toUpperCase()}</span></div>
+            <div class="scan-sub">${(b.freq_hz / 1e6).toFixed(4)} MHz${b.station_tag ? ' • ' + escapeHtml(b.station_tag) : ''}${b.notes ? ' — ' + escapeHtml(b.notes) : ''}</div>
+          </div>
+          <div class="tab-btns">
+            <button class="btn btn-sm btn-primary bm-tune" data-id="${b.id}">${ico('i-play')} Słuchaj</button>
+            <button class="btn btn-icon btn-sm bm-del" data-id="${b.id}" title="Usuń">${ico('i-trash')}</button>
+          </div>
+        </div>
+      `).join('');
+      el.querySelectorAll('.bm-tune').forEach((btn) => {
+        btn.onclick = () => {
+          const b = list.find((x) => x.id === btn.dataset.id);
+          if (!b) return;
+          switchView('sdr');
+          selectMode(b.mode, { autoTune: false });
+          state.lowCutHz = b.low_cut_hz;
+          state.highCutHz = b.high_cut_hz;
+          sendJson({ type: 'filter', low_cut_hz: b.low_cut_hz, high_cut_hz: b.high_cut_hz });
+          tuneSmart(b.freq_hz);
+          if (!state.audioActive) toggleAudio();
+        };
+      });
+      el.querySelectorAll('.bm-del').forEach((btn) => {
+        btn.onclick = async () => {
+          await apiFetch(`/api/bookmarks/${btn.dataset.id}`, { method: 'DELETE' });
+          await refreshUserMe();
+        };
+      });
+    }
+    if (state.activeView === 'stations') renderMobileFavPanel();
+  }
+
+  async function refreshUserMe() {
+    const res = await apiFetch('/api/auth/me').then((r) => r.json());
+    if (res && res.user) applyAuthUi(res.user);
+  }
+
+  async function quickSaveChannel(defaultName, freqHz, mode, tag) {
+    const suggested = defaultName || (state.rds && state.rds.ps ? state.rds.ps : `${(freqHz / 1e6).toFixed(3)} MHz`);
+    const name = prompt('Nazwa zapisywanego kanału:', suggested);
+    if (!name || !name.trim()) return;
+    const res = await apiFetch('/api/bookmarks', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: name.trim(),
+        freq_hz: freqHz,
+        mode,
+        low_cut_hz: state.lowCutHz,
+        high_cut_hz: state.highCutHz,
+        notes: '',
+        station_tag: tag || (state.rds && state.rds.ps ? `RDS:${state.rds.ps}` : null),
+      }),
+    }).then((r) => r.json());
+    if (res.ok) {
+      await refreshUserMe();
+      appendDigitalLog({ protocol: 'FAV', kind: 'status', text: `Zapisano kanał '${name.trim()}'.` });
+    }
+  }
+
+  async function loadAdminUsers() {
+    try {
+      const res = await apiFetch('/api/admin/users').then((r) => r.json());
+      if (!res.ok) return;
+      const el = $('adm-users-list');
+      el.innerHTML = res.users.map((u) => `
+        <div class="drv-item">
+          <div>
+            <strong>${escapeHtml(u.username)}</strong>
+            <span class="pill">${u.role}</span>
+            <span class="tool-hint"> • Kanały: ${u.bookmarks_count}</span>
+          </div>
+          <button class="btn btn-sm btn-danger adm-del-user" data-u="${escapeHtml(u.username)}">${ico('i-trash')} Usuń</button>
+        </div>
+      `).join('');
+      el.querySelectorAll('.adm-del-user').forEach((btn) => {
+        btn.onclick = async () => {
+          if (!confirm(`Usunąć konto '${btn.dataset.u}'?`)) return;
+          const r = await apiFetch(`/api/admin/users/${encodeURIComponent(btn.dataset.u)}`, { method: 'DELETE' }).then((x) => x.json());
+          $('adm-msg').textContent = r.message || '';
+          loadAdminUsers();
+        };
+      });
+    } catch (_) { }
+  }
+
+  // ---- FM & DAB+ Scanners UI (Desktop + Mobile Sync) ----
+  async function runFmScan() {
+    const btn = $('btn-scan-fm');
+    const mbtn = $('btn-mob-scan-fm');
+    if (btn) btn.disabled = true;
+    if (mbtn) mbtn.disabled = true;
+    const txt = 'Skanowanie 87.5–108.0 MHz + odczyt RDS...';
+    $('fm-scan-status').textContent = txt;
+    if ($('mob-fm-status')) $('mob-fm-status').textContent = txt;
+    try {
+      const res = await apiFetch('/api/scan/fm', { method: 'POST' }).then((r) => r.json());
+      $('fm-scan-status').textContent = res.message;
+      if ($('mob-fm-status')) $('mob-fm-status').textContent = res.message;
+      renderFmScanList(res.stations || []);
+    } catch (e) {
+      $('fm-scan-status').textContent = 'Błąd skanowania FM: ' + e;
+    } finally {
+      if (btn) btn.disabled = false;
+      if (mbtn) mbtn.disabled = false;
+    }
+  }
+
+  function renderFmScanList(stations) {
+    state.fmStations = stations || [];
+    const saveAllBtn = $('btn-save-all-fm');
+    if (saveAllBtn) saveAllBtn.classList.toggle('hidden', !state.fmStations.length);
+
+    const el = $('fm-scan-list');
+    if (!state.fmStations.length) {
+      el.innerHTML = '<div class="mode-desc">Brak znalezionych stacji FM.</div>';
+    } else {
+      el.innerHTML = state.fmStations.map((s) => {
+        const title = s.rds_ps ? `${escapeHtml(s.rds_ps)} (${s.freq_mhz.toFixed(1)} MHz)` : `${s.freq_mhz.toFixed(1)} MHz`;
+        const metaParts = [`+${s.snr_db.toFixed(1)} dB`];
+        if (s.rds_pty) metaParts.push(escapeHtml(s.rds_pty));
+        if (s.rds_pi) metaParts.push(`PI:${escapeHtml(s.rds_pi)}`);
+        const favName = s.rds_ps ? `${s.rds_ps} (${s.freq_mhz.toFixed(1)} MHz)` : `FM ${s.freq_mhz.toFixed(1)} MHz`;
+        const favTag = s.rds_ps ? `RDS:${s.rds_ps}` : 'FM';
+        const logoHtml = (s.rds_ps || s.rds_pi)
+          ? `<img class="fm-scan-logo" loading="lazy" src="/api/station/logo?name=${encodeURIComponent(s.rds_ps || '')}&pi=${encodeURIComponent(s.rds_pi || '')}" alt="" />`
+          : '';
+        return `
+        <div class="scan-row">
+          <div class="scan-left">
+            ${logoHtml}
+            <div class="scan-info">
+              <span class="scan-freq">${title}</span>
+              <span class="scan-sub">${metaParts.join(' • ')}</span>
+            </div>
+          </div>
+          <div class="tab-btns">
+            <button class="btn btn-icon btn-sm btn-primary fm-go" data-f="${s.freq_hz}" title="Słuchaj">${ico('i-play')}</button>
+            <button class="btn btn-icon btn-sm fm-fav" data-f="${s.freq_hz}" data-n="${escapeHtml(favName)}" data-tag="${escapeHtml(favTag)}" title="Zapisz">${ico('i-star')}</button>
+          </div>
+        </div>`;
+      }).join('');
+      el.querySelectorAll('.fm-go').forEach((b) => {
+        b.onclick = () => {
+          selectMode('wfm');
+          tuneSmart(Number(b.dataset.f));
+        };
+      });
+      el.querySelectorAll('.fm-fav').forEach((b) => {
+        b.onclick = () => quickSaveChannel(b.dataset.n, Number(b.dataset.f), 'wfm', b.dataset.tag || 'FM');
+      });
+    }
+
+    if (state.activeView === 'stations') renderMobileFmPanel();
+    updateMobileNowPlaying();
+  }
+
+  async function saveAllFmToBookmarks() {
+    if (!state.fmStations.length || !state.user) return;
+    const existing = state.user.bookmarks || [];
+    let added = 0;
+    for (const s of state.fmStations) {
+      if (existing.some((b) => b.mode === 'wfm' && Math.abs(b.freq_hz - s.freq_hz) <= 50_000)) continue;
+      const name = s.rds_ps ? `${s.rds_ps} (${s.freq_mhz.toFixed(1)} MHz)` : `FM ${s.freq_mhz.toFixed(1)} MHz`;
+      const res = await apiFetch('/api/bookmarks', {
+        method: 'POST',
+        body: JSON.stringify({
+          name, freq_hz: s.freq_hz, mode: 'wfm', low_cut_hz: -110000, high_cut_hz: 110000,
+          notes: s.rds_pty ? `RDS PTY: ${s.rds_pty}` : '',
+          station_tag: s.rds_ps ? `RDS:${s.rds_ps}` : 'FM',
+        }),
+      }).then((r) => r.json());
+      if (res.ok) added++;
+    }
+    await refreshUserMe();
+    const msg = added > 0 ? `Zapisano ${added} stacji FM do konta.` : 'Wszystkie stacje FM są już zapisane.';
+    $('fm-scan-status').textContent = msg;
+    appendDigitalLog({ protocol: 'FAV', kind: 'status', text: msg });
+  }
+
+  async function runDabScan() {
+    const btn = $('btn-scan-dab');
+    const mbtn = $('btn-mob-scan-dab');
+    if (btn) btn.disabled = true;
+    if (mbtn) mbtn.disabled = true;
+    const txt = 'Skanowanie DAB+ Band III (5A–13F)...';
+    $('dab-scan-status').textContent = txt;
+    if ($('mob-dab-status')) $('mob-dab-status').textContent = txt;
+    try {
+      const res = await apiFetch('/api/scan/dab', { method: 'POST' }).then((r) => r.json());
+      $('dab-scan-status').textContent = res.message;
+      if ($('mob-dab-status')) $('mob-dab-status').textContent = res.message;
+      renderDabScanList(res.ensembles || []);
+    } catch (e) {
+      $('dab-scan-status').textContent = 'Błąd skanowania DAB+: ' + e;
+    } finally {
+      if (btn) btn.disabled = false;
+      if (mbtn) mbtn.disabled = false;
+    }
+  }
+
+  function renderDabScanList(ensembles) {
+    state.dabScanList = ensembles || [];
+    const el = $('dab-scan-list');
+    if (!state.dabScanList.length) {
+      el.innerHTML = '<div class="mode-desc">Nie wykryto multipleksów DAB+.</div>';
+    } else {
+      el.innerHTML = state.dabScanList.map((e) => `
+        <div class="scan-row">
+          <div class="scan-info">
+            <span class="scan-freq">${escapeHtml(e.channel)} (${(e.freq_hz / 1e6).toFixed(3)} MHz) — ${escapeHtml(e.ensemble_name)}</span>
+            <span class="scan-sub">SNR: +${e.snr_db.toFixed(1)} dB • Stacje: ${(e.services || []).length}</span>
+          </div>
+          <button class="btn btn-sm btn-primary dab-go" data-ch="${escapeHtml(e.channel)}" data-f="${e.freq_hz}">${ico('i-play')} Otwórz</button>
+        </div>
+      `).join('');
+      el.querySelectorAll('.dab-go').forEach((b) => {
+        b.onclick = () => {
+          selectMode('dab');
+          setTuneFreq(Number(b.dataset.f), true);
+          probeDabChannel(b.dataset.ch, Number(b.dataset.f));
+        };
+      });
+    }
+    if (state.activeView === 'stations') renderMobileDabPanel();
+  }
+
+  // ---- Dedicated Mobile "Stacje" View Renderers ----
+  function renderMobileStationsView() {
+    renderMobileFmPanel();
+    renderMobileDabPanel();
+    renderMobileFavPanel();
+  }
+
+  function renderMobileFmPanel() {
+    const el = $('mob-fm-list');
+    if (!el) return;
+    if (!state.fmStations.length) {
+      el.innerHTML = '<div class="mode-desc" style="padding:12px">Kliknij „Skanuj FM”, aby znaleźć lokalne stacje z nazwami RDS i logotypami.</div>';
+      return;
+    }
+    el.innerHTML = state.fmStations.map((s) => {
+      const name = s.rds_ps || `${s.freq_mhz.toFixed(1)} MHz`;
+      const isCur = state.mode === 'wfm' && Math.abs(s.freq_hz - state.tuneFreqHz) <= 55_000;
+      const logoUrl = `/api/station/logo?name=${encodeURIComponent(s.rds_ps || '')}&pi=${encodeURIComponent(s.rds_pi || '')}`;
+      return `
+        <div class="mob-st-card ${isCur ? 'active' : ''}" data-f="${s.freq_hz}">
+          <img class="mob-st-logo" loading="lazy" src="${logoUrl}" alt="" />
+          <div class="mob-st-info">
+            <div class="mob-st-name">${escapeHtml(name)}</div>
+            <div class="mob-st-meta">${s.freq_mhz.toFixed(1)} MHz • +${s.snr_db.toFixed(1)} dB${s.rds_pty ? ' • ' + escapeHtml(s.rds_pty) : ''}</div>
+          </div>
+          <svg class="ico ico-dim"><use href="#i-play"/></svg>
+        </div>`;
+    }).join('');
+    el.querySelectorAll('.mob-st-card').forEach((card) => {
+      card.onclick = () => {
+        selectMode('wfm');
+        tuneSmart(Number(card.dataset.f));
+        if (!state.audioActive) toggleAudio();
+        switchView('sdr');
+      };
+    });
+  }
+
+  function renderMobileDabPanel() {
+    const muxEl = $('mob-dab-mux-list');
+    const svcEl = $('mob-dab-svc-list');
+    if (!muxEl || !svcEl) return;
+
+    muxEl.innerHTML = state.dabScanList.map((e) => `
+      <div class="mob-st-card" data-ch="${escapeHtml(e.channel)}" data-f="${e.freq_hz}">
+        <div class="mob-st-info">
+          <div class="mob-st-name">Kanał ${escapeHtml(e.channel)} — ${escapeHtml(e.ensemble_name)}</div>
+          <div class="mob-st-meta">${(e.freq_hz / 1e6).toFixed(3)} MHz • +${e.snr_db.toFixed(1)} dB</div>
+        </div>
+        <span class="pill">Otwórz</span>
+      </div>
+    `).join('');
+    muxEl.querySelectorAll('.mob-st-card').forEach((card) => {
+      card.onclick = () => {
+        selectMode('dab');
+        setTuneFreq(Number(card.dataset.f), true);
+        probeDabChannel(card.dataset.ch, Number(card.dataset.f));
+      };
+    });
+
+    const ens = state.activeDabChannel ? state.dabEnsembles[state.activeDabChannel] : Object.values(state.dabEnsembles)[0];
+    if (!ens || !ens.services || !ens.services.length) {
+      svcEl.innerHTML = '<div class="mode-desc" style="padding:8px">Wybierz kanał DAB+ z listy powyżej lub kliknij „Skanuj DAB+”.</div>';
+      return;
+    }
+    svcEl.innerHTML = ens.services.map((s) => `
+      <div class="mob-st-card ${ens.active_sid === s.sid ? 'active' : ''}" data-sid="${escapeHtml(s.sid)}">
+        <img class="mob-st-logo" src="${escapeHtml(s.icon_url)}" alt="" />
+        <div class="mob-st-info">
+          <div class="mob-st-name">${escapeHtml(s.name)}</div>
+          <div class="mob-st-meta">${escapeHtml(s.codec)} • ${s.bitrate_kbps}k${s.dls ? ' • ' + escapeHtml(s.dls) : ''}</div>
+        </div>
+        <svg class="ico ico-dim"><use href="#i-play"/></svg>
+      </div>
+    `).join('');
+    svcEl.querySelectorAll('.mob-st-card').forEach((card) => {
+      card.onclick = () => {
+        selectMode('dab');
+        setTuneFreq(ens.freq_hz, true);
+        selectDabService(ens, card.dataset.sid);
+        if (!state.audioActive) toggleAudio();
+        switchView('sdr');
+      };
+    });
+  }
+
+  function renderMobileFavPanel() {
+    const el = $('mob-fav-list');
+    if (!el) return;
+    const list = (state.user && state.user.bookmarks) || [];
+    if ($('mob-fav-count')) $('mob-fav-count').textContent = `${list.length} kanałów`;
+    if (!list.length) {
+      el.innerHTML = '<div class="mode-desc" style="padding:12px">Brak zapisanych kanałów.</div>';
+      return;
+    }
+    el.innerHTML = list.map((b) => `
+      <div class="mob-st-card" data-id="${b.id}">
+        <div class="mob-st-info">
+          <div class="mob-st-name">${escapeHtml(b.name)}</div>
+          <div class="mob-st-meta">${(b.freq_hz / 1e6).toFixed(3)} MHz • ${escapeHtml(b.mode).toUpperCase()}</div>
+        </div>
+        <svg class="ico ico-dim"><use href="#i-play"/></svg>
+      </div>
+    `).join('');
+    el.querySelectorAll('.mob-st-card').forEach((card) => {
+      card.onclick = () => {
+        const b = list.find((x) => x.id === card.dataset.id);
+        if (!b) return;
+        selectMode(b.mode, { autoTune: false });
+        tuneSmart(b.freq_hz);
+        if (!state.audioActive) toggleAudio();
+        switchView('sdr');
+      };
+    });
+  }
+
+  // ---- Interactive Amateur Radio & RF Distance Map (OpenStreetMap via Leaflet + Offline Radar Fallback) ----
+  function ensureMapInit() {
+    const container = $('rf-map-container');
+    if (!container) return;
+    if (window.L && !state.leafletMap) {
+      const lat = state.mapQth.lat ?? 52.23;
+      const lon = state.mapQth.lon ?? 19.0;
+      const zoom = state.mapQth.lat != null ? 8 : 6;
+      const map = L.map(container, { zoomControl: true, attributionControl: true }).setView([lat, lon], zoom);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
+      }).addTo(map);
+      state.leafletLayer = L.layerGroup().addTo(map);
+      state.leafletMap = map;
+
+      map.on('click', (e) => {
+        if (!state.mapPickMode) return;
+        state.mapPickMode = false;
+        $('map-pick-banner').classList.add('hidden');
+        $('qth-lat-input').value = e.latlng.lat.toFixed(5);
+        $('qth-lon-input').value = e.latlng.lng.toFixed(5);
+        $('qth-msg').textContent = 'Wybrano punkt na mapie — kliknij „Zapisz QTH”.';
+      });
+    } else if (state.leafletMap) {
+      state.leafletMap.invalidateSize();
+    } else {
+      $('rf-map-fallback').classList.remove('hidden');
+    }
+  }
+
+  function compassDir(deg) {
+    if (deg == null) return '';
+    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    return dirs[Math.round(deg / 45) % 8];
+  }
+
+  function protoColor(proto) {
+    const p = (proto || '').toUpperCase();
+    if (p === 'APRS') return '#0a84ff';
+    if (p === 'FT8' || p === 'WSPR') return '#30d158';
+    if (p === 'ADS-B') return '#ffd60a';
+    return '#bf5af2';
+  }
+
+  function renderMap() {
+    const qth = state.mapQth || {};
+    const hasQth = qth.lat != null && qth.lon != null;
+    $('map-qth-pill').innerHTML = `${ico('i-pin')} QTH: ${hasQth ? `${escapeHtml(qth.grid || '')} (${qth.lat.toFixed(2)}, ${qth.lon.toFixed(2)})` : 'Nieustawione'}`;
+
+    if (hasQth && document.activeElement !== $('qth-lat-input') && document.activeElement !== $('qth-lon-input')) {
+      $('qth-lat-input').value = qth.lat.toFixed(5);
+      $('qth-lon-input').value = qth.lon.toFixed(5);
+      if (qth.name) $('qth-name-input').value = qth.name;
+    }
+
+    const filtered = state.mapStations.filter((s) => {
+      if (state.mapFilter === 'all') return true;
+      if (state.mapFilter === 'FT8') return s.protocol === 'FT8' || s.protocol === 'WSPR';
+      if (state.mapFilter === 'M17') return s.protocol !== 'APRS' && s.protocol !== 'FT8' && s.protocol !== 'WSPR';
+      return s.protocol === state.mapFilter;
+    });
+
+    $('map-count-pill').textContent = `Stacje: ${filtered.length}`;
+    const maxDx = filtered.reduce((acc, s) => (s.distance_km != null && (!acc || s.distance_km > acc.distance_km) ? s : acc), null);
+    $('map-dx-pill').textContent = maxDx ? `Rekord DX: ${maxDx.distance_km.toFixed(1)} km (${maxDx.callsign})` : 'Rekord DX: —';
+
+    // Render sidebar station list
+    const listEl = $('map-stations-list');
+    if (!filtered.length) {
+      listEl.innerHTML = '<div class="mode-desc">Brak stacji z lokalizacją dla wybranego filtra. Włącz np. 2m APRS (144.800 MHz), FT8, WSPR lub M17.</div>';
+    } else {
+      listEl.innerHTML = filtered.map((s) => {
+        const distTxt = s.distance_km != null ? `${s.distance_km.toFixed(1)} km • ${Math.round(s.bearing_deg || 0)}° ${compassDir(s.bearing_deg)}` : s.qth_grid;
+        const ago = formatTimeAgo(s.last_seen_ms);
+        return `
+          <div class="scan-row map-st-row" data-lat="${s.lat}" data-lon="${s.lon}" style="cursor:pointer">
+            <div class="scan-info">
+              <div><span class="scan-freq">${escapeHtml(s.callsign)}</span> <span class="pill" style="color:${protoColor(s.protocol)}">${escapeHtml(s.protocol)}</span></div>
+              <div class="scan-sub">${escapeHtml(distTxt)} • ${escapeHtml(s.qth_grid)} • ${(s.freq_hz / 1e6).toFixed(3)} MHz</div>
+              ${s.via_path ? `<div class="tool-hint">Trasa: ${escapeHtml(s.via_path)} • ${ago}</div>` : `<div class="tool-hint">${escapeHtml(s.comment || '')} • ${ago}</div>`}
+            </div>
+          </div>`;
+      }).join('');
+      listEl.querySelectorAll('.map-st-row').forEach((row) => {
+        row.onclick = () => {
+          if (state.leafletMap) {
+            state.leafletMap.flyTo([Number(row.dataset.lat), Number(row.dataset.lon)], 10, { duration: 0.6 });
+          }
+        };
+      });
+    }
+
+    // Render Leaflet layers
+    if (state.leafletMap && state.leafletLayer) {
+      state.leafletLayer.clearLayers();
+      if (hasQth) {
+        for (const rKm of [25, 50, 100, 250]) {
+          L.circle([qth.lat, qth.lon], {
+            radius: rKm * 1000,
+            color: 'rgba(10, 132, 255, 0.42)',
+            weight: 1.25,
+            dashArray: '5 6',
+            fill: false,
+          }).addTo(state.leafletLayer);
+        }
+        const qthIcon = L.divIcon({
+          className: '',
+          html: '<div class="map-qth-pin"><img src="/logo.png" alt="QTH"/></div>',
+          iconSize: [34, 34],
+          iconAnchor: [17, 17],
+        });
+        L.marker([qth.lat, qth.lon], { icon: qthIcon })
+          .bindPopup(`<strong>${escapeHtml(qth.name || 'MandarinSDR QTH')}</strong><br/>Lokator: ${escapeHtml(qth.grid || '')}<br/>${qth.lat.toFixed(4)}, ${qth.lon.toFixed(4)}`)
+          .addTo(state.leafletLayer);
+      }
+
+      for (const s of filtered) {
+        const col = protoColor(s.protocol);
+        if (hasQth) {
+          L.polyline([[qth.lat, qth.lon], [s.lat, s.lon]], {
+            color: col, weight: 2.5, opacity: 0.85, dashArray: '6 5',
+          }).addTo(state.leafletLayer);
+          if (s.distance_km != null && s.distance_km >= 0.5) {
+            const midLat = (qth.lat + s.lat) / 2;
+            const midLon = (qth.lon + s.lon) / 2;
+            const dIcon = L.divIcon({
+              className: '',
+              html: `<span class="map-dist-badge">${s.distance_km.toFixed(1)} km</span>`,
+              iconSize: [60, 18],
+              iconAnchor: [30, 9],
+            });
+            L.marker([midLat, midLon], { icon: dIcon, interactive: false }).addTo(state.leafletLayer);
+          }
+        }
+        const popup = `
+          <strong>${escapeHtml(s.callsign)}</strong> (${escapeHtml(s.protocol)})<br/>
+          QTH: ${escapeHtml(s.qth_grid)} (${s.lat.toFixed(4)}, ${s.lon.toFixed(4)})<br/>
+          ${s.distance_km != null ? `Dystans: <b>${s.distance_km.toFixed(1)} km</b> • Azymut: <b>${Math.round(s.bearing_deg || 0)}° ${compassDir(s.bearing_deg)}</b><br/>` : ''}
+          ${s.altitude_m != null ? `Wysokość: ${s.altitude_m} m<br/>` : ''}
+          ${s.via_path ? `Ścieżka: ${escapeHtml(s.via_path)}<br/>` : ''}
+          ${s.comment ? escapeHtml(s.comment) : ''}
+        `;
+        L.circleMarker([s.lat, s.lon], {
+          radius: 7.5, color: '#141416', weight: 2, fillColor: col, fillOpacity: 0.95,
+        }).bindPopup(popup).addTo(state.leafletLayer);
+      }
+    } else {
+      renderFallbackMap(filtered);
+    }
+  }
+
+  function renderFallbackMap(filtered = state.mapStations) {
+    const cvs = $('rf-map-fallback');
+    if (!cvs || cvs.classList.contains('hidden')) return;
+    const w = cvs.width = Math.max(300, cvs.clientWidth || 600);
+    const h = cvs.height = Math.max(280, cvs.clientHeight || 400);
+    const ctx = cvs.getContext('2d');
+    ctx.fillStyle = '#0a0a0c';
+    ctx.fillRect(0, 0, w, h);
+    const cx = w / 2, cy = h / 2, maxR = Math.min(w, h) * 0.42;
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillStyle = '#6e6e73';
+    ctx.font = '11px monospace';
+    for (const [f, km] of [[0.25, 50], [0.5, 100], [0.75, 200], [1.0, 300]]) {
+      ctx.beginPath(); ctx.arc(cx, cy, maxR * f, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillText(`${km} km`, cx + 4, cy - maxR * f + 12);
+    }
+    ctx.fillStyle = '#0a84ff';
+    ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2); ctx.fill();
+    for (const s of filtered) {
+      if (s.distance_km == null || s.bearing_deg == null) continue;
+      const r = Math.min(maxR, (s.distance_km / 300) * maxR);
+      const rad = (s.bearing_deg - 90) * Math.PI / 180;
+      const x = cx + r * Math.cos(rad), y = cy + r * Math.sin(rad);
+      ctx.strokeStyle = protoColor(s.protocol);
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
+      ctx.fillStyle = protoColor(s.protocol);
+      ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f5f5f7';
+      ctx.fillText(`${s.callsign} (${s.distance_km.toFixed(0)}km)`, x + 6, y + 3);
+    }
+  }
+
+  function formatTimeAgo(ms) {
+    if (!ms) return '';
+    const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (sec < 60) return `${sec}s temu`;
+    if (sec < 3600) return `${Math.floor(sec / 60)}m temu`;
+    return `${Math.floor(sec / 3600)}h temu`;
+  }
+
+  // ---- Waterfall & Spectrum ----
+  function handleWaterfallFrame(view) {
+    const cf = Number(view.getBigUint64(1, true));
+    const sr = view.getUint32(9, true);
+    const fftSize = view.getUint16(13, true);
+    const minDb = view.getFloat32(15, true);
+    const maxDb = view.getFloat32(19, true);
+    const bins = new Uint8Array(view.buffer, view.byteOffset + 23, fftSize);
+
+    state.centerFreqHz = cf;
+    state.sampleRate = sr;
+    state.lastSpectrum = bins;
+    state.lastFftMinDb = minDb;
+    state.lastFftMaxDb = maxDb;
+    state.wfFrameCount++;
+
+    if (state.activeView === 'sdr') {
+      drawSpectrum(bins, fftSize, minDb, maxDb);
+      drawWaterfallRow(bins, fftSize, minDb, maxDb);
+      drawRuler();
+    }
+  }
+
+  function drawSpectrum(bins, fftSize, minDb, maxDb) {
+    const w = specCanvas.width, h = specCanvas.height;
+    specCtx.fillStyle = '#050507';
+    specCtx.fillRect(0, 0, w, h);
+
+    specCtx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+    specCtx.lineWidth = 1;
+    for (let i = 1; i < 4; i++) {
+      const y = (h / 4) * i;
+      specCtx.beginPath(); specCtx.moveTo(0, y); specCtx.lineTo(w, y); specCtx.stroke();
+    }
+
+    const xLo = freqToX(state.tuneFreqHz + state.lowCutHz, w);
+    const xHi = freqToX(state.tuneFreqHz + state.highCutHz, w);
+    const xTune = freqToX(state.tuneFreqHz, w);
+    specCtx.fillStyle = 'rgba(10, 132, 255, 0.16)';
+    specCtx.fillRect(Math.min(xLo, xHi), 0, Math.max(2, Math.abs(xHi - xLo)), h);
+
+    const startHz = viewStartHz(), spanHz = visibleSpanHz();
+    const rfStart = state.centerFreqHz - state.sampleRate * 0.5;
+    const dbRange = Math.max(5, state.wfMaxDb - state.wfMinDb);
+    const fftSpanDb = maxDb - minDb;
+
+    specCtx.beginPath();
+    for (let x = 0; x < w; x++) {
+      const f = startHz + (x / w) * spanHz;
+      const binIdx = Math.floor(((f - rfStart) / state.sampleRate) * fftSize);
+      const valU8 = binIdx >= 0 && binIdx < fftSize ? bins[binIdx] : 0;
+      const db = minDb + (valU8 / 255) * fftSpanDb;
+      const norm = Math.max(0, Math.min(1, (db - state.wfMinDb) / dbRange));
+      const y = h - norm * (h - 6) - 2;
+      if (x === 0) specCtx.moveTo(x, y); else specCtx.lineTo(x, y);
+    }
+    specCtx.strokeStyle = '#64b5ff';
+    specCtx.lineWidth = 1.4;
+    specCtx.stroke();
+
+    specCtx.lineTo(w, h); specCtx.lineTo(0, h); specCtx.closePath();
+    const grad = specCtx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, 'rgba(10, 132, 255, 0.28)');
+    grad.addColorStop(1, 'rgba(10, 132, 255, 0.01)');
+    specCtx.fillStyle = grad;
+    specCtx.fill();
+
+    specCtx.strokeStyle = '#ff453a';
+    specCtx.lineWidth = 1.5;
+    specCtx.beginPath(); specCtx.moveTo(xTune, 0); specCtx.lineTo(xTune, h); specCtx.stroke();
+  }
+
+  function drawWaterfallRow(bins, fftSize, minDb, maxDb) {
+    const w = wfCanvas.width, h = wfCanvas.height;
+    if (!wfRowImg || wfRowImg.width !== w) wfRowImg = wfCtx.createImageData(w, 1);
+    wfCtx.drawImage(wfCanvas, 0, 0, w, h - 1, 0, 1, w, h - 1);
+
+    const data = wfRowImg.data, lut = state.colormap;
+    const startHz = viewStartHz(), spanHz = visibleSpanHz();
+    const rfStart = state.centerFreqHz - state.sampleRate * 0.5;
+    const dbRange = Math.max(5, state.wfMaxDb - state.wfMinDb);
+    const fftSpanDb = maxDb - minDb;
+
+    for (let x = 0; x < w; x++) {
+      const f = startHz + (x / w) * spanHz;
+      const binIdx = Math.floor(((f - rfStart) / state.sampleRate) * fftSize);
+      const valU8 = binIdx >= 0 && binIdx < fftSize ? bins[binIdx] : 0;
+      const db = minDb + (valU8 / 255) * fftSpanDb;
+      const idx = Math.max(0, Math.min(255, Math.round(((db - state.wfMinDb) / dbRange) * 255)));
+      const p = x * 4;
+      data[p] = lut[idx * 3]; data[p + 1] = lut[idx * 3 + 1]; data[p + 2] = lut[idx * 3 + 2]; data[p + 3] = 255;
+    }
+    wfCtx.putImageData(wfRowImg, 0, 0);
+  }
+
+  function drawRuler() {
+    const w = rulerCanvas.width, h = rulerCanvas.height;
+    rulerCtx.fillStyle = '#111113';
+    rulerCtx.fillRect(0, 0, w, h);
+
+    const startHz = viewStartHz(), spanHz = visibleSpanHz();
+    const xLo = freqToX(state.tuneFreqHz + state.lowCutHz, w);
+    const xHi = freqToX(state.tuneFreqHz + state.highCutHz, w);
+    const xTune = freqToX(state.tuneFreqHz, w);
+    rulerCtx.fillStyle = 'rgba(10, 132, 255, 0.25)';
+    rulerCtx.fillRect(Math.min(xLo, xHi), 0, Math.max(3, Math.abs(xHi - xLo)), h);
+
+    const roughStep = spanHz / (w < 460 ? 5 : 10);
+    const pow10 = Math.pow(10, Math.floor(Math.log10(Math.max(1, roughStep))));
+    let tickStep = pow10;
+    if (roughStep / pow10 > 5) tickStep = pow10 * 5;
+    else if (roughStep / pow10 > 2) tickStep = pow10 * 2;
+
+    const firstTick = Math.ceil(startHz / tickStep) * tickStep;
+    rulerCtx.strokeStyle = 'rgba(255,255,255,0.18)';
+    rulerCtx.fillStyle = '#a1a1a6';
+    rulerCtx.font = '10px ui-monospace, Consolas, monospace';
+    rulerCtx.textAlign = 'center';
+
+    for (let f = firstTick; f < startHz + spanHz; f += tickStep) {
+      const x = freqToX(f, w);
+      rulerCtx.beginPath(); rulerCtx.moveTo(x, 0); rulerCtx.lineTo(x, 5); rulerCtx.stroke();
+      const label = f >= 1e6 ? (f / 1e6).toFixed(spanHz < 200_000 ? 4 : 3) + ' M' : (f / 1e3).toFixed(1) + ' k';
+      rulerCtx.fillText(label, x, 18);
+    }
+
+    rulerCtx.fillStyle = '#ff453a';
+    rulerCtx.beginPath();
+    rulerCtx.moveTo(xTune, h); rulerCtx.lineTo(xTune - 4, h - 7); rulerCtx.lineTo(xTune + 4, h - 7);
+    rulerCtx.closePath(); rulerCtx.fill();
+  }
+
+  // ---- Waterfall Mouse & Touch Gestures ----
+  canvasStack.addEventListener('mousedown', (e) => {
+    state.dragging = true; state.dragMoved = false;
+    state.dragStartX = e.clientX; state.dragStartCenterFreq = state.centerFreqHz;
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!state.dragging) return;
+    const dx = e.clientX - state.dragStartX;
+    if (Math.abs(dx) > 4) state.dragMoved = true;
+    if (!state.dragMoved) return;
+    const dfHz = Math.round(-(dx / wfCanvas.width) * visibleSpanHz());
+    const newCenter = Math.max(500_000, Math.min(1_766_000_000, state.dragStartCenterFreq + dfHz));
+    const now = performance.now();
+    if (now - state.lastTuneSendMs > 45) {
+      state.lastTuneSendMs = now;
+      state.centerFreqHz = newCenter;
+      sendJson({ type: 'tune', center_freq_hz: newCenter });
+      drawRuler();
+    }
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (!state.dragging) return;
+    state.dragging = false;
+    if (!state.dragMoved) {
+      const rect = wfCanvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      if (x >= 0 && x <= rect.width) {
+        const snapped = Math.round(xToFreq(x, rect.width) / state.stepHz) * state.stepHz;
+        setTuneFreq(snapped, false);
+      }
+    }
+  });
+  canvasStack.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (e.shiftKey) {
+      state.zoom = Math.max(1, Math.min(16, state.zoom * (e.deltaY < 0 ? 1.25 : 0.8)));
+      $('wf-zoom').value = state.zoom.toFixed(1);
+      $('wf-zoom-val').textContent = state.zoom.toFixed(1) + 'x';
+      drawRuler();
+    } else {
+      setTuneFreq(state.tuneFreqHz + (e.deltaY < 0 ? 1 : -1) * state.stepHz, false);
+    }
+  }, { passive: false });
+
+  canvasStack.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 1) {
+      state.dragging = true; state.dragMoved = false;
+      state.dragStartX = e.touches[0].clientX; state.dragStartCenterFreq = state.centerFreqHz;
+      state.pinchStartDist = 0;
+    } else if (e.touches.length === 2) {
+      state.dragging = false;
+      state.pinchStartDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      state.pinchStartZoom = state.zoom;
+    }
+  }, { passive: true });
+  canvasStack.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 2 && state.pinchStartDist > 0) {
+      e.preventDefault();
+      const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      state.zoom = Math.max(1, Math.min(16, state.pinchStartZoom * (dist / state.pinchStartDist)));
+      drawRuler();
+    } else if (e.touches.length === 1 && state.dragging) {
+      const dx = e.touches[0].clientX - state.dragStartX;
+      if (Math.abs(dx) > 6) state.dragMoved = true;
+      if (!state.dragMoved) return;
+      e.preventDefault();
+      const dfHz = Math.round(-(dx / wfCanvas.width) * visibleSpanHz());
+      const newCenter = Math.max(500_000, Math.min(1_766_000_000, state.dragStartCenterFreq + dfHz));
+      const now = performance.now();
+      if (now - state.lastTuneSendMs > 50) {
+        state.lastTuneSendMs = now;
+        state.centerFreqHz = newCenter;
+        sendJson({ type: 'tune', center_freq_hz: newCenter });
+        drawRuler();
+      }
+    }
+  }, { passive: false });
+  canvasStack.addEventListener('touchend', (e) => {
+    if (state.dragging && !state.dragMoved && e.changedTouches.length === 1) {
+      const rect = wfCanvas.getBoundingClientRect();
+      const x = e.changedTouches[0].clientX - rect.left;
+      if (x >= 0 && x <= rect.width) {
+        const snapped = Math.round(xToFreq(x, rect.width) / state.stepHz) * state.stepHz;
+        setTuneFreq(snapped, false);
+      }
+    }
+    state.dragging = false; state.pinchStartDist = 0;
+  }, { passive: true });
+
+  // ---- Dual-Engine WebAudio (AudioWorklet on HTTPS/localhost + ScriptProcessorNode fallback on HTTP LAN / phones!) ----
+  function setAudioButtonsUi(active) {
+    const btn = $('btn-audio-toggle');
+    const lbl = $('audio-btn-label');
+    const ic = $('audio-btn-ico');
+    const mBtn = $('btn-mob-play');
+    const mIc = $('mob-play-ico');
+    if (lbl) lbl.textContent = active ? 'Zatrzymaj' : 'Słuchaj';
+    if (ic) ic.innerHTML = active ? '<use href="#i-stop"/>' : '<use href="#i-play"/>';
+    if (btn) btn.classList.toggle('active', active);
+    if (mBtn) mBtn.classList.toggle('active', active);
+    if (mIc) mIc.innerHTML = active ? '<use href="#i-stop"/>' : '<use href="#i-play"/>';
+  }
+
+  function initScriptFallbackAudio(ctx) {
+    const cap = 48000;
+    state.scriptBuf = new Float32Array(cap);
+    state.scriptRead = 0;
+    state.scriptWrite = 0;
+    state.scriptAvail = 0;
+    state.scriptStarted = false;
+    state.scriptPhase = 0;
+
+    const proc = ctx.createScriptProcessor(2048, 0, 1);
+    const step = 48000 / (ctx.sampleRate || 48000);
+    proc.onaudioprocess = (ev) => {
+      const out = ev.outputBuffer.getChannelData(0);
+      if (!state.audioActive) {
+        out.fill(0);
+        return;
+      }
+      if (!state.scriptStarted) {
+        if (state.scriptAvail < 2400) {
+          out.fill(0);
+          return;
+        }
+        state.scriptStarted = true;
+      }
+      const buf = state.scriptBuf;
+      for (let i = 0; i < out.length; i++) {
+        if (state.scriptAvail > 2) {
+          const idx0 = state.scriptRead;
+          const idx1 = (idx0 + 1) % cap;
+          const frac = state.scriptPhase;
+          out[i] = buf[idx0] * (1 - frac) + buf[idx1] * frac;
+          state.scriptPhase += step;
+          const adv = Math.floor(state.scriptPhase);
+          if (adv > 0) {
+            state.scriptPhase -= adv;
+            const take = Math.min(adv, state.scriptAvail);
+            state.scriptRead = (state.scriptRead + take) % cap;
+            state.scriptAvail -= take;
+          }
+        } else {
+          out[i] = 0;
+          state.scriptStarted = false;
+        }
+      }
+    };
+    proc.connect(ctx.destination);
+    state.audioNode = proc;
+    state.audioMode = 'script';
+  }
+
+  function pushScriptSamples(f32) {
+    const buf = state.scriptBuf;
+    if (!buf) return;
+    const cap = buf.length;
+    for (let i = 0; i < f32.length; i++) {
+      if (state.scriptAvail >= cap) {
+        state.scriptRead = (state.scriptRead + 1) % cap;
+        state.scriptAvail--;
+      }
+      buf[state.scriptWrite] = f32[i];
+      state.scriptWrite = (state.scriptWrite + 1) % cap;
+      state.scriptAvail++;
+    }
+    if (state.scriptAvail > 19200) {
+      const skip = state.scriptAvail - 9600;
+      state.scriptRead = (state.scriptRead + skip) % cap;
+      state.scriptAvail -= skip;
+    }
+  }
+
+  async function toggleAudio() {
+    if (state.audioActive) {
+      state.audioActive = false;
+      setAudioButtonsUi(false);
+      sendJson({ type: 'audio', muted: true });
+      try {
+        if (state.audioCtx && state.audioCtx.state === 'running') {
+          await state.audioCtx.suspend();
+        }
+      } catch (_) { }
+      return;
+    }
+
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        appendDigitalLog({ protocol: 'AUDIO', kind: 'status', text: 'Twoja przeglądarka nie obsługuje Web Audio API.' });
+        return;
+      }
+
+      if (!state.audioCtx) {
+        try {
+          state.audioCtx = new AudioCtx({ sampleRate: 48000 });
+        } catch (_) {
+          state.audioCtx = new AudioCtx();
+        }
+      }
+
+      // Immediately resume inside the click gesture (critical for iOS Safari & Chrome autoplay policy!)
+      const resumePromise = state.audioCtx.state === 'suspended' ? state.audioCtx.resume() : Promise.resolve();
+
+      if (!state.audioNode) {
+        let usedWorklet = false;
+        if (state.audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+          try {
+            await state.audioCtx.audioWorklet.addModule('/audio-worklet.js');
+            state.audioNode = new AudioWorkletNode(state.audioCtx, 'sdr-audio-processor');
+            state.audioNode.connect(state.audioCtx.destination);
+            state.audioMode = 'worklet';
+            usedWorklet = true;
+          } catch (e) {
+            appendDigitalLog({ protocol: 'AUDIO', kind: 'status', text: 'Tryb HTTP LAN: przełączono na kompatybilny silnik audio (ScriptProcessor).' });
+          }
+        }
+        if (!usedWorklet) {
+          initScriptFallbackAudio(state.audioCtx);
+        }
+      }
+
+      await resumePromise;
+      state.audioActive = true;
+      setAudioButtonsUi(true);
+      sendJson({ type: 'audio', muted: false });
+    } catch (e) {
+      state.audioActive = false;
+      setAudioButtonsUi(false);
+      appendDigitalLog({ protocol: 'AUDIO', kind: 'status', text: 'Błąd uruchamiania audio: ' + e });
+    }
+  }
+
+  function handleAudioFrame(view) {
+    const sMeterDb = view.getFloat32(1, true);
+    const flags = view.getUint8(5);
+    const pct = Math.max(0, Math.min(100, ((sMeterDb + 115) / 105) * 100));
+    $('smeter-db').textContent = `${sMeterDb.toFixed(1)} dBFS`;
+    $('smeter-bar').style.width = `${pct}%`;
+
+    let sText = 'S0';
+    if (sMeterDb > -35) sText = `S9+${Math.round(sMeterDb + 35)}`;
+    else if (sMeterDb > -90) sText = `S${Math.max(1, Math.min(9, Math.round((sMeterDb + 95) / 6)))}`;
+    $('smeter-sunit').textContent = sText;
+
+    $('ind-sql').className = (flags & 1) ? 'ind on' : 'ind';
+    $('ind-stereo').className = (flags & 2) ? 'ind stereo-on' : 'ind';
+    $('ind-pll').className = (flags & 4) ? 'ind on' : 'ind';
+
+    if ($('mob-smeter-bar')) {
+      $('mob-smeter-bar').style.width = `${pct}%`;
+      const stFlag = (flags & 2) ? ' • STEREO' : ((flags & 4) ? ' • LOCK' : '');
+      $('mob-smeter-text').textContent = `${sText} • ${sMeterDb.toFixed(0)} dB${stFlag}`;
+    }
+
+    if (state.audioActive && state.audioNode && view.byteLength > 6) {
+      const numSamples = (view.byteLength - 6) >> 1;
+      const f32 = new Float32Array(numSamples);
+      for (let i = 0; i < numSamples; i++) f32[i] = view.getInt16(6 + i * 2, true) / 32768.0;
+      if (state.audioMode === 'worklet' && state.audioNode.port) {
+        state.audioNode.port.postMessage(f32, [f32.buffer]);
+      } else if (state.audioMode === 'script') {
+        pushScriptSamples(f32);
+      }
+    }
+  }
+
+  // ---- Modes, Presets & Decoders ----
+  function renderModes(modes) {
+    state.modes = modes;
+    const cats = [
+      { key: 'analog', title: 'Analogowe' },
+      { key: 'digital_voice', title: 'Cyfrowa mowa' },
+      { key: 'broadcast', title: 'Radio cyfrowe' },
+      { key: 'digital_data', title: 'Dane i krótkofalarstwo' },
+    ];
+    const container = $('mode-groups');
+    container.innerHTML = '';
+    for (const cat of cats) {
+      const items = modes.filter((m) => m.category === cat.key);
+      if (!items.length) continue;
+      const wrap = document.createElement('div');
+      wrap.innerHTML = `<div class="mode-cat-label">${cat.title}</div><div class="mode-btn-row"></div>`;
+      const row = wrap.querySelector('.mode-btn-row');
+      for (const m of items) {
+        const btn = document.createElement('button');
+        btn.className = 'mode-btn' + (m.id === state.mode ? ' active' : '');
+        btn.dataset.mode = m.id;
+        btn.textContent = m.label;
+        btn.title = m.description;
+        btn.onclick = () => selectMode(m.id);
+        row.appendChild(btn);
+      }
+      container.appendChild(wrap);
+    }
+  }
+
+  function selectMode(modeId, opts = {}) {
+    const spec = state.modes.find((m) => m.id === modeId);
+    if (!spec) return;
+    const prevMode = state.mode;
+    state.mode = modeId;
+    state.lowCutHz = spec.default_low_cut;
+    state.highCutHz = spec.default_high_cut;
+
+    if (prevMode === 'fm' && modeId !== 'fm') {
+      applyToneDetectUi({ ctcss_hz: null, dcs_code: null, dcs_inverted: false, dcs_label: null });
+    }
+
+    document.querySelectorAll('.mode-btn, .mob-pill').forEach((b) => b.classList.toggle('active', b.dataset.mode === modeId));
+    $('active-mode-badge').textContent = spec.label;
+    $('active-mode-desc').textContent = spec.description;
+    $('ctl-lowcut').value = Math.max(-110000, Math.min(15000, state.lowCutHz));
+    $('ctl-highcut').value = Math.max(-15000, Math.min(110000, state.highCutHz));
+    updateFilterLabels();
+    if (modeId === 'dab' && state.sampleRate < 2_000_000) {
+      sendJson({ type: 'hw', sample_rate: 2_048_000 });
+    }
+    sendJson({ type: 'mode', mode: modeId, low_cut_hz: state.lowCutHz, high_cut_hz: state.highCutHz });
+
+    // Automatically tune to 144.800 MHz (2m APRS EU) when switching to APRS mode
+    if (modeId === 'aprs' && opts.autoTune !== false) {
+      const inAprsBand = (state.tuneFreqHz >= 144_750_000 && state.tuneFreqHz <= 144_850_000)
+        || (state.tuneFreqHz >= 144_350_000 && state.tuneFreqHz <= 144_450_000);
+      if (!inAprsBand) {
+        setTuneFreq(144_800_000, true);
+        appendDigitalLog({ protocol: 'APRS', kind: 'status', text: 'Tryb APRS: automatycznie nastrojono na 144.800 MHz (2m APRS EU).' });
+      }
+    }
+
+    drawRuler();
+    updateBroadcastBars();
+  }
+
+  function populateToneSelectors(ctcssTones, dcsCodes) {
+    state.ctcssTones = Array.isArray(ctcssTones) && ctcssTones.length ? ctcssTones : [67.0, 71.9, 77.0, 82.5, 88.5, 94.8, 100.0, 103.5, 110.9, 118.8, 123.0, 127.3, 131.8, 136.5, 141.3, 146.2, 151.4, 156.7, 162.2, 167.9, 173.8, 179.9, 186.2, 192.8, 203.5, 210.7, 218.1, 225.7, 233.6, 241.8, 250.3];
+    state.dcsCodes = Array.isArray(dcsCodes) && dcsCodes.length ? dcsCodes : [23, 25, 26, 31, 32, 43, 47, 51, 54, 65, 71, 72, 73, 74, 114, 115, 116, 125, 131, 132, 134, 143, 152, 155, 156, 162, 165, 172, 174, 205, 223, 226, 243, 244, 245, 251, 261, 263, 265, 271, 306, 311, 315, 331, 343, 346, 351, 364, 365, 371, 411, 412, 413, 423, 431, 432, 445, 464, 465, 466, 503, 506, 516, 532, 546, 565, 606, 612, 624, 627, 631, 632, 654, 662, 664, 703, 712, 723, 731, 732, 734, 743, 754];
+
+    const ctSel = $('ctl-ctcss-sel');
+    if (ctSel) {
+      ctSel.innerHTML = state.ctcssTones.map((hz) => `<option value="${Number(hz).toFixed(1)}">${Number(hz).toFixed(1)} Hz</option>`).join('');
+      ctSel.value = Number(state.ctcssHz).toFixed(1);
+    }
+    const dcsSel = $('ctl-dcs-sel');
+    if (dcsSel) {
+      let opts = '';
+      for (const code of state.dcsCodes) {
+        const pad = String(code).padStart(3, '0');
+        opts += `<option value="${code}:N">D${pad}N</option><option value="${code}:I">D${pad}I</option>`;
+      }
+      dcsSel.innerHTML = opts;
+      dcsSel.value = `${state.dcsCode}:${state.dcsInverted ? 'I' : 'N'}`;
+    }
+    updateToneControlsVisibility();
+  }
+
+  function updateToneControlsVisibility() {
+    const modeSel = $('ctl-tone-mode');
+    const ctSel = $('ctl-ctcss-sel');
+    const dcsSel = $('ctl-dcs-sel');
+    if (modeSel) modeSel.value = state.toneMode;
+    if (ctSel) {
+      ctSel.classList.toggle('hidden', state.toneMode !== 'ctcss');
+      ctSel.value = Number(state.ctcssHz).toFixed(1);
+    }
+    if (dcsSel) {
+      dcsSel.classList.toggle('hidden', state.toneMode !== 'dcs');
+      dcsSel.value = `${state.dcsCode}:${state.dcsInverted ? 'I' : 'N'}`;
+    }
+  }
+
+  function applyToneDetectUi(tone) {
+    state.detectedTone = tone || { ctcss_hz: null, dcs_code: null, dcs_inverted: false, dcs_label: null };
+    const topInd = $('ind-tone');
+    const pill = $('tone-detect-pill');
+    let label = null;
+    if (state.detectedTone.ctcss_hz != null) {
+      label = `CTCSS ${Number(state.detectedTone.ctcss_hz).toFixed(1)} Hz`;
+    } else if (state.detectedTone.dcs_label) {
+      label = `DCS ${state.detectedTone.dcs_label}`;
+    }
+
+    if (topInd) {
+      if (label && state.mode === 'fm') {
+        topInd.textContent = label;
+        topInd.className = 'ind stereo-on';
+      } else {
+        topInd.className = 'ind hidden';
+      }
+    }
+    if (pill) {
+      if (label) {
+        pill.textContent = label;
+        pill.className = 'ind on tone-clickable';
+        pill.title = 'Kliknij, aby ustawić blokadę na wykryty ton/kod';
+      } else {
+        pill.textContent = 'Auto';
+        pill.className = 'ind';
+        pill.title = 'Automatyczna detekcja CTCSS / DCS w trybie FM (NFM)';
+      }
+    }
+    updateMobileNowPlaying();
+  }
+
+  function sendToneConfig() {
+    sendJson({
+      type: 'audio',
+      tone_mode: state.toneMode,
+      ctcss_hz: state.ctcssHz,
+      dcs_code: state.dcsCode,
+      dcs_inverted: state.dcsInverted,
+    });
+    updateMobileNowPlaying();
+  }
+
+  function updateFilterLabels() {
+    $('val-lowcut').textContent = `${(state.lowCutHz / 1000).toFixed(1)} kHz`;
+    $('val-highcut').textContent = `${state.highCutHz >= 0 ? '+' : ''}${(state.highCutHz / 1000).toFixed(1)} kHz`;
+  }
+
+  function renderPresets(presets) {
+    state.presets = presets;
+    const sel = $('preset-select');
+    sel.innerHTML = '';
+    presets.forEach((p, idx) => {
+      const opt = document.createElement('option');
+      opt.value = idx;
+      opt.textContent = `[${p.group}] ${p.name}`;
+      sel.appendChild(opt);
+    });
+  }
+
+  function renderDecoders(decoders) {
+    state.decoders = decoders;
+    let html = `<div class="tool-row"><div><strong>Wbudowany silnik Rust DSP</strong><div class="tool-hint">WFM/RDS (240 kSPS + FEC), DAB/DAB+ (HE-AAC + MOT), DMR (4FSK + AMBE+2 mowa), FM (CTCSS + DCS), AM, SAM, SSB, CW, APRS 2m (Mapa), POCSAG, RTTY, PSK31, M17, ADS-B</div></div><span class="tool-ok">WBUDOWANY</span></div>`;
+    for (const d of decoders) {
+      html += `<div class="tool-row"><div><strong>${d.tool}</strong> — ${d.modes}<div class="tool-hint">${d.available ? d.resolved_path : d.install_hint}</div></div><span class="${d.available ? 'tool-ok' : 'tool-miss'}">${d.available ? 'GOTOWY' : 'OPCJONALNY'}</span></div>`;
+    }
+    $('decoder-tools').innerHTML = html;
+  }
+
+  function appendDigitalLog(msg) {
+    feedTextDecoderMessage(msg);
+    const log = $('decoder-log');
+    const ts = new Date(msg.timestamp_ms || Date.now()).toTimeString().slice(0, 8);
+    const row = document.createElement('div');
+    row.className = 'log-entry' + (msg.kind === 'status' ? ' log-status' : '');
+    const src = msg.source ? `<span class="log-src">[${escapeHtml(msg.source)}${msg.target ? ' → ' + escapeHtml(msg.target) : ''}]</span>` : '';
+    row.innerHTML = `<span class="log-ts">${ts}</span><span class="log-proto">${escapeHtml(msg.protocol)}</span>${src}<span>${escapeHtml(msg.text)}</span>`;
+    log.appendChild(row);
+    while (log.children.length > 120) log.removeChild(log.firstChild);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function formatBandPath(path) {
+    switch (path) {
+      case 'disconnected': return 'OFFLINE';
+      case 'v4_hf_upconverter': return 'V4 HF +28.8M';
+      case 'v4_vhf_cable1': return 'V4 VHF';
+      case 'v4_uhf_air': return 'V4 UHF';
+      case 'v3_direct_sampling_q': return 'V3 Direct Q';
+      case 'v3_direct_sampling_i': return 'V3 Direct I';
+      default: return 'V3 R820T2';
+    }
+  }
+
+  function applyHardwareUi(hw) {
+    state.hardware = hw;
+    state.centerFreqHz = hw.center_freq_hz;
+    state.sampleRate = hw.sample_rate;
+    $('hw-device-name').textContent = hw.device_name;
+    $('hud-rate').textContent = hw.connected ? `${(hw.sample_rate / 1e6).toFixed(3)} MSPS` : 'OFFLINE';
+
+    const dot = $('hw-status-dot');
+    if (dot) dot.classList.toggle('offline', !hw.connected);
+
+    const errBanner = $('hw-error-banner');
+    if (!hw.connected) {
+      errBanner.classList.remove('hidden');
+      $('hw-error-text').textContent = hw.error_message || 'Nie wykryto odbiornika RTL-SDR V3/V4.';
+    } else {
+      errBanner.classList.add('hidden');
+    }
+
+    const badge = $('brand-hw-badge');
+    if (!hw.connected) {
+      badge.textContent = 'OFFLINE';
+      badge.className = 'badge-hw badge-off';
+    } else {
+      badge.textContent = hw.is_blog_v4 ? 'V4' : 'V3';
+      badge.className = 'badge-hw';
+    }
+
+    $('hw-gain-auto').checked = hw.gain_auto;
+    $('hw-gain').disabled = hw.gain_auto;
+    $('hw-gain').value = hw.gain_tenths_db;
+    $('val-hw-gain').textContent = hw.gain_auto ? 'AUTO' : `${(hw.gain_tenths_db / 10).toFixed(1)} dB`;
+    $('hw-rtl-agc').checked = hw.rtl_agc;
+    $('hw-v4-notch').checked = hw.v4_notch_filter;
+    $('hw-biastee').checked = hw.bias_tee;
+    $('hw-direct-sampling').value = hw.direct_sampling;
+    if (document.activeElement !== $('hw-ppm')) $('hw-ppm').value = hw.ppm;
+    $('ds-active-badge').textContent = formatBandPath(hw.rf_band_path);
+  }
+
+  // ---- System Resources Monitor ----
+  function formatUptime(sec) {
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return h > 0 ? `${h}h ${m}m` : m > 0 ? `${m}m ${s}s` : `${s}s`;
+  }
+
+  function applySysmonUi(m) {
+    if (!m) return;
+    $('hud-cpu').textContent = `${m.cpu_usage_pct.toFixed(0)}%`;
+    $('hud-ram').textContent = `${m.proc_ram_mb.toFixed(0)} MB`;
+    state.cpuHist.push(m.cpu_usage_pct);
+    state.ramHist.push(m.ram_usage_pct);
+    if (state.cpuHist.length > 60) state.cpuHist.shift();
+    if (state.ramHist.length > 60) state.ramHist.shift();
+    if (state.activeView !== 'monitor') return;
+
+    $('mon-cpu-pct').textContent = `${m.cpu_usage_pct.toFixed(1)}%`;
+    $('mon-cpu-brand').textContent = `${m.cpu_brand} (${m.cpu_cores})`;
+    $('mon-cpu-bar').style.width = `${Math.min(100, m.cpu_usage_pct)}%`;
+    $('mon-ram-pct').textContent = `${m.ram_usage_pct.toFixed(1)}%`;
+    $('mon-ram-detail').textContent = `${(m.ram_used_mb / 1024).toFixed(2)} / ${(m.ram_total_mb / 1024).toFixed(2)} GB`;
+    $('mon-ram-bar').style.width = `${Math.min(100, m.ram_usage_pct)}%`;
+    $('mon-proc-ram').textContent = `${m.proc_ram_mb.toFixed(1)} MB`;
+    $('mon-proc-cpu').textContent = `CPU: ${m.proc_cpu_pct.toFixed(1)}% • Klienci: ${m.active_clients}`;
+    $('mon-proc-bar').style.width = `${Math.min(100, m.proc_cpu_pct * 2)}%`;
+
+    if (m.cpu_temp_c != null) {
+      $('mon-temp').textContent = `${m.cpu_temp_c.toFixed(1)} °C`;
+      $('mon-temp-bar').style.width = `${Math.min(100, Math.max(0, (m.cpu_temp_c - 20) / 70 * 100))}%`;
+    } else {
+      $('mon-temp').textContent = 'N/A';
+      $('mon-temp-bar').style.width = '0%';
+    }
+    $('mon-os-info').textContent = `${m.os_name} (${m.arch})`;
+    $('mon-iq-mbps').textContent = `${m.iq_throughput_mb_s.toFixed(2)} MB/s`;
+    $('mon-iq-detail').textContent = `${(m.sample_rate / 1e6).toFixed(3)} MSPS • Drop: ${m.dropped_blocks}`;
+    $('mon-simd').textContent = m.simd_info;
+    $('mon-uptime').textContent = `Uptime: ${formatUptime(m.uptime_secs)}`;
+    $('mon-cores-badge').textContent = `${m.cpu_cores} rdzeni`;
+
+    $('mon-cores-grid').innerHTML = m.per_core_pct.map((val, i) => `
+      <div class="core-box">
+        <div class="core-top"><span>CPU ${i}</span><span>${val.toFixed(0)}%</span></div>
+        <div class="bar-bg"><div class="bar-fill bar-accent" style="width:${Math.min(100, val)}%"></div></div>
+      </div>
+    `).join('');
+
+    const hw = state.hardware;
+    if (hw) {
+      $('mon-hw-path').textContent = formatBandPath(hw.rf_band_path);
+      $('mon-meta-grid').innerHTML = [
+        ['Host', m.host_name], ['Tuner', hw.tuner_chip],
+        ['Model', hw.is_blog_v4 ? 'Blog V4' : 'Blog V3'], ['FFT', `${m.fft_size} pkt`],
+      ].map(([k, v]) => `<div class="meta-kv"><span>${k}</span><span>${escapeHtml(v)}</span></div>`).join('');
+    }
+    drawMonitorHistory();
+  }
+
+  function drawMonitorHistory() {
+    const w = Math.max(260, Math.floor(monCanvas.clientWidth || 460)), h = 170;
+    if (monCanvas.width !== w) monCanvas.width = w;
+    monCanvas.height = h;
+    monCtx.fillStyle = '#0a0a0c';
+    monCtx.fillRect(0, 0, w, h);
+    monCtx.strokeStyle = 'rgba(255,255,255,0.06)';
+    monCtx.fillStyle = '#6e6e73';
+    monCtx.font = '10px ui-monospace, monospace';
+    for (const pct of [25, 50, 75]) {
+      const y = h - (pct / 100) * (h - 20) - 10;
+      monCtx.beginPath(); monCtx.moveTo(0, y); monCtx.lineTo(w, y); monCtx.stroke();
+      monCtx.fillText(`${pct}%`, 6, y - 3);
+    }
+    const plot = (arr, color) => {
+      if (arr.length < 2) return;
+      monCtx.beginPath();
+      for (let i = 0; i < arr.length; i++) {
+        const x = (i / 59) * (w - 12) + 6;
+        const y = h - (Math.min(100, Math.max(0, arr[i])) / 100) * (h - 20) - 10;
+        if (i === 0) monCtx.moveTo(x, y); else monCtx.lineTo(x, y);
+      }
+      monCtx.strokeStyle = color; monCtx.lineWidth = 2; monCtx.stroke();
+    };
+    plot(state.ramHist, '#30d158');
+    plot(state.cpuHist, '#0a84ff');
+  }
+
+  // ---- Config, Wizard & WinUSB ----
+  function populateConfigForms(cfg) {
+    state.config = cfg;
+    const freqStr = formatFreqShort(cfg.center_freq_hz);
+    $('wiz-backend').value = cfg.backend_mode; $('wiz-model').value = cfg.hardware_model;
+    $('wiz-rtltcp').value = cfg.rtl_tcp_addr; $('wiz-freq').value = freqStr;
+    $('wiz-rate').value = String(cfg.sample_rate); $('wiz-fft').value = String(cfg.fft_size);
+    $('wiz-fps').value = String(cfg.waterfall_fps); $('wiz-ppm').value = cfg.ppm;
+    $('wiz-v4-notch').checked = cfg.v4_notch_filter; $('wiz-show-on-start').checked = cfg.show_startup_wizard;
+
+    $('set-backend').value = cfg.backend_mode; $('set-model').value = cfg.hardware_model;
+    $('set-rtltcp').value = cfg.rtl_tcp_addr; $('set-freq').value = freqStr;
+    $('set-rate').value = String(cfg.sample_rate); $('set-ppm').value = cfg.ppm;
+    $('set-v4-notch').checked = cfg.v4_notch_filter; $('set-show-wizard').checked = cfg.show_startup_wizard;
+    $('set-fft').value = String(cfg.fft_size); $('set-fps').value = String(cfg.waterfall_fps);
+    $('set-fps-val').textContent = `${cfg.waterfall_fps} FPS`;
+    $('set-smooth').value = String(cfg.waterfall_smoothing);
+    $('set-smooth-val').textContent = Number(cfg.waterfall_smoothing).toFixed(2);
+    $('set-default-mode').value = cfg.default_mode;
+    if ($('set-rtltcp-srv-bind')) $('set-rtltcp-srv-bind').value = cfg.rtltcp_server_bind || '0.0.0.0';
+    if ($('set-rtltcp-srv-port')) $('set-rtltcp-srv-port').value = String(cfg.rtltcp_server_port || 1234);
+    if ($('set-rtltcp-profile')) $('set-rtltcp-profile').value = cfg.rtltcp_profile || 'wifi';
+    if ($('set-rtltcp-buf')) {
+      const b = cfg.rtltcp_buffer_mb || 8;
+      $('set-rtltcp-buf').value = String(b);
+      if ($('val-rtltcp-buf')) $('val-rtltcp-buf').textContent = `${b} MB`;
+    }
+    if ($('set-rtltcp-sndbuf')) $('set-rtltcp-sndbuf').value = String(cfg.rtltcp_sndbuf_kb || 2048);
+    if ($('set-rtltcp-coalesce')) $('set-rtltcp-coalesce').value = String(cfg.rtltcp_coalesce_kb || 256);
+    if ($('set-rtltcp-nodelay')) $('set-rtltcp-nodelay').checked = !!cfg.rtltcp_nodelay;
+  }
+
+  function applyRtlTcpServerUi(st) {
+    if (!st) return;
+    const prevRunning = !!(state.rtltcpServer && state.rtltcpServer.running);
+    state.rtltcpServer = st;
+    const isAdmin = state.user && state.user.role === 'admin';
+    const running = !!st.running;
+    const count = st.connected_clients || 0;
+    const addr = st.connect_hint || `${st.lan_ip || '127.0.0.1'}:${st.port || 1234}`;
+
+    // If entering exclusive rtl_tcp mode, cleanly pause active browser WebAudio
+    if (running && !prevRunning && state.audioActive) {
+      toggleAudio();
+    }
+    if ($('btn-audio-toggle')) $('btn-audio-toggle').disabled = running;
+
+    // Radio screen exclusive banner & visual pause state for WebSDR controls
+    const exclBanner = $('rtltcp-exclusive-banner');
+    if (exclBanner) exclBanner.classList.toggle('hidden', !running);
+    if ($('excl-rtltcp-addr')) $('excl-rtltcp-addr').textContent = addr;
+    if ($('excl-rtltcp-clients')) $('excl-rtltcp-clients').textContent = String(count);
+
+    for (const sel of ['.waterfall-section', '#mobile-player-card', '#sdr-control-deck', '#fm-broadcast-bar', '#dab-ensemble-bar', '#text-decoder-bar']) {
+      const el = document.querySelector(sel);
+      if (el) el.classList.toggle('websdr-paused', running);
+    }
+
+    // Settings 2-way exclusive mode switch
+    document.querySelectorAll('#op-mode-switch .op-mode-btn').forEach((btn) => {
+      const isRtl = btn.dataset.op === 'rtltcp';
+      btn.classList.toggle('active', isRtl ? running : !running);
+      btn.disabled = !isAdmin;
+    });
+
+    const sPill = $('set-rtltcp-status-pill');
+    if (sPill) {
+      sPill.textContent = running ? `Serwer rtl_tcp • ${addr}` : (st.last_error ? 'Błąd' : 'Tryb WebSDR');
+      sPill.className = running ? 'ind on' : 'ind';
+    }
+    if ($('set-rtltcp-connect-addr')) $('set-rtltcp-connect-addr').value = addr;
+    if ($('set-rtltcp-client-cnt')) $('set-rtltcp-client-cnt').textContent = String(count);
+    if ($('set-rtltcp-bw-val') && st.current_sample_rate) {
+      const msps = (st.current_sample_rate / 1e6).toFixed(3);
+      const mbps = Number(st.expected_mbps || (st.current_sample_rate * 16 / 1e6)).toFixed(1);
+      $('set-rtltcp-bw-val').textContent = `${msps} MSPS • ${mbps} Mbps`;
+    }
+    const listEl = $('set-rtltcp-clients-list');
+    if (listEl) {
+      const stats = Array.isArray(st.client_stats) ? st.client_stats : [];
+      if (stats.length) {
+        listEl.innerHTML = stats.map((c) => {
+          const dropCls = c.dropped_blocks > 0 ? 'tool-miss' : 'tool-ok';
+          return `<div class="rtltcp-client-row">
+            <span class="pill pill-accent">${escapeHtml(c.addr)}</span>
+            <span>${Number(c.throughput_mbps || 0).toFixed(1)} Mbps • bufor ${c.buffer_fill_pct || 0}%</span>
+            <span class="${dropCls}">dropy: ${c.dropped_blocks || 0}</span>
+          </div>`;
+        }).join('');
+      } else if (Array.isArray(st.clients) && st.clients.length) {
+        listEl.innerHTML = st.clients.map((c) => `<span class="pill pill-accent">${escapeHtml(c)}</span>`).join('');
+      } else {
+        listEl.innerHTML = `<span class="mode-desc">${running ? 'Oczekiwanie na połączenia (SDR#, SDR++, GQRX)...' : 'Tryb WebSDR — serwer rtl_tcp jest wyłączony.'}</span>`;
+      }
+    }
+    const activeEl = document.activeElement;
+    const editingRtlTcp = activeEl && [
+      'set-rtltcp-srv-bind', 'set-rtltcp-srv-port', 'set-rtltcp-profile',
+      'set-rtltcp-buf', 'set-rtltcp-sndbuf', 'set-rtltcp-coalesce', 'set-rtltcp-nodelay',
+    ].includes(activeEl.id);
+    if (!editingRtlTcp) {
+      if ($('set-rtltcp-srv-bind') && st.bind_ip) $('set-rtltcp-srv-bind').value = st.bind_ip;
+      if ($('set-rtltcp-srv-port') && st.port) $('set-rtltcp-srv-port').value = String(st.port);
+      if (st.tuning) {
+        if ($('set-rtltcp-profile')) $('set-rtltcp-profile').value = st.tuning.profile || 'wifi';
+        if ($('set-rtltcp-buf')) {
+          $('set-rtltcp-buf').value = String(st.tuning.buffer_mb || 8);
+          if ($('val-rtltcp-buf')) $('val-rtltcp-buf').textContent = `${st.tuning.buffer_mb || 8} MB`;
+        }
+        if ($('set-rtltcp-sndbuf')) $('set-rtltcp-sndbuf').value = String(st.tuning.sndbuf_kb || 2048);
+        if ($('set-rtltcp-coalesce')) $('set-rtltcp-coalesce').value = String(st.tuning.coalesce_kb || 256);
+        if ($('set-rtltcp-nodelay')) $('set-rtltcp-nodelay').checked = !!st.tuning.nodelay;
+      }
+    }
+    if ($('btn-rtltcp-apply')) $('btn-rtltcp-apply').disabled = !isAdmin;
+  }
+
+  async function submitRtlTcpServerConfig(payload) {
+    const msgEl = $('set-rtltcp-msg');
+    if (msgEl) msgEl.textContent = 'Zastosowywanie...';
+    try {
+      const res = await apiFetch('/api/rtltcp/config', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }).then((r) => r.json());
+      if (res.status) applyRtlTcpServerUi(res.status);
+      if (res.config) state.config = res.config;
+      if (msgEl) msgEl.textContent = res.message || '';
+      if (res.message) {
+        appendDigitalLog({ protocol: 'SYS', kind: 'status', text: res.message });
+      }
+    } catch (e) {
+      if (msgEl) msgEl.textContent = 'Błąd: ' + e;
+    }
+  }
+
+  async function refreshUsbDevices() {
+    try {
+      const devs = await apiFetch('/api/devices').then((r) => r.json());
+      for (const id of ['wiz-usb-device', 'set-usb-device']) {
+        const sel = $(id);
+        sel.innerHTML = '';
+        if (!devs.length) {
+          sel.innerHTML = '<option value="0">[0] Brak wykrytych RTL-SDR</option>';
+        } else {
+          for (const d of devs) {
+            const opt = document.createElement('option');
+            opt.value = String(d.index);
+            const m = d.detected_model === 'v4' ? ' [V4]' : d.detected_model === 'v3' ? ' [V3]' : '';
+            opt.textContent = `[${d.index}] ${d.manufacturer} ${d.name}${m} (SN:${d.serial})`;
+            sel.appendChild(opt);
+          }
+        }
+        if (state.config) sel.value = String(state.config.usb_device_index);
+      }
+    } catch (_) { }
+  }
+
+  async function refreshDriverStatus() {
+    try {
+      const st = await apiFetch('/api/driver/status').then((r) => r.json());
+      $('wiz-driver-summary').textContent = st.summary;
+      $('drv-status-banner').textContent = st.summary;
+      $('wiz-driver-box').classList.toggle('ready', st.winusb_ready);
+      $('btn-wiz-driver-install').disabled = !st.supported;
+      $('btn-drv-install').disabled = !st.supported;
+      const listEl = $('drv-devices-list');
+      if (!st.devices.length) {
+        listEl.innerHTML = `<div class="drv-item"><span>Brak urządzeń RTL2832U/RTL2838 (${st.platform}).</span></div>`;
+      } else {
+        listEl.innerHTML = st.devices.map((d) => `
+          <div class="drv-item">
+            <div><strong>${escapeHtml(d.friendly_name)}</strong><div class="tool-hint">${escapeHtml(d.instance_id)}</div></div>
+            <span class="${d.is_winusb ? 'tool-ok' : 'tool-miss'}">${d.is_winusb ? 'WinUSB OK' : escapeHtml(d.service || 'Brak WinUSB')}</span>
+          </div>
+        `).join('');
+      }
+    } catch (_) { }
+  }
+
+  async function runWinUsbInstaller(logElId, btnElId) {
+    const btn = $(btnElId), logEl = $(logElId);
+    btn.disabled = true;
+    const orig = btn.innerHTML;
+    btn.textContent = 'Instalowanie (UAC)...';
+    logEl.classList.remove('hidden');
+    logEl.textContent = 'Uruchamiam instalator WinUSB (libwdi)...\n';
+    try {
+      const res = await apiFetch('/api/driver/install', { method: 'POST' }).then((r) => r.json());
+      logEl.textContent = (res.logs || []).join('\n') + '\n\n>>> ' + res.message;
+      await refreshDriverStatus(); await refreshUsbDevices();
+    } catch (e) { logEl.textContent += '\nBłąd: ' + e; }
+    finally { btn.disabled = false; btn.innerHTML = orig; }
+  }
+
+  async function submitConfig(payload, statusElId, closeWizard) {
+    const statusEl = $(statusElId);
+    statusEl.textContent = 'Zastosowywanie...';
+    try {
+      const res = await apiFetch('/api/config', { method: 'POST', body: JSON.stringify(payload) }).then((r) => r.json());
+      if (res.config) populateConfigForms(res.config);
+      if (res.hardware) {
+        applyHardwareUi(res.hardware);
+        state.tuneFreqHz = res.hardware.center_freq_hz;
+        renderFreqDigits();
+      }
+      statusEl.textContent = res.message || '';
+      if (closeWizard) setTimeout(() => $('startup-modal').classList.add('hidden'), 350);
+    } catch (e) { statusEl.textContent = 'Błąd: ' + e; }
+  }
+
+  function openStartupWizard() {
+    $('startup-modal').classList.remove('hidden');
+    refreshUsbDevices(); refreshDriverStatus();
+  }
+
+  // Applies shared server-side receiver state without echoing WS commands back
+  function applyServerReceiverState(rx) {
+    if (!rx) return;
+    const freqChanged = state.tuneFreqHz !== rx.tune_freq_hz;
+    state.tuneFreqHz = rx.tune_freq_hz;
+    if (rx.center_freq_hz) state.centerFreqHz = rx.center_freq_hz;
+    if (rx.mode) state.mode = rx.mode;
+    if (typeof rx.low_cut_hz === 'number') state.lowCutHz = rx.low_cut_hz;
+    if (typeof rx.high_cut_hz === 'number') state.highCutHz = rx.high_cut_hz;
+    if (freqChanged) {
+      state.rds = null;
+      state.lastRdsLogoKey = '';
+    }
+
+    const spec = state.modes.find((m) => m.id === state.mode);
+    document.querySelectorAll('.mode-btn, .mob-pill').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.mode));
+    if (spec) {
+      $('active-mode-badge').textContent = spec.label;
+      $('active-mode-desc').textContent = spec.description;
+    }
+
+    $('ctl-lowcut').value = Math.max(-110000, Math.min(15000, state.lowCutHz));
+    $('ctl-highcut').value = Math.max(-15000, Math.min(110000, state.highCutHz));
+    updateFilterLabels();
+
+    if (typeof rx.volume === 'number') {
+      $('ctl-volume').value = rx.volume;
+      $('val-volume').textContent = `${Math.round(rx.volume * 100)}%`;
+    }
+    if (typeof rx.squelch_db === 'number') {
+      $('ctl-squelch').value = rx.squelch_db;
+      $('val-squelch').textContent = rx.squelch_db <= -118 ? 'OFF' : `${Math.round(rx.squelch_db)} dB`;
+    }
+    if (typeof rx.agc_enabled === 'boolean') $('ctl-agc').checked = rx.agc_enabled;
+    if (typeof rx.nr_enabled === 'boolean') $('ctl-nr').checked = rx.nr_enabled;
+    if (typeof rx.deemphasis_us === 'number') $('ctl-deemph').value = String(Math.round(rx.deemphasis_us));
+    if (typeof rx.fm_enhance === 'boolean') $('ctl-fm-enhance').checked = rx.fm_enhance;
+    if (typeof rx.fm_dehiss === 'boolean') $('ctl-fm-dehiss').checked = rx.fm_dehiss;
+    if (typeof rx.fm_bass_db === 'number') {
+      $('ctl-fm-bass').value = rx.fm_bass_db;
+      $('val-fm-bass').textContent = `${rx.fm_bass_db >= 0 ? '+' : ''}${rx.fm_bass_db.toFixed(1)} dB`;
+    }
+    if (typeof rx.fm_clarity_db === 'number') {
+      $('ctl-fm-clarity').value = rx.fm_clarity_db;
+      $('val-fm-clarity').textContent = `${rx.fm_clarity_db >= 0 ? '+' : ''}${rx.fm_clarity_db.toFixed(1)} dB`;
+    }
+    if (typeof rx.tone_mode === 'string') state.toneMode = rx.tone_mode;
+    if (typeof rx.ctcss_hz === 'number') state.ctcssHz = rx.ctcss_hz;
+    if (typeof rx.dcs_code === 'number') state.dcsCode = rx.dcs_code;
+    if (typeof rx.dcs_inverted === 'boolean') state.dcsInverted = rx.dcs_inverted;
+    updateToneControlsVisibility();
+    if (rx.dab_sid != null && state.activeDabChannel && state.dabEnsembles[state.activeDabChannel]) {
+      const ens = state.dabEnsembles[state.activeDabChannel];
+      const sidStr = '0x' + Number(rx.dab_sid).toString(16).toUpperCase().padStart(4, '0');
+      if (ens.active_sid !== sidStr) {
+        ens.active_sid = sidStr;
+        renderDabEnsemble(ens);
+      }
+    }
+
+    renderFreqDigits();
+    drawRuler();
+    updateBroadcastBars();
+  }
+
+  // ---- WebSocket (Authenticated via Cookie + Token Query) ----
+  function connectWs() {
+    if (!state.user) return;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const q = state.authToken ? `?token=${encodeURIComponent(state.authToken)}` : '';
+    const ws = new WebSocket(`${proto}//${location.host}/ws${q}`);
+    ws.binaryType = 'arraybuffer';
+    state.ws = ws;
+
+    ws.onopen = () => appendDigitalLog({ protocol: 'SYS', kind: 'status', text: 'Połączono z MandarinSDR.' });
+
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === 'string') {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'init') {
+          state.clientId = msg.client_id || 0;
+          state.tuneFreqHz = (msg.receiver && msg.receiver.tune_freq_hz) || msg.hardware.center_freq_hz;
+          applyHardwareUi(msg.hardware);
+          if (msg.config) {
+            populateConfigForms(msg.config);
+            // Show initial configuration wizard ONLY on the very first admin login (!setup_completed)
+            if (!state.wizardShownOnce && state.user && state.user.role === 'admin' && !msg.config.setup_completed) {
+              state.wizardShownOnce = true;
+              openStartupWizard();
+            }
+          }
+          if (msg.sysmon) applySysmonUi(msg.sysmon);
+          renderModes(msg.modes);
+          renderPresets(msg.presets);
+          renderDecoders(msg.decoders);
+          populateToneSelectors(msg.ctcss_tones, msg.dcs_codes);
+          if (msg.dab_channels) {
+            state.dabChannels = msg.dab_channels;
+            const opts = msg.dab_channels.map(([c, f]) => `<option value="${c}">${c} (${(f / 1e6).toFixed(3)} MHz)</option>`).join('');
+            $('dab-quick-ch').innerHTML = opts;
+            if ($('mob-dab-ch-sel')) $('mob-dab-ch-sel').innerHTML = opts;
+          }
+          if (msg.fm_stations && msg.fm_stations.length) {
+            renderFmScanList(msg.fm_stations);
+            const named = msg.fm_stations.filter((s) => s.rds_ps).length;
+            $('fm-scan-status').textContent = `Wczytano ${msg.fm_stations.length} zapisanych stacji FM (${named} z RDS).`;
+          }
+          if (msg.map_qth) state.mapQth = msg.map_qth;
+          if (msg.map_stations) state.mapStations = msg.map_stations;
+          if (msg.rtltcp_server) applyRtlTcpServerUi(msg.rtltcp_server);
+          if (state.activeView === 'map') renderMap();
+          if (msg.receiver) {
+            applyServerReceiverState(msg.receiver);
+          } else {
+            renderFreqDigits();
+            drawRuler();
+            updateBroadcastBars();
+          }
+        } else if (msg.type === 'receiver_sync' && msg.receiver) {
+          if (msg.source_id !== state.clientId) {
+            applyServerReceiverState(msg.receiver);
+          }
+        } else if (msg.type === 'hw_state') {
+          applyHardwareUi(msg.hardware);
+          if (msg.sysmon) applySysmonUi(msg.sysmon);
+          if (msg.rtltcp_server) applyRtlTcpServerUi(msg.rtltcp_server);
+        } else if (msg.type === 'rtltcp_state' && msg.rtltcp_server) {
+          applyRtlTcpServerUi(msg.rtltcp_server);
+        } else if (msg.type === 'rds') {
+          applyRdsUi(msg.rds);
+        } else if (msg.type === 'tone_detect') {
+          applyToneDetectUi(msg);
+        } else if (msg.type === 'fm_stations_update' && Array.isArray(msg.stations)) {
+          renderFmScanList(msg.stations);
+          if (msg.status) {
+            $('fm-scan-status').textContent = msg.status;
+            if ($('mob-fm-status')) $('mob-fm-status').textContent = msg.status;
+          }
+        } else if (msg.type === 'dab_ensemble' && msg.ensemble) {
+          renderDabEnsemble(msg.ensemble);
+        } else if (msg.type === 'dab_dls' && msg.channel && msg.sid) {
+          const ens = state.dabEnsembles[msg.channel];
+          if (ens && ens.services) {
+            const svc = ens.services.find((s) => s.sid === msg.sid);
+            if (svc) { svc.dls = msg.dls || ''; renderDabEnsemble(ens); }
+          }
+        } else if (msg.type === 'dab_slide' && msg.channel && msg.sid && msg.icon_url) {
+          const ens = state.dabEnsembles[msg.channel];
+          if (ens && ens.services) {
+            const svc = ens.services.find((s) => s.sid === msg.sid);
+            if (svc) { svc.has_mot_icon = true; svc.icon_url = msg.icon_url; renderDabEnsemble(ens); }
+          }
+        } else if (msg.type === 'map_fix' && msg.fix) {
+          const idx = state.mapStations.findIndex((x) => x.callsign === msg.fix.callsign);
+          if (idx >= 0) state.mapStations[idx] = msg.fix;
+          else state.mapStations.unshift(msg.fix);
+          if (state.activeView === 'map') renderMap();
+        } else if (msg.type === 'map_state') {
+          if (msg.qth) state.mapQth = msg.qth;
+          if (msg.stations) state.mapStations = msg.stations;
+          if (state.activeView === 'map') renderMap();
+        } else if (msg.type === 'digital') {
+          appendDigitalLog(msg.message);
+        }
+      } else if (ev.data instanceof ArrayBuffer) {
+        const view = new DataView(ev.data);
+        if (view.byteLength < 1) return;
+        const tag = view.getUint8(0);
+        if (tag === 0x01) handleWaterfallFrame(view);
+        else if (tag === 0x02) handleAudioFrame(view);
+      }
+    };
+
+    ws.onclose = () => {
+      if (!state.user) return;
+      appendDigitalLog({ protocol: 'SYS', kind: 'status', text: 'Rozłączono — ponawianie...' });
+      state.wsReconnectTimer = setTimeout(connectWs, 2500);
+    };
+  }
+
+  // ---- Wire Auth Gate ----
+  async function performGateLogin() {
+    const username = $('gate-user').value.trim();
+    const password = $('gate-pass').value;
+    if (!username || !password) {
+      $('gate-msg').textContent = 'Podaj login i hasło.';
+      return;
+    }
+    const btn = $('btn-gate-login');
+    btn.disabled = true;
+    $('gate-msg').textContent = '';
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      }).then((r) => r.json());
+      if (res.ok) {
+        state.authToken = res.token;
+        localStorage.setItem('mandarinsdr_token', res.token);
+        $('gate-pass').value = '';
+        unlockAppShell(res.user);
+      } else {
+        $('gate-msg').textContent = res.message || 'Nieprawidłowy login lub hasło.';
+      }
+    } catch (_) {
+      $('gate-msg').textContent = 'Błąd połączenia z serwerem.';
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  $('btn-gate-login').onclick = performGateLogin;
+  $('gate-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') performGateLogin(); });
+  $('gate-user').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('gate-pass').focus(); });
+
+  // ---- Wire Mobile App Controls ----
+  $('btn-mob-play').onclick = toggleAudio;
+  $('btn-mob-fav').onclick = () => quickSaveChannel(null, state.tuneFreqHz, state.mode, null);
+  $('mob-freq-btn').onclick = () => {
+    $('mob-freq-input').value = formatFreqShort(state.tuneFreqHz);
+    $('mob-freq-modal').classList.remove('hidden');
+    setTimeout(() => $('mob-freq-input').focus(), 50);
+  };
+  $('btn-mob-freq-close').onclick = () => $('mob-freq-modal').classList.add('hidden');
+  $('btn-mob-freq-go').onclick = () => {
+    const f = parseFreqInput($('mob-freq-input').value);
+    if (f) { setTuneFreq(f, true); $('mob-freq-modal').classList.add('hidden'); }
+  };
+  $('mob-freq-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-mob-freq-go').click(); });
+  document.querySelectorAll('.mob-qf').forEach((b) => {
+    b.onclick = () => {
+      selectMode(b.dataset.m, { autoTune: false });
+      setTuneFreq(Number(b.dataset.f), true);
+      $('mob-freq-modal').classList.add('hidden');
+    };
+  });
+
+  // Smart Prev / Next buttons on mobile (step through FM stations / DAB+ services or frequency step!)
+  function mobileStepStation(dir) {
+    if (state.mode === 'dab' && state.activeDabChannel && state.dabEnsembles[state.activeDabChannel]) {
+      const ens = state.dabEnsembles[state.activeDabChannel];
+      const svcs = ens.services || [];
+      if (svcs.length > 1) {
+        const cur = svcs.findIndex((s) => s.sid === ens.active_sid);
+        const next = svcs[(cur + dir + svcs.length) % svcs.length];
+        selectDabService(ens, next.sid);
+        return;
+      }
+    }
+    if (state.mode === 'wfm' && state.fmStations.length > 1) {
+      const idx = state.fmStations.findIndex((s) => Math.abs(s.freq_hz - state.tuneFreqHz) <= 60_000);
+      const next = idx >= 0
+        ? state.fmStations[(idx + dir + state.fmStations.length) % state.fmStations.length]
+        : state.fmStations[0];
+      tuneSmart(next.freq_hz);
+      return;
+    }
+    setTuneFreq(state.tuneFreqHz + dir * (state.mode === 'wfm' ? 100_000 : state.stepHz), false);
+  }
+  $('btn-mob-prev').onclick = () => mobileStepStation(-1);
+  $('btn-mob-next').onclick = () => mobileStepStation(1);
+
+  // Mobile horizontal quick mode pills
+  document.querySelectorAll('#mob-mode-strip .mob-pill').forEach((b) => {
+    b.onclick = () => {
+      const m = b.dataset.mode;
+      selectMode(m);
+      if (m === 'adsb') setTuneFreq(1_090_000_000, true);
+    };
+  });
+
+  $('btn-mob-open-stations').onclick = () => switchView('stations');
+  $('btn-mob-toggle-deck').onclick = () => {
+    const deck = $('sdr-control-deck');
+    const open = deck.classList.toggle('mob-deck-open');
+    $('mob-deck-chev').style.transform = open ? 'rotate(180deg)' : '';
+  };
+
+  // Mobile Stations screen segmented tabs (FM | DAB+ | Saved)
+  document.querySelectorAll('#mob-stations-seg .ios-seg-btn').forEach((b) => {
+    b.onclick = () => {
+      const sub = b.dataset.sub;
+      document.querySelectorAll('#mob-stations-seg .ios-seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      $('mob-sub-fm').classList.toggle('hidden', sub !== 'fm');
+      $('mob-sub-dab').classList.toggle('hidden', sub !== 'dab');
+      $('mob-sub-fav').classList.toggle('hidden', sub !== 'fav');
+    };
+  });
+  $('btn-mob-scan-fm').onclick = runFmScan;
+  $('btn-mob-scan-dab').onclick = runDabScan;
+  $('mob-dab-ch-sel').onchange = (e) => {
+    const match = state.dabChannels.find(([c]) => c === e.target.value);
+    if (match) {
+      selectMode('dab');
+      setTuneFreq(match[1], true);
+      probeDabChannel(match[0], match[1]);
+    }
+  };
+  $('btn-mob-add-cur-fav').onclick = () => quickSaveChannel(null, state.tuneFreqHz, state.mode, null);
+
+  // ---- Wire Map Controls ----
+  $('btn-map-tune-aprs').onclick = () => {
+    selectMode('aprs', { autoTune: false });
+    setTuneFreq(144_800_000, true);
+    appendDigitalLog({ protocol: 'APRS', kind: 'status', text: 'Nastrojono 144.800 MHz (2m APRS EU) — pakiety z lokalizacją pojawią się na Mapie.' });
+  };
+  $('btn-map-center').onclick = () => {
+    if (state.leafletMap && state.mapQth.lat != null && state.mapQth.lon != null) {
+      state.leafletMap.flyTo([state.mapQth.lat, state.mapQth.lon], 8, { duration: 0.6 });
+    }
+  };
+  $('map-proto-filter').onchange = (e) => { state.mapFilter = e.target.value; renderMap(); };
+  $('btn-qth-gps').onclick = () => {
+    if (!navigator.geolocation) { $('qth-msg').textContent = 'Przeglądarka nie obsługuje GPS.'; return; }
+    $('qth-msg').textContent = 'Pobieranie lokalizacji GPS...';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        $('qth-lat-input').value = pos.coords.latitude.toFixed(5);
+        $('qth-lon-input').value = pos.coords.longitude.toFixed(5);
+        $('qth-msg').textContent = 'Pobrano współrzędne GPS — kliknij „Zapisz QTH”.';
+      },
+      (err) => { $('qth-msg').textContent = 'Brak zgody GPS: ' + err.message; }
+    );
+  };
+  $('btn-qth-pick').onclick = () => {
+    state.mapPickMode = true;
+    $('map-pick-banner').classList.remove('hidden');
+  };
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.mapPickMode) {
+      state.mapPickMode = false;
+      $('map-pick-banner').classList.add('hidden');
+    }
+  });
+  $('btn-qth-save').onclick = async () => {
+    const lat = Number($('qth-lat-input').value);
+    const lon = Number($('qth-lon-input').value);
+    const name = $('qth-name-input').value.trim() || 'MandarinSDR QTH';
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      $('qth-msg').textContent = 'Podaj poprawne współrzędne Lat i Lon.';
+      return;
+    }
+    const res = await apiFetch('/api/map/qth', { method: 'POST', body: JSON.stringify({ lat, lon, name }) }).then((r) => r.json());
+    $('qth-msg').textContent = res.message || '';
+    if (res.ok && res.qth) {
+      state.mapQth = res.qth;
+      if (res.stations) state.mapStations = res.stations;
+      renderMap();
+      if (state.leafletMap) state.leafletMap.flyTo([lat, lon], 8, { duration: 0.6 });
+    }
+  };
+  $('btn-map-clear').onclick = async () => {
+    if (!confirm('Wyczyścić wszystkie zapisane stacje z mapy?')) return;
+    await apiFetch('/api/map/stations', { method: 'DELETE' });
+    state.mapStations = [];
+    renderMap();
+  };
+
+  // ---- Wire Desktop Controls ----
+  $('btn-audio-toggle').onclick = toggleAudio;
+  $('btn-step-down').onclick = () => setTuneFreq(state.tuneFreqHz - state.stepHz, false);
+  $('btn-step-up').onclick = () => setTuneFreq(state.tuneFreqHz + state.stepHz, false);
+  $('btn-freq-go').onclick = () => {
+    const f = parseFreqInput($('freq-direct-input').value);
+    if (f) { setTuneFreq(f, true); $('freq-direct-input').value = ''; }
+  };
+  $('freq-direct-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-freq-go').click(); });
+  $('step-select').onchange = (e) => { state.stepHz = Number(e.target.value); };
+  $('wf-zoom').oninput = (e) => { state.zoom = Number(e.target.value); $('wf-zoom-val').textContent = state.zoom.toFixed(1) + 'x'; drawRuler(); };
+  $('btn-center-tune').onclick = () => setTuneFreq(state.tuneFreqHz, true);
+  $('wf-colormap').onchange = (e) => { state.colormapName = e.target.value; buildColormap(e.target.value); };
+  $('wf-min-db').oninput = (e) => { state.wfMinDb = Number(e.target.value); $('wf-min-val').textContent = state.wfMinDb; };
+  $('wf-max-db').oninput = (e) => { state.wfMaxDb = Number(e.target.value); $('wf-max-val').textContent = state.wfMaxDb; };
+  $('btn-auto-level').onclick = () => {
+    if (!state.lastSpectrum) return;
+    let sum = 0, maxV = 0;
+    for (let i = 0; i < state.lastSpectrum.length; i++) { sum += state.lastSpectrum[i]; if (state.lastSpectrum[i] > maxV) maxV = state.lastSpectrum[i]; }
+    const avg = sum / state.lastSpectrum.length, span = state.lastFftMaxDb - state.lastFftMinDb;
+    state.wfMinDb = Math.round(state.lastFftMinDb + ((avg - 12) / 255) * span);
+    state.wfMaxDb = Math.round(state.lastFftMinDb + ((maxV + 10) / 255) * span);
+    if (state.wfMaxDb - state.wfMinDb < 20) state.wfMaxDb = state.wfMinDb + 25;
+    $('wf-min-db').value = state.wfMinDb; $('wf-max-db').value = state.wfMaxDb;
+    $('wf-min-val').textContent = state.wfMinDb; $('wf-max-val').textContent = state.wfMaxDb;
+  };
+
+  $('ctl-volume').oninput = (e) => { const v = Number(e.target.value); $('val-volume').textContent = `${Math.round(v * 100)}%`; sendJson({ type: 'audio', volume: v }); };
+  $('ctl-squelch').oninput = (e) => { const v = Number(e.target.value); $('val-squelch').textContent = v <= -118 ? 'OFF' : `${v} dB`; sendJson({ type: 'audio', squelch_db: v }); };
+  $('ctl-lowcut').oninput = (e) => { state.lowCutHz = Number(e.target.value); updateFilterLabels(); sendJson({ type: 'filter', low_cut_hz: state.lowCutHz, high_cut_hz: state.highCutHz }); drawRuler(); };
+  $('ctl-highcut').oninput = (e) => { state.highCutHz = Number(e.target.value); updateFilterLabels(); sendJson({ type: 'filter', low_cut_hz: state.lowCutHz, high_cut_hz: state.highCutHz }); drawRuler(); };
+  $('ctl-agc').onchange = (e) => sendJson({ type: 'audio', agc: e.target.checked });
+  $('ctl-nr').onchange = (e) => sendJson({ type: 'audio', nr: e.target.checked });
+  $('ctl-deemph').onchange = (e) => sendJson({ type: 'audio', deemphasis_us: Number(e.target.value) });
+  $('ctl-tone-mode').onchange = (e) => {
+    state.toneMode = e.target.value;
+    updateToneControlsVisibility();
+    sendToneConfig();
+  };
+  $('ctl-ctcss-sel').onchange = (e) => {
+    state.ctcssHz = Number(e.target.value) || 88.5;
+    sendToneConfig();
+  };
+  $('ctl-dcs-sel').onchange = (e) => {
+    const [codeStr, pol] = String(e.target.value).split(':');
+    state.dcsCode = Number(codeStr) || 23;
+    state.dcsInverted = pol === 'I';
+    sendToneConfig();
+  };
+  $('tone-detect-pill').onclick = () => {
+    const det = state.detectedTone;
+    if (!det) return;
+    if (det.ctcss_hz != null) {
+      state.toneMode = 'ctcss';
+      state.ctcssHz = Number(det.ctcss_hz);
+      updateToneControlsVisibility();
+      sendToneConfig();
+    } else if (det.dcs_code != null) {
+      state.toneMode = 'dcs';
+      state.dcsCode = Number(det.dcs_code);
+      state.dcsInverted = !!det.dcs_inverted;
+      updateToneControlsVisibility();
+      sendToneConfig();
+    }
+  };
+
+  $('btn-preset-apply').onclick = () => {
+    const p = state.presets[Number($('preset-select').value)];
+    if (!p) return;
+    sendJson({ type: 'hw', sample_rate: p.sample_rate });
+    setTuneFreq(p.tune_freq_hz, false);
+    sendJson({ type: 'tune', tune_freq_hz: p.tune_freq_hz, center_freq_hz: p.center_freq_hz });
+    selectMode(p.mode, { autoTune: false });
+  };
+
+  $('hw-rate').onchange = (e) => sendJson({ type: 'hw', sample_rate: Number(e.target.value) });
+  $('hw-gain-auto').onchange = (e) => { $('hw-gain').disabled = e.target.checked; sendJson({ type: 'hw', gain_auto: e.target.checked }); };
+  $('hw-gain').oninput = (e) => { const g = Number(e.target.value); $('val-hw-gain').textContent = `${(g / 10).toFixed(1)} dB`; sendJson({ type: 'hw', gain_auto: false, gain_tenths_db: g }); };
+  $('hw-rtl-agc').onchange = (e) => sendJson({ type: 'hw', rtl_agc: e.target.checked });
+  $('hw-v4-notch').onchange = (e) => sendJson({ type: 'hw', v4_notch_filter: e.target.checked });
+  $('hw-ppm').onchange = (e) => sendJson({ type: 'hw', ppm: Number(e.target.value) });
+  $('hw-direct-sampling').onchange = (e) => sendJson({ type: 'hw', direct_sampling: e.target.value });
+  $('hw-biastee').onchange = (e) => {
+    if (e.target.checked && !confirm('Włączasz 4.5V Bias-Tee na gnieździe SMA! Upewnij się, że antena nie ma zwarcia DC. Kontynuować?')) { e.target.checked = false; return; }
+    sendJson({ type: 'hw', bias_tee: e.target.checked });
+  };
+  const copyRtlTcpAddr = async (btnEl) => {
+    const addr = (state.rtltcpServer && state.rtltcpServer.connect_hint) || ($('set-rtltcp-connect-addr') && $('set-rtltcp-connect-addr').value);
+    if (!addr || addr === '—') return;
+    try {
+      await navigator.clipboard.writeText(addr);
+      if (btnEl) {
+        const orig = btnEl.innerHTML;
+        btnEl.textContent = 'Skopiowano';
+        setTimeout(() => { btnEl.innerHTML = orig; }, 1100);
+      }
+    } catch (_) { }
+  };
+  $('btn-excl-rtltcp-copy').onclick = () => copyRtlTcpAddr($('btn-excl-rtltcp-copy'));
+  $('btn-excl-goto-settings').onclick = () => switchView('settings');
+  $('btn-rtltcp-copy').onclick = () => copyRtlTcpAddr($('btn-rtltcp-copy'));
+  const readRtlTcpTuningForm = () => ({
+    bind_ip: $('set-rtltcp-srv-bind').value.trim() || '0.0.0.0',
+    port: Number($('set-rtltcp-srv-port').value) || 1234,
+    allow_control: true,
+    profile: $('set-rtltcp-profile').value || 'wifi',
+    buffer_mb: Number($('set-rtltcp-buf').value) || 8,
+    sndbuf_kb: Number($('set-rtltcp-sndbuf').value) || 2048,
+    coalesce_kb: Number($('set-rtltcp-coalesce').value) || 256,
+    nodelay: $('set-rtltcp-nodelay').checked,
+  });
+  $('set-rtltcp-profile').onchange = (e) => {
+    const p = e.target.value;
+    const presets = {
+      lan:       { buf: 2,  snd: 1024, coal: 64,  nd: true },
+      wifi:      { buf: 8,  snd: 2048, coal: 256, nd: false },
+      wifi_weak: { buf: 16, snd: 4096, coal: 512, nd: false },
+    };
+    if (presets[p]) {
+      $('set-rtltcp-buf').value = String(presets[p].buf);
+      $('val-rtltcp-buf').textContent = `${presets[p].buf} MB`;
+      $('set-rtltcp-sndbuf').value = String(presets[p].snd);
+      $('set-rtltcp-coalesce').value = String(presets[p].coal);
+      $('set-rtltcp-nodelay').checked = presets[p].nd;
+    }
+  };
+  $('set-rtltcp-buf').oninput = (e) => {
+    $('val-rtltcp-buf').textContent = `${e.target.value} MB`;
+    $('set-rtltcp-profile').value = 'custom';
+  };
+  $('set-rtltcp-sndbuf').onchange = () => { $('set-rtltcp-profile').value = 'custom'; };
+  $('set-rtltcp-coalesce').onchange = () => { $('set-rtltcp-profile').value = 'custom'; };
+  $('set-rtltcp-nodelay').onchange = () => { $('set-rtltcp-profile').value = 'custom'; };
+
+  document.querySelectorAll('#op-mode-switch .op-mode-btn').forEach((btn) => {
+    btn.onclick = () => {
+      const wantRtlTcp = btn.dataset.op === 'rtltcp';
+      submitRtlTcpServerConfig({ enabled: wantRtlTcp, ...readRtlTcpTuningForm() });
+    };
+  });
+  $('btn-rtltcp-apply').onclick = () => {
+    const activeBtn = document.querySelector('#op-mode-switch .op-mode-btn.active');
+    const wantRtlTcp = activeBtn ? activeBtn.dataset.op === 'rtltcp' : false;
+    submitRtlTcpServerConfig({ enabled: wantRtlTcp, ...readRtlTcpTuningForm() });
+  };
+
+  function setConsoleTab(which) {
+    $('decoder-log').classList.toggle('hidden', which !== 'log');
+    $('panel-fmscan').classList.toggle('hidden', which !== 'fmscan');
+    $('panel-dabscan').classList.toggle('hidden', which !== 'dabscan');
+    $('decoder-tools').classList.toggle('hidden', which !== 'tools');
+    $('tab-log').classList.toggle('btn-seg-active', which === 'log');
+    $('tab-fmscan').classList.toggle('btn-seg-active', which === 'fmscan');
+    $('tab-dabscan').classList.toggle('btn-seg-active', which === 'dabscan');
+    $('tab-tools').classList.toggle('btn-seg-active', which === 'tools');
+  }
+  $('tab-log').onclick = () => setConsoleTab('log');
+  $('tab-fmscan').onclick = () => setConsoleTab('fmscan');
+  $('tab-dabscan').onclick = () => setConsoleTab('dabscan');
+  $('tab-tools').onclick = () => setConsoleTab('tools');
+  $('btn-clear-log').onclick = () => { $('decoder-log').innerHTML = ''; };
+
+  $('ctl-td-autoscroll').onchange = (e) => {
+    state.tdAutoScroll = e.target.checked;
+    if (state.tdAutoScroll && $('td-output')) $('td-output').scrollTop = $('td-output').scrollHeight;
+  };
+  $('btn-td-clear').onclick = clearTextDecoderWindow;
+  $('btn-td-copy').onclick = async () => {
+    const cfg = TEXT_DECODER_MODES[state.mode];
+    const text = cfg && cfg.stream
+      ? state.tdStreamText
+      : state.tdItems.map((it) => `[${it.ts}] ${it.meta ? it.meta + ': ' : ''}${it.text}`).join('\n');
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      const btn = $('btn-td-copy');
+      const orig = btn.innerHTML;
+      btn.textContent = 'Skopiowano';
+      setTimeout(() => { btn.innerHTML = orig; }, 1200);
+    } catch (_) { }
+  };
+
+  $('ctl-fm-enhance').onchange = (e) => sendJson({ type: 'audio', fm_enhance: e.target.checked });
+  $('ctl-fm-dehiss').onchange = (e) => sendJson({ type: 'audio', fm_dehiss: e.target.checked });
+  $('ctl-fm-bass').oninput = (e) => { const v = Number(e.target.value); $('val-fm-bass').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`; sendJson({ type: 'audio', fm_bass_db: v }); };
+  $('ctl-fm-clarity').oninput = (e) => { const v = Number(e.target.value); $('val-fm-clarity').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`; sendJson({ type: 'audio', fm_clarity_db: v }); };
+
+  $('btn-scan-fm').onclick = runFmScan;
+  $('btn-save-all-fm').onclick = saveAllFmToBookmarks;
+  $('btn-scan-dab').onclick = runDabScan;
+  $('dab-quick-ch').onchange = (e) => {
+    const match = state.dabChannels.find(([c]) => c === e.target.value);
+    if (match) { selectMode('dab'); setTuneFreq(match[1], true); probeDabChannel(match[0], match[1]); }
+  };
+  $('btn-dab-probe').onclick = () => {
+    const ch = $('dab-quick-ch').value;
+    const match = state.dabChannels.find(([c]) => c === ch);
+    if (match) probeDabChannel(match[0], match[1]); else probeDabChannel('DAB', state.tuneFreqHz);
+  };
+
+  $('btn-user-pill').onclick = () => switchView('accounts');
+  $('btn-quick-bookmark').onclick = () => quickSaveChannel(null, state.tuneFreqHz, state.mode, null);
+
+  $('btn-do-logout').onclick = async () => {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+    state.authToken = '';
+    localStorage.removeItem('mandarinsdr_token');
+    localStorage.removeItem('rustsdr_token');
+    showAuthGate('Wylogowano.');
+  };
+
+  $('btn-change-pass').onclick = async () => {
+    const np = $('acc-new-pass').value;
+    const res = await apiFetch('/api/auth/password', { method: 'POST', body: JSON.stringify({ new_password: np }) }).then((r) => r.json());
+    $('acc-pass-msg').textContent = res.message || '';
+    if (res.ok) $('acc-new-pass').value = '';
+  };
+
+  $('btn-bm-save').onclick = async () => {
+    const name = $('bm-name-input').value.trim();
+    const notes = $('bm-notes-input').value.trim();
+    const res = await apiFetch('/api/bookmarks', {
+      method: 'POST',
+      body: JSON.stringify({
+        name, freq_hz: state.tuneFreqHz, mode: state.mode,
+        low_cut_hz: state.lowCutHz, high_cut_hz: state.highCutHz, notes,
+        station_tag: state.rds && state.rds.ps ? `RDS:${state.rds.ps}` : null,
+      }),
+    }).then((r) => r.json());
+    if (res.ok) {
+      $('bm-name-input').value = ''; $('bm-notes-input').value = '';
+      $('bm-msg').textContent = `Zapisano '${res.bookmark.name}'.`;
+      await refreshUserMe();
+    } else { $('bm-msg').textContent = res.message || 'Błąd zapisu'; }
+  };
+
+  $('btn-admin-refresh').onclick = loadAdminUsers;
+  $('btn-adm-create').onclick = async () => {
+    const res = await apiFetch('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify({ username: $('adm-new-user').value.trim(), password: $('adm-new-pass').value, role: $('adm-new-role').value }),
+    }).then((r) => r.json());
+    $('adm-msg').textContent = res.message || '';
+    if (res.ok) { $('adm-new-user').value = ''; $('adm-new-pass').value = ''; loadAdminUsers(); }
+  };
+
+  $('btn-hw-reconnect').onclick = () => { if (state.config) submitConfig({ ...state.config }, 'hw-error-text', false); };
+  $('btn-hw-goto-settings').onclick = () => switchView('settings');
+  $('btn-wizard-close').onclick = () => {
+    $('startup-modal').classList.add('hidden');
+    if (state.user && state.user.role === 'admin' && state.config && !state.config.setup_completed) {
+      state.config.setup_completed = true;
+      state.config.show_startup_wizard = false;
+      apiFetch('/api/setup/complete', { method: 'POST' }).catch(() => { });
+    }
+  };
+  $('btn-open-wizard').onclick = openStartupWizard;
+  $('btn-wiz-scan').onclick = refreshUsbDevices;
+  $('btn-set-scan').onclick = refreshUsbDevices;
+  $('btn-wiz-driver-check').onclick = refreshDriverStatus;
+  $('btn-drv-refresh').onclick = refreshDriverStatus;
+  $('btn-wiz-driver-install').onclick = () => runWinUsbInstaller('wiz-driver-log', 'btn-wiz-driver-install');
+  $('btn-drv-install').onclick = () => runWinUsbInstaller('drv-install-log', 'btn-drv-install');
+
+  $('btn-wiz-apply').onclick = () => {
+    const base = state.config || {};
+    const parsedFreq = parseFreqInput($('wiz-freq').value) || base.center_freq_hz || 100_000_000;
+    submitConfig({
+      ...base, setup_completed: true, show_startup_wizard: $('wiz-show-on-start').checked,
+      backend_mode: $('wiz-backend').value, hardware_model: $('wiz-model').value,
+      usb_device_index: Number($('wiz-usb-device').value) || 0,
+      rtl_tcp_addr: $('wiz-rtltcp').value.trim() || '127.0.0.1:1234',
+      center_freq_hz: parsedFreq, sample_rate: Number($('wiz-rate').value) || 2_048_000,
+      fft_size: Number($('wiz-fft').value) || 4096, waterfall_fps: Number($('wiz-fps').value) || 30,
+      ppm: Number($('wiz-ppm').value) || 0, v4_notch_filter: $('wiz-v4-notch').checked,
+    }, 'wiz-status-msg', true);
+  };
+
+  $('set-fps').oninput = (e) => { $('set-fps-val').textContent = `${e.target.value} FPS`; };
+  $('set-smooth').oninput = (e) => { $('set-smooth-val').textContent = Number(e.target.value).toFixed(2); };
+  $('btn-set-save').onclick = () => {
+    const base = state.config || {};
+    const parsedFreq = parseFreqInput($('set-freq').value) || base.center_freq_hz || 100_000_000;
+    submitConfig({
+      ...base, setup_completed: true, show_startup_wizard: $('set-show-wizard').checked,
+      backend_mode: $('set-backend').value, hardware_model: $('set-model').value,
+      usb_device_index: Number($('set-usb-device').value) || 0,
+      rtl_tcp_addr: $('set-rtltcp').value.trim() || '127.0.0.1:1234',
+      center_freq_hz: parsedFreq, sample_rate: Number($('set-rate').value) || 2_048_000,
+      ppm: Number($('set-ppm').value) || 0, v4_notch_filter: $('set-v4-notch').checked,
+      fft_size: Number($('set-fft').value) || 4096, waterfall_fps: Number($('set-fps').value) || 30,
+      waterfall_smoothing: Number($('set-smooth').value) || 0.45,
+      default_mode: $('set-default-mode').value,
+      rtltcp_server_enabled: !!(state.rtltcpServer && state.rtltcpServer.running),
+      rtltcp_server_bind: $('set-rtltcp-srv-bind').value.trim() || '0.0.0.0',
+      rtltcp_server_port: Number($('set-rtltcp-srv-port').value) || 1234,
+      rtltcp_server_allow_control: true,
+      rtltcp_profile: $('set-rtltcp-profile').value || 'wifi',
+      rtltcp_buffer_mb: Number($('set-rtltcp-buf').value) || 8,
+      rtltcp_sndbuf_kb: Number($('set-rtltcp-sndbuf').value) || 2048,
+      rtltcp_coalesce_kb: Number($('set-rtltcp-coalesce').value) || 256,
+      rtltcp_nodelay: $('set-rtltcp-nodelay').checked,
+    }, 'set-save-msg', false);
+  };
+
+  setInterval(() => {
+    state.wfFps = state.wfFrameCount;
+    state.wfFrameCount = 0;
+    $('hud-fps').textContent = String(state.wfFps);
+  }, 1000);
+
+  renderFreqDigits();
+  checkSession();
+})();

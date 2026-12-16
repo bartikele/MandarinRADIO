@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# MandarinSDR management CLI for Raspberry Pi 4B / Debian
+# Usage:
+#   sudo mandarinsdr-ctl update      # Update MandarinSDR (apt update && apt upgrade)
+#   mandarinsdr-ctl status           # Show service, LAN URL, USB dongle & version
+#   mandarinsdr-ctl logs             # Follow live logs
+#   sudo mandarinsdr-ctl restart     # Restart service
+#   sudo mandarinsdr-ctl start|stop  # Start or stop service
+#   mandarinsdr-ctl version          # Show installed version
+
+CMD="${1:-status}"
+APT_LIST="/etc/apt/sources.list.d/mandarinsdr.list"
+
+require_root() {
+    if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+        echo "Uruchom z sudo: sudo mandarinsdr-ctl ${CMD}" >&2
+        exit 1
+    fi
+}
+
+get_lan_ip() {
+    hostname -I 2>/dev/null | awk '{print $1}' || echo "127.0.0.1"
+}
+
+case "$CMD" in
+    update|upgrade)
+        require_root
+        if [[ -f "$APT_LIST" ]]; then
+            echo "==> Aktualizowanie MandarinSDR przez APT..."
+            apt-get update -o Dir::Etc::sourcelist="sources.list.d/mandarinsdr.list" \
+                           -o Dir::Etc::sourceparts="-" \
+                           -o APT::Get::List-Cleanup="0"
+            apt-get install -y --only-upgrade mandarinsdr || apt-get install -y mandarinsdr
+            systemctl restart mandarinsdr.service
+            echo "==> Gotowe! Zainstalowana wersja: $(mandarinsdr --version 2>/dev/null || dpkg-query -W -f='${Version}\n' mandarinsdr 2>/dev/null || echo unknown)"
+        elif [[ -n "${2:-}" && -f "${2:-}" ]]; then
+            echo "==> Instalacja lokalnego pakietu ${2}..."
+            apt-get install -y --reinstall "$(realpath "$2")"
+            systemctl restart mandarinsdr.service
+        else
+            echo "Brak skonfigurowanego repozytorium APT ($APT_LIST)."
+            echo "Użyj:"
+            echo "  sudo mandarinsdr-ctl update /sciezka/do/mandarinsdr_NOWA_arm64.deb"
+            echo "lub skonfiguruj repozytorium APT poleceniem:"
+            echo "  curl -fsSL https://bartikele.github.io/MandarinRADIO/install.sh | sudo bash"
+            exit 1
+        fi
+        ;;
+    status|info)
+        IP="$(get_lan_ip)"
+        VER="$(dpkg-query -W -f='${Version}' mandarinsdr 2>/dev/null || mandarinsdr --version 2>/dev/null || echo 'unknown')"
+        echo "=========================================="
+        echo "  MandarinSDR ($VER)"
+        echo "  WebSDR URL:  http://${IP}:8073"
+        echo "  rtl_tcp:     ${IP}:1234 (gdy aktywny w Ustawieniach)"
+        echo "  Dane:        /var/lib/mandarinsdr"
+        echo "=========================================="
+        systemctl --no-pager -l status mandarinsdr.service || true
+        echo ""
+        echo "Podłączone urządzenia RTL-SDR USB:"
+        mandarinsdr --list-devices 2>/dev/null || true
+        ;;
+    logs|log)
+        journalctl -u mandarinsdr.service -n 80 -f
+        ;;
+    restart)
+        require_root
+        systemctl restart mandarinsdr.service
+        echo "MandarinSDR zrestartowany."
+        ;;
+    start)
+        require_root
+        systemctl start mandarinsdr.service
+        echo "MandarinSDR uruchomiony."
+        ;;
+    stop)
+        require_root
+        systemctl stop mandarinsdr.service
+        echo "MandarinSDR zatrzymany."
+        ;;
+    version|-v|--version)
+        dpkg-query -W -f='mandarinsdr ${Version} (${Architecture})\n' mandarinsdr 2>/dev/null || mandarinsdr --version
+        ;;
+    help|-h|--help|*)
+        cat <<'EOF'
+MandarinSDR CLI Manager (Raspberry Pi 4B / Debian)
+
+Użycie:
+  sudo mandarinsdr-ctl update [plik.deb]  Zaktualizuj MandarinSDR (APT lub plik .deb)
+  mandarinsdr-ctl status                  Status usługi, adres IP, wersja i USB RTL-SDR
+  mandarinsdr-ctl logs                    Podgląd logów na żywo
+  sudo mandarinsdr-ctl restart            Restart serwera
+  sudo mandarinsdr-ctl start | stop       Uruchom / zatrzymaj serwer
+  mandarinsdr-ctl version                 Wersja pakietu
+
+Możesz też aktualizować bezpośrednio standardowym poleceniem:
+  sudo apt update && sudo apt upgrade -y
+EOF
+        ;;
+esac

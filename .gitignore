@@ -1,0 +1,10 @@
+/target
+/dist
+/logo_cache
+rustsdr.json
+rustsdr_users.json
+mandarinsdr_sessions.json
+mandarinsdr_fm_stations.json
+mandarinsdr_map.json
+*.log
+*.deb

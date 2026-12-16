@@ -1,0 +1,1883 @@
+use axum::{
+    body::Bytes,
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Path, Query, Request, State,
+    },
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use futures_util::{SinkExt, StreamExt};
+use parking_lot::RwLock;
+use rustfft::num_complex::Complex32;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tracing::{debug, info};
+
+use crate::auth::{AuthManager, UserRole, SESSION_TTL_SECS};
+use crate::config::{default_presets, AppConfig, DemodMode};
+use crate::driver_win::{
+    inspect_driver_status, install_winusb_driver_auto, WinDriverInstallResult, WinDriverStatus,
+};
+use crate::dsp::{
+    ddc::DigitalDownConverter,
+    demod::{ChannelParams, Demodulator},
+    digital::{external::probe_all_decoders, DigitalEngine, DigitalMessage},
+    tone::{CTCSS_TONES, DCS_CODES},
+    IQ_LUT,
+};
+use crate::logos::StationLogoManager;
+use crate::map::MapStore;
+use crate::scanner::{
+    build_ensemble_from_dabradio, lookup_dab_channel, probe_dab_ensemble_metadata, scan_dab_band,
+    scan_fm_band, BroadcastStore, DAB_CHANNELS,
+};
+use crate::sdr::{
+    rtlsdr_usb::list_rtlsdr_devices,
+    rtltcp_server::{RtlTcpServerManager, RtlTcpTuning},
+    DirectSamplingMode, HardwareCommand, HardwareState, IqBlock, UsbDeviceEntry,
+};
+use crate::sysmon::SystemMetrics;
+
+const INDEX_HTML: &str = include_str!("static/index.html");
+const STYLE_CSS: &str = include_str!("static/style.css");
+const APP_JS: &str = include_str!("static/app.js");
+const WORKLET_JS: &str = include_str!("static/audio-worklet.js");
+const LOGO_PNG: &[u8] = include_bytes!("static/logo.png");
+
+pub const AUDIO_FRAME_TAG: u8 = 0x02;
+
+pub struct BackendSwitchRequest {
+    pub config: AppConfig,
+    pub reply: oneshot::Sender<Result<String, String>>,
+}
+
+/// Shared single-operator receiver state persisted in `rustsdr.json` and synced live to all open tabs/devices.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedReceiverState {
+    pub tune_freq_hz: u64,
+    pub center_freq_hz: u64,
+    pub mode: DemodMode,
+    pub low_cut_hz: f32,
+    pub high_cut_hz: f32,
+    pub squelch_db: f32,
+    pub volume: f32,
+    pub agc_enabled: bool,
+    pub nr_enabled: bool,
+    pub deemphasis_us: f32,
+    pub fm_enhance: bool,
+    pub fm_dehiss: bool,
+    pub fm_bass_db: f32,
+    pub fm_clarity_db: f32,
+    pub dab_sid: Option<u32>,
+    pub tone_mode: String,
+    pub ctcss_hz: f32,
+    pub dcs_code: u16,
+    pub dcs_inverted: bool,
+}
+
+impl SharedReceiverState {
+    pub fn from_config(cfg: &AppConfig) -> Self {
+        let tune = if cfg.last_tune_freq_hz >= 500_000 {
+            cfg.last_tune_freq_hz
+        } else {
+            cfg.center_freq_hz
+        };
+        Self {
+            tune_freq_hz: tune,
+            center_freq_hz: cfg.center_freq_hz,
+            mode: cfg.last_mode,
+            low_cut_hz: cfg.last_low_cut_hz,
+            high_cut_hz: cfg.last_high_cut_hz,
+            squelch_db: cfg.last_squelch_db,
+            volume: cfg.last_volume,
+            agc_enabled: cfg.last_agc,
+            nr_enabled: cfg.last_nr,
+            deemphasis_us: cfg.last_deemphasis_us,
+            fm_enhance: cfg.last_fm_enhance,
+            fm_dehiss: cfg.last_fm_dehiss,
+            fm_bass_db: cfg.last_fm_bass_db,
+            fm_clarity_db: cfg.last_fm_clarity_db,
+            dab_sid: cfg.last_dab_sid,
+            tone_mode: if cfg.last_tone_mode.is_empty() {
+                "off".to_string()
+            } else {
+                cfg.last_tone_mode.clone()
+            },
+            ctcss_hz: if cfg.last_ctcss_hz >= 60.0 {
+                cfg.last_ctcss_hz
+            } else {
+                88.5
+            },
+            dcs_code: if cfg.last_dcs_code > 0 {
+                cfg.last_dcs_code
+            } else {
+                23
+            },
+            dcs_inverted: cfg.last_dcs_inverted,
+        }
+    }
+
+    pub fn to_channel_params(&self) -> ChannelParams {
+        ChannelParams {
+            tune_freq_hz: self.tune_freq_hz,
+            mode: self.mode,
+            low_cut_hz: self.low_cut_hz,
+            high_cut_hz: self.high_cut_hz,
+            squelch_db: self.squelch_db,
+            deemphasis_us: self.deemphasis_us,
+            agc_enabled: self.agc_enabled,
+            volume: self.volume,
+            nr_enabled: self.nr_enabled,
+            fm_enhance: self.fm_enhance,
+            fm_dehiss: self.fm_dehiss,
+            fm_bass_db: self.fm_bass_db,
+            fm_clarity_db: self.fm_clarity_db,
+            tone_mode: self.tone_mode.clone(),
+            ctcss_hz: self.ctcss_hz,
+            dcs_code: self.dcs_code,
+            dcs_inverted: self.dcs_inverted,
+        }
+    }
+
+    pub fn apply_to_config(&self, cfg: &mut AppConfig) {
+        cfg.center_freq_hz = self.center_freq_hz;
+        cfg.last_tune_freq_hz = self.tune_freq_hz;
+        cfg.last_mode = self.mode;
+        cfg.last_low_cut_hz = self.low_cut_hz;
+        cfg.last_high_cut_hz = self.high_cut_hz;
+        cfg.last_squelch_db = self.squelch_db;
+        cfg.last_volume = self.volume;
+        cfg.last_agc = self.agc_enabled;
+        cfg.last_nr = self.nr_enabled;
+        cfg.last_deemphasis_us = self.deemphasis_us;
+        cfg.last_fm_enhance = self.fm_enhance;
+        cfg.last_fm_dehiss = self.fm_dehiss;
+        cfg.last_fm_bass_db = self.fm_bass_db;
+        cfg.last_fm_clarity_db = self.fm_clarity_db;
+        cfg.last_dab_sid = self.dab_sid;
+        cfg.last_tone_mode = self.tone_mode.clone();
+        cfg.last_ctcss_hz = self.ctcss_hz;
+        cfg.last_dcs_code = self.dcs_code;
+        cfg.last_dcs_inverted = self.dcs_inverted;
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub app_cfg: Arc<RwLock<AppConfig>>,
+    pub hw_state: Arc<RwLock<HardwareState>>,
+    pub sys_metrics: Arc<RwLock<SystemMetrics>>,
+    pub auth: Arc<AuthManager>,
+    pub broadcast_store: Arc<BroadcastStore>,
+    pub logos: Arc<StationLogoManager>,
+    pub map_store: Arc<MapStore>,
+    pub receiver_state: Arc<RwLock<SharedReceiverState>>,
+    pub receiver_dirty: Arc<std::sync::atomic::AtomicBool>,
+    pub next_client_id: Arc<std::sync::atomic::AtomicU64>,
+    pub hw_cmd_tx: Arc<RwLock<mpsc::Sender<HardwareCommand>>>,
+    pub rtltcp_server: Arc<RtlTcpServerManager>,
+    pub switch_tx: mpsc::Sender<BackendSwitchRequest>,
+    pub iq_tx: broadcast::Sender<IqBlock>,
+    pub wf_tx: broadcast::Sender<Bytes>,
+    pub client_count: Arc<AtomicUsize>,
+}
+
+impl AppState {
+    pub async fn send_hw_cmd(&self, cmd: HardwareCommand) {
+        let tx = self.hw_cmd_tx.read().clone();
+        let _ = tx.send(cmd).await;
+    }
+
+    pub fn notify_receiver_changed(&self, source_id: u64) {
+        self.receiver_dirty.store(true, Ordering::Release);
+        let snap = self.receiver_state.read().clone();
+        let _ = self.broadcast_store.events_tx.send(serde_json::json!({
+            "type": "receiver_sync",
+            "source_id": source_id,
+            "receiver": snap,
+        }));
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let protected = Router::new()
+        .route("/api/status", get(api_status))
+        .route("/api/config", get(api_get_config).post(api_post_config))
+        .route("/api/setup/complete", post(api_setup_complete))
+        .route("/api/devices", get(api_devices))
+        .route("/api/sysmon", get(api_sysmon))
+        .route("/api/driver/status", get(api_driver_status))
+        .route("/api/driver/install", post(api_driver_install))
+        .route("/api/decoders", get(api_decoders))
+        .route("/api/presets", get(api_presets))
+        .route("/api/auth/logout", post(api_auth_logout))
+        .route("/api/auth/password", post(api_auth_password))
+        .route("/api/admin/users", get(api_admin_list_users).post(api_admin_create_user))
+        .route("/api/admin/users/{username}", delete(api_admin_delete_user))
+        .route("/api/bookmarks", get(api_list_bookmarks).post(api_add_bookmark))
+        .route("/api/bookmarks/{id}", delete(api_delete_bookmark))
+        // FM & DAB+ Scanners, Ensembles & Real Station Logos
+        .route("/api/scan/fm", post(api_scan_fm).get(api_get_fm_stations))
+        .route("/api/scan/dab", post(api_scan_dab).get(api_get_dab_state))
+        .route("/api/dab/probe", post(api_dab_probe))
+        .route("/api/dab/icon/{sid}", get(api_dab_icon))
+        .route("/api/station/logo", get(api_station_logo))
+        // RF & Amateur Radio Map (APRS 2m, Maidenhead QTH, Distance/Bearing)
+        .route("/api/map/stations", get(api_map_stations).delete(api_map_clear))
+        .route("/api/map/qth", post(api_map_set_qth))
+        // Built-in rtl_tcp Relay Server (Share local RTL-SDR to other PCs over LAN)
+        .route("/api/rtltcp/status", get(api_rtltcp_status))
+        .route("/api/rtltcp/config", post(api_rtltcp_config))
+        .route("/ws", get(ws_handler))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_auth_middleware,
+        ));
+
+    Router::new()
+        // Public shell assets & login endpoints only — ZERO SDR access without valid session!
+        .route("/", get(serve_index))
+        .route("/style.css", get(serve_css))
+        .route("/app.js", get(serve_js))
+        .route("/audio-worklet.js", get(serve_worklet))
+        .route("/manifest.json", get(serve_manifest))
+        .route("/logo.png", get(serve_logo_png))
+        .route("/icon.png", get(serve_logo_png))
+        .route("/api/auth/login", post(api_auth_login))
+        .route("/api/auth/me", get(api_auth_me))
+        .merge(protected)
+        .with_state(state)
+}
+
+async fn require_auth_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let mut token = extract_token(req.headers());
+    if token.is_none() {
+        if let Some(q) = req.uri().query() {
+            for pair in q.split('&') {
+                if let Some(val) = pair.strip_prefix("token=") {
+                    let clean = val.trim();
+                    if !clean.is_empty() {
+                        token = Some(clean.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let authed = token
+        .as_deref()
+        .and_then(|t| state.auth.session_user(t))
+        .is_some();
+    if !authed {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "ok": false,
+                "auth_required": true,
+                "message": "Wymagane zalogowanie, aby korzystać z MandarinSDR."
+            })),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+fn extract_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(val) = headers.get("x-auth-token").and_then(|v| v.to_str().ok()) {
+        if !val.trim().is_empty() {
+            return Some(val.trim().to_string());
+        }
+    }
+    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(tok) = auth.strip_prefix("Bearer ") {
+            if !tok.trim().is_empty() {
+                return Some(tok.trim().to_string());
+            }
+        }
+    }
+    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for part in cookie_hdr.split(';') {
+            let trimmed = part.trim();
+            if let Some(val) = trimmed.strip_prefix("mandarinsdr_session=") {
+                if !val.trim().is_empty() {
+                    return Some(val.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn serve_index() -> Html<&'static str> {
+    Html(INDEX_HTML)
+}
+
+async fn serve_css() -> Response {
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE_CSS).into_response()
+}
+
+async fn serve_js() -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        APP_JS,
+    )
+        .into_response()
+}
+
+async fn serve_worklet() -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        WORKLET_JS,
+    )
+        .into_response()
+}
+
+async fn serve_manifest() -> Response {
+    let manifest = r##"{
+  "name": "MandarinSDR",
+  "short_name": "MandarinSDR",
+  "description": "WebSDR Receiver for RTL-SDR Blog V3 & V4",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#0c0c0e",
+  "icons": [
+    { "src": "/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}"##;
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")],
+        manifest,
+    )
+        .into_response()
+}
+
+async fn serve_logo_png() -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        LOGO_PNG,
+    )
+        .into_response()
+}
+
+#[derive(Serialize)]
+struct StatusResponse {
+    hardware: HardwareState,
+    config: AppConfig,
+    sysmon: SystemMetrics,
+    client_count: usize,
+    modes: Vec<crate::config::ModeSpec>,
+}
+
+async fn api_status(State(state): State<AppState>) -> Json<StatusResponse> {
+    Json(StatusResponse {
+        hardware: state.hw_state.read().clone(),
+        config: state.app_cfg.read().clone(),
+        sysmon: state.sys_metrics.read().clone(),
+        client_count: state.client_count.load(Ordering::Relaxed),
+        modes: DemodMode::all_specs(),
+    })
+}
+
+async fn api_get_config(State(state): State<AppState>) -> Json<AppConfig> {
+    Json(state.app_cfg.read().clone())
+}
+
+async fn api_setup_complete(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false }))).into_response();
+    };
+    if state.auth.require_admin(&tok).is_err() {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false }))).into_response();
+    }
+    {
+        let mut cfg = state.app_cfg.write();
+        cfg.setup_completed = true;
+        cfg.show_startup_wizard = false;
+        let _ = cfg.save();
+    }
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+#[derive(Serialize)]
+struct ConfigApplyResponse {
+    ok: bool,
+    message: String,
+    config: AppConfig,
+    hardware: HardwareState,
+}
+
+async fn api_post_config(
+    State(state): State<AppState>,
+    Json(mut new_cfg): Json<AppConfig>,
+) -> Json<ConfigApplyResponse> {
+    new_cfg.center_freq_hz = new_cfg.center_freq_hz.clamp(500_000, 1_766_000_000);
+    new_cfg.sample_rate = new_cfg.sample_rate.clamp(225_001, 3_200_000);
+    new_cfg.fft_size = new_cfg.fft_size.next_power_of_two().clamp(1024, 16384);
+    new_cfg.waterfall_fps = new_cfg.waterfall_fps.clamp(5, 60);
+    new_cfg.waterfall_smoothing = new_cfg.waterfall_smoothing.clamp(0.05, 0.95);
+    new_cfg.ppm = new_cfg.ppm.clamp(-500, 500);
+
+    let prev_cfg = state.app_cfg.read().clone();
+    let currently_disconnected = !state.hw_state.read().connected;
+    let need_backend_restart = currently_disconnected
+        || prev_cfg.backend_mode != new_cfg.backend_mode
+        || prev_cfg.usb_device_index != new_cfg.usb_device_index
+        || prev_cfg.rtl_tcp_addr != new_cfg.rtl_tcp_addr
+        || prev_cfg.hardware_model != new_cfg.hardware_model;
+
+    let need_rtltcp_reconf = prev_cfg.rtltcp_server_enabled != new_cfg.rtltcp_server_enabled
+        || prev_cfg.rtltcp_server_bind != new_cfg.rtltcp_server_bind
+        || prev_cfg.rtltcp_server_port != new_cfg.rtltcp_server_port
+        || prev_cfg.rtltcp_server_allow_control != new_cfg.rtltcp_server_allow_control
+        || prev_cfg.rtltcp_profile != new_cfg.rtltcp_profile
+        || prev_cfg.rtltcp_buffer_mb != new_cfg.rtltcp_buffer_mb
+        || prev_cfg.rtltcp_sndbuf_kb != new_cfg.rtltcp_sndbuf_kb
+        || prev_cfg.rtltcp_coalesce_kb != new_cfg.rtltcp_coalesce_kb
+        || prev_cfg.rtltcp_nodelay != new_cfg.rtltcp_nodelay;
+
+    *state.app_cfg.write() = new_cfg.clone();
+    let save_note = match new_cfg.save() {
+        Ok(()) => "Zapisano do rustsdr.json.",
+        Err(_) => "Uwaga: nie udało się zapisać rustsdr.json.",
+    };
+
+    if need_rtltcp_reconf {
+        let tuning = RtlTcpTuning {
+            profile: new_cfg.rtltcp_profile.clone(),
+            buffer_mb: new_cfg.rtltcp_buffer_mb,
+            sndbuf_kb: new_cfg.rtltcp_sndbuf_kb,
+            coalesce_kb: new_cfg.rtltcp_coalesce_kb,
+            nodelay: new_cfg.rtltcp_nodelay,
+        };
+        let rt_st = state
+            .rtltcp_server
+            .reconfigure(
+                new_cfg.rtltcp_server_enabled,
+                &new_cfg.rtltcp_server_bind,
+                new_cfg.rtltcp_server_port,
+                true,
+                tuning,
+            )
+            .await;
+        let _ = state.broadcast_store.events_tx.send(serde_json::json!({
+            "type": "rtltcp_state",
+            "rtltcp_server": rt_st,
+        }));
+    }
+
+    if need_backend_restart {
+        let (tx, rx) = oneshot::channel();
+        if state
+            .switch_tx
+            .send(BackendSwitchRequest {
+                config: new_cfg.clone(),
+                reply: tx,
+            })
+            .await
+            .is_ok()
+        {
+            match rx.await {
+                Ok(Ok(msg)) => {
+                    return Json(ConfigApplyResponse {
+                        ok: true,
+                        message: format!("{} {}", msg, save_note),
+                        config: state.app_cfg.read().clone(),
+                        hardware: state.hw_state.read().clone(),
+                    });
+                }
+                Ok(Err(err)) => {
+                    return Json(ConfigApplyResponse {
+                        ok: false,
+                        message: format!("{} {}", err, save_note),
+                        config: state.app_cfg.read().clone(),
+                        hardware: state.hw_state.read().clone(),
+                    });
+                }
+                Err(_) => {}
+            }
+        }
+    } else {
+        state.send_hw_cmd(HardwareCommand::SetSampleRate(new_cfg.sample_rate)).await;
+        state.send_hw_cmd(HardwareCommand::SetCenterFreq(new_cfg.center_freq_hz)).await;
+        state.send_hw_cmd(HardwareCommand::SetPpm(new_cfg.ppm)).await;
+        state.send_hw_cmd(HardwareCommand::SetDirectSampling(new_cfg.direct_sampling)).await;
+        state.send_hw_cmd(HardwareCommand::SetV4NotchFilter(new_cfg.v4_notch_filter)).await;
+        state.send_hw_cmd(HardwareCommand::SetBiasTee(new_cfg.bias_tee)).await;
+        state.send_hw_cmd(HardwareCommand::SetRtlAgc(new_cfg.rtl_agc)).await;
+        if new_cfg.gain_auto {
+            state.send_hw_cmd(HardwareCommand::SetGainAuto(true)).await;
+        } else {
+            state.send_hw_cmd(HardwareCommand::SetGainTenthsDb(new_cfg.gain_tenths_db)).await;
+        }
+    }
+
+    Json(ConfigApplyResponse {
+        ok: true,
+        message: format!("Ustawienia zastosowane na żywo. {}", save_note),
+        config: state.app_cfg.read().clone(),
+        hardware: state.hw_state.read().clone(),
+    })
+}
+
+async fn api_devices() -> Json<Vec<UsbDeviceEntry>> {
+    Json(list_rtlsdr_devices())
+}
+
+async fn api_sysmon(State(state): State<AppState>) -> Json<SystemMetrics> {
+    Json(state.sys_metrics.read().clone())
+}
+
+async fn api_driver_status() -> Json<WinDriverStatus> {
+    Json(inspect_driver_status().await)
+}
+
+async fn api_driver_install() -> Json<WinDriverInstallResult> {
+    Json(install_winusb_driver_auto().await)
+}
+
+async fn api_decoders() -> Json<Vec<crate::dsp::digital::external::DecoderStatus>> {
+    Json(probe_all_decoders())
+}
+
+async fn api_presets() -> Json<Vec<crate::config::BandPreset>> {
+    Json(default_presets())
+}
+
+// ---- Auth, Admin User Registration & Saved Channels API ----
+
+#[derive(Deserialize)]
+struct LoginReq {
+    username: String,
+    password: String,
+}
+
+async fn api_auth_login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> Response {
+    match state.auth.login(&req.username, &req.password) {
+        Ok((token, user)) => {
+            let cookie = format!(
+                "mandarinsdr_session={}; Path=/; Max-Age={}; SameSite=Lax",
+                token, SESSION_TTL_SECS
+            );
+            let mut resp = Json(serde_json::json!({
+                "ok": true,
+                "token": token,
+                "user": user,
+                "session_days": SESSION_TTL_SECS / 86400,
+            }))
+            .into_response();
+            if let Ok(hv) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, hv);
+            }
+            resp
+        }
+        Err(e) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_auth_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(tok) = extract_token(&headers) {
+        state.auth.logout(&tok);
+    }
+    let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
+    if let Ok(hv) = HeaderValue::from_str("mandarinsdr_session=; Path=/; Max-Age=0; SameSite=Lax") {
+        resp.headers_mut().insert(header::SET_COOKIE, hv);
+    }
+    resp
+}
+
+async fn api_auth_me(State(state): State<AppState>, headers: HeaderMap) -> Json<serde_json::Value> {
+    let user = extract_token(&headers).and_then(|t| state.auth.session_user(&t));
+    Json(serde_json::json!({ "user": user }))
+}
+
+#[derive(Deserialize)]
+struct PasswordReq {
+    new_password: String,
+}
+
+async fn api_auth_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<PasswordReq>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
+    };
+    match state.auth.change_password(&user.username, &req.new_password) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "message": "Hasło zmienione." })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_admin_list_users(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
+    }
+    Json(serde_json::json!({ "ok": true, "users": state.auth.list_users() })).into_response()
+}
+
+#[derive(Deserialize)]
+struct CreateUserReq {
+    username: String,
+    password: String,
+    role: UserRole,
+}
+
+async fn api_admin_create_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateUserReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
+    }
+    match state.auth.create_user(&req.username, &req.password, req.role) {
+        Ok(u) => Json(serde_json::json!({ "ok": true, "user": u, "message": format!("Utworzono konto '{}'.", u.username) })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_admin_delete_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(username): Path<String>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
+    }
+    match state.auth.delete_user(&username) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "message": format!("Usunięto użytkownika '{}'.", username) })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_list_bookmarks(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Zaloguj się, aby zobaczyć zapisane kanały." }))).into_response();
+    };
+    Json(serde_json::json!({ "ok": true, "bookmarks": user.bookmarks })).into_response()
+}
+
+#[derive(Deserialize)]
+struct AddBookmarkReq {
+    name: String,
+    freq_hz: u64,
+    mode: DemodMode,
+    low_cut_hz: f32,
+    high_cut_hz: f32,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    station_tag: Option<String>,
+}
+
+async fn api_add_bookmark(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AddBookmarkReq>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Zaloguj się, aby zapisać kanał." }))).into_response();
+    };
+    match state.auth.add_bookmark(
+        &user.username,
+        req.name,
+        req.freq_hz,
+        req.mode,
+        req.low_cut_hz,
+        req.high_cut_hz,
+        req.notes,
+        req.station_tag,
+    ) {
+        Ok(b) => Json(serde_json::json!({ "ok": true, "bookmark": b })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_delete_bookmark(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
+    };
+    match state.auth.delete_bookmark(&user.username, &id) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response(),
+    }
+}
+
+// ---- FM & DAB+ Scanners & Station Icon Endpoints ----
+
+async fn api_scan_fm(State(state): State<AppState>) -> Json<crate::scanner::ScanResultFm> {
+    if state.rtltcp_server.is_active() {
+        return Json(crate::scanner::ScanResultFm {
+            ok: false,
+            message: "Serwer działa w trybie wyłącznego serwera rtl_tcp — przełącz tryb w Ustawieniach na WebSDR.".to_string(),
+            stations: state.broadcast_store.fm_stations.read().clone(),
+        });
+    }
+    Json(
+        scan_fm_band(
+            state.hw_state.clone(),
+            state.hw_cmd_tx.clone(),
+            state.iq_tx.clone(),
+            state.broadcast_store.clone(),
+        )
+        .await,
+    )
+}
+
+async fn api_get_fm_stations(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "stations": state.broadcast_store.fm_stations.read().clone(),
+    }))
+}
+
+async fn api_scan_dab(State(state): State<AppState>) -> Json<crate::scanner::ScanResultDab> {
+    if state.rtltcp_server.is_active() {
+        return Json(crate::scanner::ScanResultDab {
+            ok: false,
+            message: "Serwer działa w trybie wyłącznego serwera rtl_tcp — przełącz tryb w Ustawieniach na WebSDR.".to_string(),
+            ensembles: state
+                .broadcast_store
+                .dab_ensembles
+                .read()
+                .values()
+                .cloned()
+                .collect(),
+            all_channels: DAB_CHANNELS.iter().map(|&(ch, f)| (ch.to_string(), f)).collect(),
+            welle_cli_available: true,
+        });
+    }
+    Json(
+        scan_dab_band(
+            state.hw_state.clone(),
+            state.hw_cmd_tx.clone(),
+            state.iq_tx.clone(),
+            state.broadcast_store.clone(),
+        )
+        .await,
+    )
+}
+
+async fn api_get_dab_state(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let all_channels: Vec<(String, u64)> = DAB_CHANNELS
+        .iter()
+        .map(|&(ch, f)| (ch.to_string(), f))
+        .collect();
+    let ensembles: Vec<_> = state
+        .broadcast_store
+        .dab_ensembles
+        .read()
+        .values()
+        .cloned()
+        .collect();
+    Json(serde_json::json!({
+        "ensembles": ensembles,
+        "all_channels": all_channels,
+        "active_channel": state.broadcast_store.active_dab_channel.read().clone(),
+        "active_sid": state.broadcast_store.active_dab_sid.read().clone(),
+        "welle_cli_available": true,
+        "native_dab": true,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DabProbeReq {
+    freq_hz: u64,
+    channel: Option<String>,
+}
+
+async fn api_dab_probe(
+    State(state): State<AppState>,
+    Json(req): Json<DabProbeReq>,
+) -> Json<crate::scanner::DabEnsemble> {
+    let (ch, freq) = if let Some(c) = req.channel {
+        let f = DAB_CHANNELS
+            .iter()
+            .find(|&&(name, _)| name.eq_ignore_ascii_case(&c))
+            .map(|&(_, f)| f)
+            .unwrap_or(req.freq_hz);
+        (c, f)
+    } else if let Some((name, f)) = lookup_dab_channel(req.freq_hz) {
+        (name.to_string(), f)
+    } else {
+        (format!("{:.3}M", req.freq_hz as f64 / 1e6), req.freq_hz)
+    };
+
+    // Tune RTL-SDR to 2.048 MSPS and exact DAB+ channel frequency first
+    state.send_hw_cmd(HardwareCommand::SetSampleRate(2_048_000)).await;
+    state.send_hw_cmd(HardwareCommand::SetCenterFreq(freq)).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let ens = probe_dab_ensemble_metadata(&ch, freq, state.iq_tx.clone(), state.broadcast_store.clone()).await;
+    Json(ens)
+}
+
+async fn api_dab_icon(
+    State(state): State<AppState>,
+    Path(sid): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let name_hint = params.get("name").map(|s| s.as_str()).unwrap_or(&sid);
+    // 1. Live in-memory over-the-air DAB+ MOT Slideshow image (highest priority!)
+    if let Some((ct, bytes)) = state.broadcast_store.dab_icons.read().get(&sid).cloned() {
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, ct),
+                (header::CACHE_CONTROL, "public, max-age=300".to_string()),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+    // 2. Real station logo from local ./logo_cache/ or open Radio-Browser API
+    if let Some((ct, bytes)) = state.logos.get_or_fetch_logo(Some(&sid), name_hint).await {
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, ct),
+                (header::CACHE_CONTROL, "public, max-age=3600".to_string()),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+    // 3. Offline fallback SVG monogram
+    let (ct, bytes) = state.broadcast_store.get_icon_or_svg(&sid, name_hint);
+    (StatusCode::OK, [(header::CONTENT_TYPE, ct)], bytes).into_response()
+}
+
+async fn api_station_logo(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let raw_name = params.get("name").map(|s| s.as_str()).unwrap_or("");
+    let pi = params.get("pi").map(|s| s.as_str()).unwrap_or("");
+    let canonical = if !pi.is_empty() {
+        crate::dsp::digital::native::lookup_polish_rds_pi(pi)
+    } else {
+        None
+    };
+    let effective_name = canonical.unwrap_or(raw_name);
+
+    if let Some((ct, bytes)) = state.logos.get_or_fetch_logo(None, effective_name).await {
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, ct),
+                (header::CACHE_CONTROL, "public, max-age=3600".to_string()),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+    let key = if !effective_name.is_empty() { effective_name } else { "FM" };
+    let (ct, bytes) = state.broadcast_store.get_icon_or_svg(key, effective_name);
+    (StatusCode::OK, [(header::CONTENT_TYPE, ct)], bytes).into_response()
+}
+
+// ---- RF & Amateur Radio Map API (APRS 2m, Maidenhead QTH, Distance & Bearing) ----
+
+async fn api_map_stations(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "ok": true,
+        "qth": state.map_store.get_qth(),
+        "stations": state.map_store.list_stations(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct SetQthReq {
+    lat: f64,
+    lon: f64,
+    #[serde(default)]
+    name: String,
+}
+
+async fn api_map_set_qth(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SetQthReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
+    }
+    if !(-90.0..=90.0).contains(&req.lat) || !(-180.0..=180.0).contains(&req.lon) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "message": "Nieprawidłowe współrzędne geograficzne." }))).into_response();
+    }
+    let clean_name = if req.name.trim().is_empty() {
+        "MandarinSDR QTH".to_string()
+    } else {
+        req.name.trim().to_string()
+    };
+
+    {
+        let mut cfg = state.app_cfg.write();
+        cfg.server_lat = Some(req.lat);
+        cfg.server_lon = Some(req.lon);
+        cfg.server_qth_name = clean_name.clone();
+        let _ = cfg.save();
+    }
+
+    let qth = state.map_store.set_qth(
+        Some(req.lat),
+        Some(req.lon),
+        clean_name,
+        &state.broadcast_store.events_tx,
+    );
+    Json(serde_json::json!({
+        "ok": true,
+        "message": format!("Zapisano lokalizację QTH serwera ({:.4}, {:.4} • {}).", req.lat, req.lon, qth.grid.as_deref().unwrap_or("")),
+        "qth": qth,
+        "stations": state.map_store.list_stations(),
+    }))
+    .into_response()
+}
+
+async fn api_map_clear(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
+    }
+    state.map_store.clear(&state.broadcast_store.events_tx);
+    Json(serde_json::json!({ "ok": true, "message": "Wyczyszczono historię stacji na mapie." })).into_response()
+}
+
+// ---- Built-in rtl_tcp Relay Server API ----
+
+async fn api_rtltcp_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "ok": true,
+        "status": state.rtltcp_server.status(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct RtlTcpConfigReq {
+    enabled: bool,
+    #[serde(default)]
+    bind_ip: Option<String>,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    allow_control: Option<bool>,
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    buffer_mb: Option<u32>,
+    #[serde(default)]
+    sndbuf_kb: Option<u32>,
+    #[serde(default)]
+    coalesce_kb: Option<u32>,
+    #[serde(default)]
+    nodelay: Option<bool>,
+}
+
+async fn api_rtltcp_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RtlTcpConfigReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    let (bind_ip, port, _allow_control, tuning, self_loop) = {
+        let cfg = state.app_cfg.read();
+        let ip = req
+            .bind_ip
+            .unwrap_or_else(|| cfg.rtltcp_server_bind.clone());
+        let clean_ip = if ip.trim().is_empty() {
+            "0.0.0.0".to_string()
+        } else {
+            ip.trim().to_string()
+        };
+        let p = req.port.unwrap_or(cfg.rtltcp_server_port);
+        let ctrl = req
+            .allow_control
+            .unwrap_or(cfg.rtltcp_server_allow_control);
+        let prof = req
+            .profile
+            .unwrap_or_else(|| cfg.rtltcp_profile.clone());
+        let base = if matches!(prof.as_str(), "lan" | "wifi" | "wifi_weak")
+            && req.buffer_mb.is_none()
+            && req.sndbuf_kb.is_none()
+            && req.coalesce_kb.is_none()
+            && req.nodelay.is_none()
+        {
+            RtlTcpTuning::from_profile(&prof)
+        } else {
+            RtlTcpTuning {
+                profile: prof,
+                buffer_mb: req.buffer_mb.unwrap_or(cfg.rtltcp_buffer_mb),
+                sndbuf_kb: req.sndbuf_kb.unwrap_or(cfg.rtltcp_sndbuf_kb),
+                coalesce_kb: req.coalesce_kb.unwrap_or(cfg.rtltcp_coalesce_kb),
+                nodelay: req.nodelay.unwrap_or(cfg.rtltcp_nodelay),
+            }
+        }
+        .sanitized();
+        let is_loop = req.enabled
+            && cfg.backend_mode == crate::config::BackendMode::RtlTcp
+            && (cfg.rtl_tcp_addr == format!("127.0.0.1:{}", p)
+                || cfg.rtl_tcp_addr.eq_ignore_ascii_case(&format!("localhost:{}", p)));
+        (clean_ip, p, ctrl, base, is_loop)
+    };
+
+    if req.enabled && port < 1024 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": "Użyj portu z zakresu 1024–65535 (np. 1234)." })),
+        )
+            .into_response();
+    }
+    if self_loop {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": "Konflikt pętli: źródło rtl_tcp wskazuje na ten sam lokalny port. Wybierz inny port serwera (np. 1235)." })),
+        )
+            .into_response();
+    }
+
+    let status = state
+        .rtltcp_server
+        .reconfigure(req.enabled, &bind_ip, port, true, tuning.clone())
+        .await;
+
+    {
+        let mut cfg = state.app_cfg.write();
+        cfg.rtltcp_server_enabled = req.enabled && status.running;
+        cfg.rtltcp_server_bind = bind_ip;
+        cfg.rtltcp_server_port = status.port;
+        cfg.rtltcp_server_allow_control = true;
+        cfg.rtltcp_profile = status.tuning.profile.clone();
+        cfg.rtltcp_buffer_mb = status.tuning.buffer_mb;
+        cfg.rtltcp_sndbuf_kb = status.tuning.sndbuf_kb;
+        cfg.rtltcp_coalesce_kb = status.tuning.coalesce_kb;
+        cfg.rtltcp_nodelay = status.tuning.nodelay;
+        let _ = cfg.save();
+    }
+
+    let _ = state.broadcast_store.events_tx.send(serde_json::json!({
+        "type": "rtltcp_state",
+        "rtltcp_server": status,
+    }));
+
+    let ok = !req.enabled || status.running;
+    let message = if let Some(ref err) = status.last_error {
+        err.clone()
+    } else if status.running {
+        format!(
+            "Przełączono na tryb wyłącznego serwera rtl_tcp (WebSDR wstrzymany) — adres: {}",
+            status.connect_hint
+        )
+    } else {
+        "Przełączono na tryb WebSDR (serwer rtl_tcp zatrzymany).".to_string()
+    };
+
+    Json(serde_json::json!({
+        "ok": ok,
+        "message": message,
+        "status": status,
+        "config": state.app_cfg.read().clone(),
+    }))
+    .into_response()
+}
+
+// ---- WebSocket Handler ----
+
+async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ClientMsg {
+    Tune {
+        tune_freq_hz: Option<u64>,
+        center_freq_hz: Option<u64>,
+    },
+    Mode {
+        mode: DemodMode,
+        low_cut_hz: Option<f32>,
+        high_cut_hz: Option<f32>,
+    },
+    Filter {
+        low_cut_hz: f32,
+        high_cut_hz: f32,
+    },
+    Audio {
+        squelch_db: Option<f32>,
+        volume: Option<f32>,
+        agc: Option<bool>,
+        nr: Option<bool>,
+        deemphasis_us: Option<f32>,
+        muted: Option<bool>,
+        fm_enhance: Option<bool>,
+        fm_dehiss: Option<bool>,
+        fm_bass_db: Option<f32>,
+        fm_clarity_db: Option<f32>,
+        tone_mode: Option<String>,
+        ctcss_hz: Option<f32>,
+        dcs_code: Option<u16>,
+        dcs_inverted: Option<bool>,
+    },
+    Hw {
+        sample_rate: Option<u32>,
+        gain_auto: Option<bool>,
+        gain_tenths_db: Option<i32>,
+        ppm: Option<i32>,
+        direct_sampling: Option<DirectSamplingMode>,
+        v4_notch_filter: Option<bool>,
+        bias_tee: Option<bool>,
+        rtl_agc: Option<bool>,
+    },
+    DabSelect {
+        sid: u32,
+    },
+}
+
+async fn handle_socket(socket: WebSocket, state: AppState) {
+    let client_id = state.next_client_id.fetch_add(1, Ordering::Relaxed);
+    let clients = state.client_count.fetch_add(1, Ordering::SeqCst) + 1;
+    info!("WebSDR client #{} connected (active: {})", client_id, clients);
+
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (out_tx, mut out_rx) = mpsc::channel::<Message>(64);
+
+    {
+        let init_payload = serde_json::json!({
+            "type": "init",
+            "client_id": client_id,
+            "receiver": state.receiver_state.read().clone(),
+            "hardware": state.hw_state.read().clone(),
+            "config": state.app_cfg.read().clone(),
+            "sysmon": state.sys_metrics.read().clone(),
+            "modes": DemodMode::all_specs(),
+            "presets": default_presets(),
+            "decoders": probe_all_decoders(),
+            "ctcss_tones": CTCSS_TONES,
+            "dcs_codes": DCS_CODES,
+            "dab_channels": DAB_CHANNELS.iter().map(|&(c, f)| (c, f)).collect::<Vec<_>>(),
+            "fm_stations": state.broadcast_store.fm_stations.read().clone(),
+            "map_qth": state.map_store.get_qth(),
+            "map_stations": state.map_store.list_stations(),
+            "rtltcp_server": state.rtltcp_server.status(),
+            "client_count": clients,
+        });
+        let _ = out_tx.send(Message::Text(init_payload.to_string().into())).await;
+    }
+
+    let writer_handle = tokio::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            if ws_tx.send(msg).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let init_rx = state.receiver_state.read().clone();
+    let init_mode = init_rx.mode;
+    let init_low = init_rx.low_cut_hz;
+    let init_high = init_rx.high_cut_hz;
+    let audio_muted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    // Task 1: Zero-copy shared FFT waterfall broadcast (`Bytes::clone` is just an atomic refcount bump!)
+    let mut wf_rx = state.wf_tx.subscribe();
+    let wf_out_tx = out_tx.clone();
+    let wf_task = tokio::spawn(async move {
+        loop {
+            match wf_rx.recv().await {
+                Ok(frame) => {
+                    let _ = wf_out_tx.try_send(Message::Binary(frame));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    // Task 2: Periodic hardware & system resource telemetry (1 Hz) + live BroadcastStore events (FM scan / background RDS)
+    let hw_state_ref = state.hw_state.clone();
+    let sys_metrics_ref = state.sys_metrics.clone();
+    let rtltcp_ref = state.rtltcp_server.clone();
+    let count_ref = state.client_count.clone();
+    let mut events_rx = state.broadcast_store.events_tx.subscribe();
+    let hw_out_tx = out_tx.clone();
+    let hw_task = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    let payload = serde_json::json!({
+                        "type": "hw_state",
+                        "hardware": hw_state_ref.read().clone(),
+                        "sysmon": sys_metrics_ref.read().clone(),
+                        "rtltcp_server": rtltcp_ref.status(),
+                        "client_count": count_ref.load(Ordering::Relaxed),
+                    });
+                    if hw_out_tx
+                        .try_send(Message::Text(payload.to_string().into()))
+                        .is_err()
+                        && hw_out_tx.is_closed()
+                    {
+                        break;
+                    }
+                }
+                ev = events_rx.recv() => {
+                    match ev {
+                        Ok(val) => {
+                            let _ = hw_out_tx.try_send(Message::Text(val.to_string().into()));
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
+
+    // Task 3: Shared-operator synced DDC + Demodulator + Digital / RDS + Built-in Native DAB/DAB+ Engine
+    let mut iq_rx = state.iq_tx.subscribe();
+    let dsp_rx_state = state.receiver_state.clone();
+    let dsp_dirty = state.receiver_dirty.clone();
+    let dsp_muted = audio_muted.clone();
+    let dsp_store = state.broadcast_store.clone();
+    let dsp_logos = state.logos.clone();
+    let dsp_map = state.map_store.clone();
+    let dsp_rtltcp_flag = state.rtltcp_server.active_flag();
+    let dsp_out_tx = out_tx.clone();
+    let dsp_task = tokio::spawn(async move {
+        let mut ddc = DigitalDownConverter::new(
+            Demodulator::required_ddc_rate(init_mode),
+            init_low,
+            init_high,
+        );
+        let mut demod = Demodulator::new();
+        let mut digital = DigitalEngine::new();
+        let mut baseband_buf: Vec<Complex32> = Vec::with_capacity(8192);
+        let mut dab_rx: Option<(u64, u64, u32, String, dabradio::DabReceiver)> = None;
+        let mut dab_iq_buf: Vec<Complex32> = Vec::new();
+        let mut dab_meter_div: u32 = 0;
+
+        loop {
+            let block = match iq_rx.recv().await {
+                Ok(b) => b,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            };
+
+            // In exclusive rtl_tcp server mode, suspend all local WebSDR DSP (zero CPU & zero conflicts)
+            if dsp_rtltcp_flag.load(Ordering::Relaxed) {
+                if dab_rx.is_some() {
+                    dab_rx = None;
+                    dab_iq_buf.clear();
+                    dab_iq_buf.shrink_to_fit();
+                }
+                continue;
+            }
+
+            let shared_snap = dsp_rx_state.read().clone();
+            let params = shared_snap.to_channel_params();
+
+            // ---- Native Built-In DAB / DAB+ Receiver (HE-AAC + MP2 + FIC + DLS + MOT Slideshow) ----
+            if params.mode == DemodMode::Dab {
+                if block.sample_rate < 1_540_000 {
+                    continue;
+                }
+                let (ch_label, raw_ch_freq) = lookup_dab_channel(params.tune_freq_hz)
+                    .map(|(c, f)| (c.to_string(), f))
+                    .unwrap_or_else(|| {
+                        (
+                            format!("{:.3}M", block.center_freq_hz as f64 / 1e6),
+                            block.center_freq_hz,
+                        )
+                    });
+                let ch_freq = if (raw_ch_freq as i64 - block.center_freq_hz as i64).abs() + 768_000
+                    <= (block.sample_rate as i64) / 2
+                {
+                    raw_ch_freq
+                } else {
+                    block.center_freq_hz
+                };
+
+                let need_new = match &dab_rx {
+                    Some((cf, ch, sr, _, _)) => {
+                        *cf != block.center_freq_hz || *ch != ch_freq || *sr != block.sample_rate
+                    }
+                    None => true,
+                };
+                if need_new {
+                    let prev_ch = dab_rx.as_ref().map(|(_, ch, _, _, _)| *ch);
+                    if prev_ch.is_some() && prev_ch != Some(ch_freq) {
+                        dsp_rx_state.write().dab_sid = None;
+                    }
+                    match dabradio::DabReceiver::new(
+                        block.sample_rate,
+                        block.center_freq_hz as f64,
+                        ch_freq as f64,
+                    ) {
+                        Ok(mut r) => {
+                            if let Some(sid) = dsp_rx_state.read().dab_sid {
+                                r.select_service(Some(sid));
+                            }
+                            *dsp_store.active_dab_channel.write() = Some(ch_label.clone());
+                            dab_rx = Some((
+                                block.center_freq_hz,
+                                ch_freq,
+                                block.sample_rate,
+                                ch_label.clone(),
+                                r,
+                            ));
+                        }
+                        Err(e) => {
+                            debug!("DABReceiver init error: {}", e);
+                            dab_rx = None;
+                            continue;
+                        }
+                    }
+                }
+
+                if let Some((_, ch_hz, _, ref ch_name, ref mut dab)) = dab_rx {
+                    let wanted_sid = dsp_rx_state.read().dab_sid;
+                    if wanted_sid.is_some() && wanted_sid != dab.selected_service() {
+                        dab.select_service(wanted_sid);
+                    }
+
+                    let lut = &*IQ_LUT;
+                    dab_iq_buf.clear();
+                    dab_iq_buf.reserve(block.samples.len() / 2);
+                    for pair in block.samples.chunks_exact(2) {
+                        dab_iq_buf.push(Complex32::new(
+                            lut[pair[0] as usize],
+                            lut[pair[1] as usize],
+                        ));
+                    }
+
+                    let dab_out = dab.process(&dab_iq_buf);
+
+                    if dab_out.ensemble_changed {
+                        if dab.selected_service().is_none() {
+                            let first_sid = dab
+                                .ensemble()
+                                .services
+                                .iter()
+                                .find(|s| s.coding.is_some())
+                                .map(|s| s.sid);
+                            if let Some(sid) = first_sid {
+                                dab.select_service(Some(sid));
+                                dsp_rx_state.write().dab_sid = Some(sid);
+                                dsp_dirty.store(true, Ordering::Release);
+                                *dsp_store.active_dab_sid.write() =
+                                    Some(format!("0x{:04X}", sid));
+                            }
+                        }
+                        let ens = build_ensemble_from_dabradio(ch_name, ch_hz, dab, &dsp_store);
+                        dsp_store
+                            .dab_ensembles
+                            .write()
+                            .insert(ch_name.clone(), ens.clone());
+                        let payload = serde_json::json!({
+                            "type": "dab_ensemble",
+                            "ensemble": ens,
+                        });
+                        let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+                    }
+
+                    if let Some(dls) = dab_out.dls {
+                        if let Some(sid) =
+                            dab.playing_service().or_else(|| dab.selected_service())
+                        {
+                            let sid_str = format!("0x{:04X}", sid);
+                            if let Some(ens) = dsp_store.dab_ensembles.write().get_mut(ch_name) {
+                                if let Some(svc) =
+                                    ens.services.iter_mut().find(|s| s.sid == sid_str)
+                                {
+                                    svc.dls = dls.clone();
+                                }
+                            }
+                            let payload = serde_json::json!({
+                                "type": "dab_dls",
+                                "channel": ch_name,
+                                "sid": sid_str,
+                                "dls": dls,
+                            });
+                            let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+                            let log_payload = serde_json::json!({
+                                "type": "digital",
+                                "message": DigitalMessage::decode("DAB+", format!("[{}] {}", ch_name, dls)),
+                            });
+                            let _ =
+                                dsp_out_tx.try_send(Message::Text(log_payload.to_string().into()));
+                        }
+                    }
+
+                    for slide in dab_out.slides {
+                        if let Some(sid) =
+                            dab.playing_service().or_else(|| dab.selected_service())
+                        {
+                            let sid_str = format!("0x{:04X}", sid);
+                            dsp_logos.store_mot_logo(&sid_str, &slide.content_type, &slide.data);
+                            dsp_store
+                                .dab_icons
+                                .write()
+                                .insert(sid_str.clone(), (slide.content_type, slide.data));
+                            if let Some(ens) = dsp_store.dab_ensembles.write().get_mut(ch_name) {
+                                if let Some(svc) =
+                                    ens.services.iter_mut().find(|s| s.sid == sid_str)
+                                {
+                                    svc.has_mot_icon = true;
+                                }
+                            }
+                            let ts = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis();
+                            let icon_url = format!("/api/dab/icon/{}?v={}", sid_str, ts);
+                            let payload = serde_json::json!({
+                                "type": "dab_slide",
+                                "channel": ch_name,
+                                "sid": sid_str,
+                                "icon_url": icon_url,
+                            });
+                            let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+                            let log_payload = serde_json::json!({
+                                "type": "digital",
+                                "message": DigitalMessage::decode(
+                                    "DAB+ MOT",
+                                    format!(
+                                        "Odebrano ikonę MOT Slideshow dla {} ({})",
+                                        sid_str,
+                                        slide.name.as_deref().unwrap_or("image")
+                                    ),
+                                ),
+                            });
+                            let _ =
+                                dsp_out_tx.try_send(Message::Text(log_payload.to_string().into()));
+                        }
+                    }
+
+                    let send_pcm = !dsp_muted.load(Ordering::Relaxed);
+                    dab_meter_div = dab_meter_div.wrapping_add(1);
+                    if !dab_out.audio.is_empty() || dab_meter_div % 6 == 0 {
+                        let mono_samples = dab_out.audio.len() / 2;
+                        let byte_len = if send_pcm { 6 + mono_samples * 2 } else { 6 };
+                        let mut frame = Vec::with_capacity(byte_len);
+                        frame.push(AUDIO_FRAME_TAG);
+                        frame.extend_from_slice(&dab_out.level_dbfs.to_le_bytes());
+                        let mut flags = 0u8;
+                        if dab.has_sync() {
+                            flags |= (1 << 0) | (1 << 2); // SQL open + OFDM/FIC LOCK
+                        }
+                        if !dab_out.audio.is_empty() {
+                            flags |= 1 << 1; // HE-AAC / Stereo audio active
+                        }
+                        frame.push(flags);
+                        if send_pcm && mono_samples > 0 {
+                            let gain = params.volume * 32767.0;
+                            for lr in dab_out.audio.chunks_exact(2) {
+                                let m = ((lr[0] + lr[1]) * 0.5 * gain).clamp(-32768.0, 32767.0)
+                                    as i16;
+                                frame.extend_from_slice(&m.to_le_bytes());
+                            }
+                        }
+                        let _ = dsp_out_tx.try_send(Message::Binary(frame.into()));
+                    }
+                }
+                continue;
+            } else if dab_rx.is_some() {
+                dab_rx = None;
+                dab_iq_buf.clear();
+                dab_iq_buf.shrink_to_fit();
+            }
+            let req_rate = Demodulator::required_ddc_rate(params.mode);
+            ddc.set_target_rate(req_rate, params.low_cut_hz, params.high_cut_hz);
+            digital.notify_tune_freq(params.tune_freq_hz);
+
+            let offset_hz = params.tune_freq_hz as f64 - block.center_freq_hz as f64;
+            let half_bw = block.sample_rate as f64 * 0.49;
+            let clamped_offset = offset_hz.clamp(-half_bw, half_bw);
+
+            baseband_buf.clear();
+            ddc.process_block(&block.samples, block.sample_rate, clamped_offset, &mut baseband_buf);
+
+            let out = demod.demodulate(&baseband_buf, &params);
+            if let Some(tone) = demod.take_tone_update() {
+                let payload = serde_json::json!({
+                    "type": "tone_detect",
+                    "ctcss_hz": tone.ctcss_hz,
+                    "dcs_code": tone.dcs_code,
+                    "dcs_inverted": tone.dcs_inverted,
+                    "dcs_label": tone.dcs_label,
+                });
+                let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+                if let Some(hz) = tone.ctcss_hz {
+                    let log_payload = serde_json::json!({
+                        "type": "digital",
+                        "message": DigitalMessage::decode(
+                            "CTCSS",
+                            format!("Wykryto ton subakustyczny {:.1} Hz ({:.4} MHz)", hz, params.tune_freq_hz as f64 / 1e6),
+                        ),
+                    });
+                    let _ = dsp_out_tx.try_send(Message::Text(log_payload.to_string().into()));
+                } else if let Some(ref lbl) = tone.dcs_label {
+                    let log_payload = serde_json::json!({
+                        "type": "digital",
+                        "message": DigitalMessage::decode(
+                            "DCS",
+                            format!("Wykryto kod cyfrowy DCS {} ({:.4} MHz)", lbl, params.tune_freq_hz as f64 / 1e6),
+                        ),
+                    });
+                    let _ = dsp_out_tx.try_send(Message::Text(log_payload.to_string().into()));
+                }
+            }
+            let (dig_msgs, ext_pcm) = digital.process(
+                params.mode,
+                &out,
+                &baseband_buf,
+                &block.samples,
+                block.sample_rate,
+                params.volume,
+            );
+
+            for msg in dig_msgs {
+                // Automatically extract geographic coordinates (APRS / Maidenhead QTH) and plot on map!
+                dsp_map.ingest_digital_message(&msg, params.tune_freq_hz, &dsp_store.events_tx);
+                let payload = serde_json::json!({
+                    "type": "digital",
+                    "message": msg,
+                });
+                let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+            }
+
+            // Push live structured RDS card updates whenever RDS changes
+            if params.mode == DemodMode::Wfm {
+                if let Some(rds) = digital.take_rds_update(out.stereo_pilot) {
+                    if rds.ps.trim().len() >= 2 || rds.pi.is_some() {
+                        dsp_store.update_fm_station_rds(
+                            params.tune_freq_hz,
+                            &rds.ps,
+                            rds.pi.as_deref(),
+                            Some(&rds.pty_name),
+                        );
+                    }
+                    let payload = serde_json::json!({
+                        "type": "rds",
+                        "rds": rds,
+                    });
+                    let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+                }
+            }
+
+            let pcm_slice = ext_pcm.as_deref().unwrap_or(&out.audio_pcm);
+            if !pcm_slice.is_empty() {
+                let send_pcm = !dsp_muted.load(Ordering::Relaxed);
+                let byte_len = if send_pcm { 6 + pcm_slice.len() * 2 } else { 6 };
+                let mut frame = Vec::with_capacity(byte_len);
+                frame.push(AUDIO_FRAME_TAG);
+                frame.extend_from_slice(&out.s_meter_db.to_le_bytes());
+                let mut flags = 0u8;
+                if out.squelch_open {
+                    flags |= 1 << 0;
+                }
+                if out.stereo_pilot {
+                    flags |= 1 << 1;
+                }
+                if out.pll_locked || (params.mode == DemodMode::Dmr && digital.is_dmr_synced()) {
+                    flags |= 1 << 2;
+                }
+                frame.push(flags);
+                if send_pcm {
+                    for &s in pcm_slice {
+                        frame.extend_from_slice(&s.to_le_bytes());
+                    }
+                }
+                let _ = dsp_out_tx.try_send(Message::Binary(frame.into()));
+            }
+        }
+    });
+
+    while let Some(Ok(msg)) = ws_rx.next().await {
+        if let Message::Text(txt) = msg {
+            match serde_json::from_str::<ClientMsg>(&txt) {
+                Ok(ClientMsg::Tune {
+                    tune_freq_hz,
+                    center_freq_hz,
+                }) => {
+                    if state.rtltcp_server.is_active() {
+                        continue;
+                    }
+                    let mut new_cf = center_freq_hz;
+                    if let Some(tf) = tune_freq_hz {
+                        if new_cf.is_none() {
+                            let hw = state.hw_state.read().clone();
+                            let half = (hw.sample_rate as i64) * 45 / 100;
+                            if (tf as i64 - hw.center_freq_hz as i64).abs() > half {
+                                new_cf = Some(tf);
+                            }
+                        }
+                    }
+                    if let Some(cf) = new_cf {
+                        state.send_hw_cmd(HardwareCommand::SetCenterFreq(cf)).await;
+                        state.receiver_state.write().center_freq_hz = cf;
+                    }
+                    if let Some(tf) = tune_freq_hz {
+                        state.receiver_state.write().tune_freq_hz = tf;
+                    }
+                    state.notify_receiver_changed(client_id);
+                }
+                Ok(ClientMsg::Mode {
+                    mode,
+                    low_cut_hz,
+                    high_cut_hz,
+                }) => {
+                    let spec = mode.spec();
+                    {
+                        let mut p = state.receiver_state.write();
+                        p.mode = mode;
+                        p.low_cut_hz = low_cut_hz.unwrap_or(spec.default_low_cut);
+                        p.high_cut_hz = high_cut_hz.unwrap_or(spec.default_high_cut);
+                    }
+                    state.notify_receiver_changed(client_id);
+                }
+                Ok(ClientMsg::Filter {
+                    low_cut_hz,
+                    high_cut_hz,
+                }) => {
+                    {
+                        let mut p = state.receiver_state.write();
+                        p.low_cut_hz = low_cut_hz;
+                        p.high_cut_hz = high_cut_hz;
+                    }
+                    state.notify_receiver_changed(client_id);
+                }
+                Ok(ClientMsg::Audio {
+                    squelch_db,
+                    volume,
+                    agc,
+                    nr,
+                    deemphasis_us,
+                    muted,
+                    fm_enhance,
+                    fm_dehiss,
+                    fm_bass_db,
+                    fm_clarity_db,
+                    tone_mode,
+                    ctcss_hz,
+                    dcs_code,
+                    dcs_inverted,
+                }) => {
+                    let mut shared_changed = false;
+                    {
+                        let mut p = state.receiver_state.write();
+                        if let Some(sq) = squelch_db {
+                            p.squelch_db = sq;
+                            shared_changed = true;
+                        }
+                        if let Some(v) = volume {
+                            p.volume = v;
+                            shared_changed = true;
+                        }
+                        if let Some(a) = agc {
+                            p.agc_enabled = a;
+                            shared_changed = true;
+                        }
+                        if let Some(n) = nr {
+                            p.nr_enabled = n;
+                            shared_changed = true;
+                        }
+                        if let Some(d) = deemphasis_us {
+                            p.deemphasis_us = d;
+                            shared_changed = true;
+                        }
+                        if let Some(fe) = fm_enhance {
+                            p.fm_enhance = fe;
+                            shared_changed = true;
+                        }
+                        if let Some(fd) = fm_dehiss {
+                            p.fm_dehiss = fd;
+                            shared_changed = true;
+                        }
+                        if let Some(fb) = fm_bass_db {
+                            p.fm_bass_db = fb;
+                            shared_changed = true;
+                        }
+                        if let Some(fc) = fm_clarity_db {
+                            p.fm_clarity_db = fc;
+                            shared_changed = true;
+                        }
+                        if let Some(tm) = tone_mode {
+                            let norm = match tm.to_ascii_lowercase().as_str() {
+                                "ctcss" => "ctcss",
+                                "dcs" => "dcs",
+                                _ => "off",
+                            };
+                            p.tone_mode = norm.to_string();
+                            shared_changed = true;
+                        }
+                        if let Some(hz) = ctcss_hz {
+                            p.ctcss_hz = hz.clamp(67.0, 254.1);
+                            shared_changed = true;
+                        }
+                        if let Some(code) = dcs_code {
+                            p.dcs_code = code;
+                            shared_changed = true;
+                        }
+                        if let Some(inv) = dcs_inverted {
+                            p.dcs_inverted = inv;
+                            shared_changed = true;
+                        }
+                    }
+                    if let Some(m) = muted {
+                        audio_muted.store(m, Ordering::Relaxed);
+                    }
+                    if shared_changed {
+                        state.notify_receiver_changed(client_id);
+                    }
+                }
+                Ok(ClientMsg::Hw {
+                    sample_rate,
+                    gain_auto,
+                    gain_tenths_db,
+                    ppm,
+                    direct_sampling,
+                    v4_notch_filter,
+                    bias_tee,
+                    rtl_agc,
+                }) => {
+                    if state.rtltcp_server.is_active() {
+                        continue;
+                    }
+                    {
+                        let mut cfg = state.app_cfg.write();
+                        if let Some(sr) = sample_rate {
+                            cfg.sample_rate = sr;
+                        }
+                        if let Some(ga) = gain_auto {
+                            cfg.gain_auto = ga;
+                        }
+                        if let Some(g) = gain_tenths_db {
+                            cfg.gain_tenths_db = g;
+                        }
+                        if let Some(p) = ppm {
+                            cfg.ppm = p;
+                        }
+                        if let Some(ds) = direct_sampling {
+                            cfg.direct_sampling = ds;
+                        }
+                        if let Some(nf) = v4_notch_filter {
+                            cfg.v4_notch_filter = nf;
+                        }
+                        if let Some(bt) = bias_tee {
+                            cfg.bias_tee = bt;
+                        }
+                        if let Some(agc) = rtl_agc {
+                            cfg.rtl_agc = agc;
+                        }
+                    }
+                    state.receiver_dirty.store(true, Ordering::Release);
+                    if let Some(sr) = sample_rate {
+                        state.send_hw_cmd(HardwareCommand::SetSampleRate(sr)).await;
+                    }
+                    if let Some(ga) = gain_auto {
+                        state.send_hw_cmd(HardwareCommand::SetGainAuto(ga)).await;
+                    }
+                    if let Some(g) = gain_tenths_db {
+                        state.send_hw_cmd(HardwareCommand::SetGainTenthsDb(g)).await;
+                    }
+                    if let Some(p) = ppm {
+                        state.send_hw_cmd(HardwareCommand::SetPpm(p)).await;
+                    }
+                    if let Some(ds) = direct_sampling {
+                        state.send_hw_cmd(HardwareCommand::SetDirectSampling(ds)).await;
+                    }
+                    if let Some(nf) = v4_notch_filter {
+                        state.send_hw_cmd(HardwareCommand::SetV4NotchFilter(nf)).await;
+                    }
+                    if let Some(bt) = bias_tee {
+                        state.send_hw_cmd(HardwareCommand::SetBiasTee(bt)).await;
+                    }
+                    if let Some(agc) = rtl_agc {
+                        state.send_hw_cmd(HardwareCommand::SetRtlAgc(agc)).await;
+                    }
+                }
+                Ok(ClientMsg::DabSelect { sid }) => {
+                    state.receiver_state.write().dab_sid = Some(sid);
+                    let sid_str = format!("0x{:04X}", sid);
+                    *state.broadcast_store.active_dab_sid.write() = Some(sid_str.clone());
+                    if let Some(ch) = state.broadcast_store.active_dab_channel.read().clone() {
+                        if let Some(ens) = state.broadcast_store.dab_ensembles.write().get_mut(&ch) {
+                            ens.active_sid = Some(sid_str);
+                        }
+                    }
+                    state.notify_receiver_changed(client_id);
+                }
+                Err(e) => {
+                    debug!("Invalid WS JSON message: {} ({})", e, txt);
+                }
+            }
+        }
+    }
+
+    wf_task.abort();
+    hw_task.abort();
+    dsp_task.abort();
+    writer_handle.abort();
+
+    let remaining = state.client_count.fetch_sub(1, Ordering::SeqCst) - 1;
+    info!("WebSDR client disconnected (active: {})", remaining);
+}

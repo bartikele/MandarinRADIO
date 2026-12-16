@@ -1,0 +1,492 @@
+//! Simple, zero-dependency User Account & Saved Channels (Bookmarks) store.
+//!
+//! - Accounts are registered exclusively by Administrators (no public self-signup).
+//! - Default admin account on first launch: `admin` / `admin`.
+//! - Passwords stored as 10,000-round salted SHA-256 hashes in `rustsdr_users.json`.
+//! - Logged-in users can save, rename, and recall personal named channels (frequency,
+//!   modulation, filter bandwidth, RDS/DAB station metadata).
+
+use anyhow::{bail, Result};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::config::DemodMode;
+
+const USERS_FILE: &str = "rustsdr_users.json";
+const SESSIONS_FILE: &str = "mandarinsdr_sessions.json";
+/// 90 days persistent session lifetime (auto-renewed on use)
+pub const SESSION_TTL_SECS: u64 = 90 * 24 * 3600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UserRole {
+    Admin,
+    User,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedChannel {
+    pub id: String,
+    pub name: String,
+    pub freq_hz: u64,
+    pub mode: DemodMode,
+    pub low_cut_hz: f32,
+    pub high_cut_hz: f32,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub station_tag: Option<String>,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredUser {
+    username: String,
+    role: UserRole,
+    salt: String,
+    password_hash: String,
+    #[serde(default)]
+    bookmarks: Vec<SavedChannel>,
+    created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PublicUser {
+    pub username: String,
+    pub role: UserRole,
+    pub bookmarks_count: usize,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionUser {
+    pub username: String,
+    pub role: UserRole,
+    pub bookmarks: Vec<SavedChannel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredSession {
+    username: String,
+    created_at: u64,
+    expires_at: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct UsersDb {
+    users: Vec<StoredUser>,
+}
+
+pub struct AuthManager {
+    db: RwLock<UsersDb>,
+    sessions: RwLock<HashMap<String, StoredSession>>, // token -> persistent session
+}
+
+impl AuthManager {
+    pub fn load_or_init() -> Self {
+        let mut db = if Path::new(USERS_FILE).is_file() {
+            std::fs::read_to_string(USERS_FILE)
+                .ok()
+                .and_then(|s| serde_json::from_str::<UsersDb>(&s).ok())
+                .unwrap_or_default()
+        } else {
+            UsersDb::default()
+        };
+
+        // Ensure at least one administrator exists on first start
+        if !db.users.iter().any(|u| u.role == UserRole::Admin) {
+            let salt = gen_random_hex(16);
+            let hash = hash_password("admin", &salt);
+            db.users.push(StoredUser {
+                username: "admin".to_string(),
+                role: UserRole::Admin,
+                salt,
+                password_hash: hash,
+                bookmarks: vec![],
+                created_at: now_secs(),
+            });
+            let _ = save_db(&db);
+        }
+
+        let now = now_secs();
+        let mut sessions: HashMap<String, StoredSession> = if Path::new(SESSIONS_FILE).is_file() {
+            std::fs::read_to_string(SESSIONS_FILE)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+        sessions.retain(|_, s| s.expires_at > now && db.users.iter().any(|u| u.username == s.username));
+
+        Self {
+            db: RwLock::new(db),
+            sessions: RwLock::new(sessions),
+        }
+    }
+
+    pub fn login(&self, username: &str, password: &str) -> Result<(String, SessionUser)> {
+        let uname = username.trim().to_ascii_lowercase();
+        let db = self.db.read();
+        let user = db
+            .users
+            .iter()
+            .find(|u| u.username.eq_ignore_ascii_case(&uname))
+            .ok_or_else(|| anyhow::anyhow!("Nieprawidłowy login lub hasło."))?;
+
+        let check = hash_password(password, &user.salt);
+        if !constant_time_eq(check.as_bytes(), user.password_hash.as_bytes()) {
+            bail!("Nieprawidłowy login lub hasło.");
+        }
+
+        let token = gen_random_hex(32);
+        let now = now_secs();
+        {
+            let mut sess = self.sessions.write();
+            sess.retain(|_, s| s.expires_at > now);
+            sess.insert(
+                token.clone(),
+                StoredSession {
+                    username: user.username.clone(),
+                    created_at: now,
+                    expires_at: now + SESSION_TTL_SECS,
+                },
+            );
+            let _ = save_sessions(&sess);
+        }
+        Ok((
+            token,
+            SessionUser {
+                username: user.username.clone(),
+                role: user.role,
+                bookmarks: user.bookmarks.clone(),
+            },
+        ))
+    }
+
+    pub fn logout(&self, token: &str) {
+        let mut sess = self.sessions.write();
+        if sess.remove(token).is_some() {
+            let _ = save_sessions(&sess);
+        }
+    }
+
+    pub fn session_user(&self, token: &str) -> Option<SessionUser> {
+        let now = now_secs();
+        let (uname, needs_renew) = {
+            let sess = self.sessions.read();
+            let entry = sess.get(token)?;
+            if entry.expires_at <= now {
+                return None;
+            }
+            // Sliding renewal: refresh TTL if > 1 day elapsed since last renewal
+            let renew = entry.expires_at < now + SESSION_TTL_SECS - 86_400;
+            (entry.username.clone(), renew)
+        };
+        if needs_renew {
+            let mut sess = self.sessions.write();
+            if let Some(entry) = sess.get_mut(token) {
+                entry.expires_at = now + SESSION_TTL_SECS;
+                let _ = save_sessions(&sess);
+            }
+        }
+        let db = self.db.read();
+        db.users.iter().find(|u| u.username == uname).map(|u| SessionUser {
+            username: u.username.clone(),
+            role: u.role,
+            bookmarks: u.bookmarks.clone(),
+        })
+    }
+
+    pub fn require_admin(&self, token: &str) -> Result<String> {
+        let u = self
+            .session_user(token)
+            .ok_or_else(|| anyhow::anyhow!("Wymagane logowanie."))?;
+        if u.role != UserRole::Admin {
+            bail!("Brak uprawnień administratora.");
+        }
+        Ok(u.username)
+    }
+
+    pub fn list_users(&self) -> Vec<PublicUser> {
+        self.db
+            .read()
+            .users
+            .iter()
+            .map(|u| PublicUser {
+                username: u.username.clone(),
+                role: u.role,
+                bookmarks_count: u.bookmarks.len(),
+                created_at: u.created_at,
+            })
+            .collect()
+    }
+
+    pub fn create_user(&self, username: &str, password: &str, role: UserRole) -> Result<PublicUser> {
+        let uname = username.trim().to_ascii_lowercase();
+        if uname.len() < 2 || uname.len() > 32 || !uname.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            bail!("Login musi mieć 2–32 znaki (litery, cyfry, _ lub -).");
+        }
+        if password.len() < 4 {
+            bail!("Hasło musi mieć co najmniej 4 znaki.");
+        }
+
+        let mut db = self.db.write();
+        if db.users.iter().any(|u| u.username.eq_ignore_ascii_case(&uname)) {
+            bail!("Użytkownik '{}' już istnieje.", uname);
+        }
+
+        let salt = gen_random_hex(16);
+        let password_hash = hash_password(password, &salt);
+        let created_at = now_secs();
+        db.users.push(StoredUser {
+            username: uname.clone(),
+            role,
+            salt,
+            password_hash,
+            bookmarks: vec![],
+            created_at,
+        });
+        save_db(&db)?;
+        Ok(PublicUser {
+            username: uname,
+            role,
+            bookmarks_count: 0,
+            created_at,
+        })
+    }
+
+    pub fn delete_user(&self, target_username: &str) -> Result<()> {
+        let mut db = self.db.write();
+        let target_idx = db
+            .users
+            .iter()
+            .position(|u| u.username.eq_ignore_ascii_case(target_username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono użytkownika."))?;
+
+        if db.users[target_idx].role == UserRole::Admin {
+            let admin_cnt = db.users.iter().filter(|u| u.role == UserRole::Admin).count();
+            if admin_cnt <= 1 {
+                bail!("Nie można usunąć jedynego konta administratora.");
+            }
+        }
+        let removed_name = db.users.remove(target_idx).username;
+        save_db(&db)?;
+
+        let mut sess = self.sessions.write();
+        sess.retain(|_, s| s.username != removed_name);
+        let _ = save_sessions(&sess);
+        Ok(())
+    }
+
+    pub fn change_password(&self, username: &str, new_password: &str) -> Result<()> {
+        if new_password.len() < 4 {
+            bail!("Nowe hasło musi mieć co najmniej 4 znaki.");
+        }
+        let mut db = self.db.write();
+        let u = db
+            .users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono użytkownika."))?;
+        let salt = gen_random_hex(16);
+        u.salt = salt.clone();
+        u.password_hash = hash_password(new_password, &salt);
+        save_db(&db)?;
+        Ok(())
+    }
+
+    pub fn add_bookmark(
+        &self,
+        username: &str,
+        name: String,
+        freq_hz: u64,
+        mode: DemodMode,
+        low_cut_hz: f32,
+        high_cut_hz: f32,
+        notes: String,
+        station_tag: Option<String>,
+    ) -> Result<SavedChannel> {
+        let clean_name = name.trim().to_string();
+        if clean_name.is_empty() {
+            bail!("Podaj nazwę kanału.");
+        }
+        let mut db = self.db.write();
+        let u = db
+            .users
+            .iter_mut()
+            .find(|u| u.username == username)
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono użytkownika."))?;
+        let item = SavedChannel {
+            id: gen_random_hex(8),
+            name: clean_name,
+            freq_hz,
+            mode,
+            low_cut_hz,
+            high_cut_hz,
+            notes,
+            station_tag,
+            created_at: now_secs(),
+        };
+        u.bookmarks.push(item.clone());
+        save_db(&db)?;
+        Ok(item)
+    }
+
+    pub fn delete_bookmark(&self, username: &str, bookmark_id: &str) -> Result<()> {
+        let mut db = self.db.write();
+        let u = db
+            .users
+            .iter_mut()
+            .find(|u| u.username == username)
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono użytkownika."))?;
+        let before = u.bookmarks.len();
+        u.bookmarks.retain(|b| b.id != bookmark_id);
+        if u.bookmarks.len() == before {
+            bail!("Nie znaleziono zapisanego kanału.");
+        }
+        save_db(&db)?;
+        Ok(())
+    }
+}
+
+fn save_db(db: &UsersDb) -> Result<()> {
+    let json = serde_json::to_string_pretty(db)?;
+    std::fs::write(USERS_FILE, json)?;
+    Ok(())
+}
+
+fn save_sessions(sessions: &HashMap<String, StoredSession>) -> Result<()> {
+    let json = serde_json::to_string_pretty(sessions)?;
+    std::fs::write(SESSIONS_FILE, json)?;
+    Ok(())
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn gen_random_hex(bytes_len: usize) -> String {
+    let mut out = String::with_capacity(bytes_len * 2);
+    let mut seed = now_secs()
+        ^ (std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (&out as *const String as u64);
+    for i in 0..bytes_len {
+        let t = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(t ^ (i as u64).wrapping_mul(0x517cc1b727220a95));
+        let h = sha256(&seed.to_le_bytes());
+        out.push_str(&format!("{:02x}", h[i % 32]));
+    }
+    out
+}
+
+fn hash_password(password: &str, salt: &str) -> String {
+    let mut buf = format!("rustsdr:{}:{}", salt, password).into_bytes();
+    let mut digest = sha256(&buf);
+    for _ in 0..10_000 {
+        buf.clear();
+        buf.extend_from_slice(&digest);
+        buf.extend_from_slice(salt.as_bytes());
+        digest = sha256(&buf);
+    }
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{:02x}", b));
+    }
+    hex
+}
+
+/// Pure-Rust RFC-6234 SHA-256 (zero external crate dependencies)
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = [0u8; 32];
+    for i in 0..8 {
+        out[i * 4..i * 4 + 4].copy_from_slice(&h[i].to_be_bytes());
+    }
+    out
+}

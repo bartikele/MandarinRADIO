@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1.7
+# Cross-compiles MandarinSDR for Raspberry Pi 4B (ARM64 / Cortex-A72 + NEON)
+# on Debian Bookworm (100% glibc-compatible with Raspberry Pi OS 64-bit Bookworm & Trixie)
+# and builds dist/mandarinsdr_<version>_arm64.deb.
+
+FROM rust:1-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc-aarch64-linux-gnu \
+    g++-aarch64-linux-gnu \
+    libc6-dev-arm64-cross \
+    dpkg-dev \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN rustup target add aarch64-unknown-linux-gnu
+
+WORKDIR /src
+COPY . .
+
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+ENV CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+ENV CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
+ENV AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
+ENV RUSTFLAGS="-C target-cpu=cortex-a72 -C target-feature=+neon"
+
+RUN cargo build --release --target aarch64-unknown-linux-gnu
+RUN sed -i 's/\r$//' deploy/build-deb.sh && chmod +x deploy/build-deb.sh
+RUN ./deploy/build-deb.sh target/aarch64-unknown-linux-gnu/release/mandarinsdr arm64
+
+# Export only the built .deb + raw arm64 binary into dist/
+FROM scratch AS export
+COPY --from=builder /src/dist/ /
+COPY --from=builder /src/target/aarch64-unknown-linux-gnu/release/mandarinsdr /mandarinsdr-linux-arm64

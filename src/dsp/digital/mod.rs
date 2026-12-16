@@ -1,0 +1,240 @@
+pub mod dmr;
+pub mod external;
+pub mod native;
+
+use rustfft::num_complex::Complex32;
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::config::DemodMode;
+use crate::dsp::demod::DemodOutput;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DigitalMessage {
+    pub protocol: String,
+    pub timestamp_ms: u64,
+    pub source: Option<String>,
+    pub target: Option<String>,
+    pub text: String,
+    pub snr_db: Option<f32>,
+    pub kind: String, // "decode", "metadata", "status"
+}
+
+impl DigitalMessage {
+    pub fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    pub fn decode(protocol: &str, text: impl Into<String>) -> Self {
+        Self {
+            protocol: protocol.to_string(),
+            timestamp_ms: Self::now_ms(),
+            source: None,
+            target: None,
+            text: text.into(),
+            snr_db: None,
+            kind: "decode".to_string(),
+        }
+    }
+
+    pub fn with_meta(
+        protocol: &str,
+        source: Option<String>,
+        target: Option<String>,
+        text: impl Into<String>,
+        snr_db: Option<f32>,
+    ) -> Self {
+        Self {
+            protocol: protocol.to_string(),
+            timestamp_ms: Self::now_ms(),
+            source,
+            target,
+            text: text.into(),
+            snr_db,
+            kind: "decode".to_string(),
+        }
+    }
+
+    pub fn status(protocol: &str, text: impl Into<String>) -> Self {
+        Self {
+            protocol: protocol.to_string(),
+            timestamp_ms: Self::now_ms(),
+            source: None,
+            target: None,
+            text: text.into(),
+            snr_db: None,
+            kind: "status".to_string(),
+        }
+    }
+}
+
+/// Unified per-client digital decoder dispatcher combining pure-Rust native decoders
+/// and the async external decoder bridge.
+pub struct DigitalEngine {
+    active_mode: DemodMode,
+    last_freq_hz: u64,
+    cw: native::CwDecoder,
+    rds: native::RdsDecoder,
+    rtty: native::RttyDecoder,
+    psk31: native::Psk31Decoder,
+    pocsag: native::PocsagDecoder,
+    aprs: native::AprsDecoder,
+    m17: native::M17Decoder,
+    tetra: native::TetraAnalyzer,
+    adsb: native::AdsbDecoder,
+    dmr: dmr::DmrDecoder,
+    ext_bridge: external::ExternalDecoderBridge,
+    status_emitted: bool,
+}
+
+impl DigitalEngine {
+    pub fn new() -> Self {
+        Self {
+            active_mode: DemodMode::Wfm,
+            last_freq_hz: 0,
+            cw: native::CwDecoder::new(48_000.0, 700.0),
+            rds: native::RdsDecoder::new(crate::dsp::demod::WFM_BASEBAND_RATE as f32),
+            rtty: native::RttyDecoder::new(48_000.0),
+            psk31: native::Psk31Decoder::new(48_000.0),
+            pocsag: native::PocsagDecoder::new(48_000.0, 1200.0),
+            aprs: native::AprsDecoder::new(48_000.0),
+            m17: native::M17Decoder::new(48_000.0),
+            tetra: native::TetraAnalyzer::new(48_000.0),
+            adsb: native::AdsbDecoder::new(),
+            dmr: dmr::DmrDecoder::new(),
+            ext_bridge: external::ExternalDecoderBridge::new(),
+            status_emitted: false,
+        }
+    }
+
+    pub fn notify_tune_freq(&mut self, freq_hz: u64) {
+        if self.last_freq_hz != 0 && (freq_hz as i64 - self.last_freq_hz as i64).abs() > 40_000 {
+            self.rds.reset();
+            self.dmr.reset();
+        }
+        self.last_freq_hz = freq_hz;
+    }
+
+    pub fn is_dmr_synced(&self) -> bool {
+        self.dmr.is_synced()
+    }
+
+    pub fn take_rds_update(&mut self, stereo: bool) -> Option<native::RdsSnapshot> {
+        self.rds.take_snapshot_if_dirty(stereo)
+    }
+
+    pub fn set_mode(&mut self, mode: DemodMode) -> Option<DigitalMessage> {
+        if self.active_mode == mode && self.status_emitted {
+            return None;
+        }
+        self.active_mode = mode;
+        self.status_emitted = true;
+        self.ext_bridge.stop();
+
+        let spec = mode.spec();
+        if let Some(tool) = spec.external_tool {
+            if self.ext_bridge.try_start(mode, tool) {
+                return Some(DigitalMessage::status(
+                    spec.label,
+                    format!("External decoder '{}' started and streaming live.", tool),
+                ));
+            } else if !spec.native_decoder {
+                return Some(DigitalMessage::status(
+                    spec.label,
+                    format!(
+                        "Baseband & RF analyzer active. For full {} audio/frame decoding install '{}' on PATH (or run deploy/install-pi4-decoders.sh).",
+                        spec.label, tool
+                    ),
+                ));
+            } else {
+                return Some(DigitalMessage::status(
+                    spec.label,
+                    format!(
+                        "Native Rust {} decoder active (optional '{}' not found on PATH).",
+                        spec.label, tool
+                    ),
+                ));
+            }
+        } else if spec.is_digital || matches!(mode, DemodMode::Cw | DemodMode::Wfm) {
+            return Some(DigitalMessage::status(
+                spec.label,
+                format!("Native Rust {} decoder active.", spec.label),
+            ));
+        }
+        None
+    }
+
+    /// Process current demodulated audio/baseband/raw IQ block and return any decoded messages
+    /// plus optional replacement PCM audio (native DMR AMBE+2 voice or external FreeDV/RADE decoder).
+    pub fn process(
+        &mut self,
+        mode: DemodMode,
+        demod: &DemodOutput,
+        baseband_iq: &[Complex32],
+        raw_iq_u8: &[u8],
+        raw_sample_rate: u32,
+        volume: f32,
+    ) -> (Vec<DigitalMessage>, Option<Vec<i16>>) {
+        let mut msgs = Vec::new();
+        if let Some(m) = self.set_mode(mode) {
+            msgs.push(m);
+        }
+
+        let mut native_audio: Option<Vec<i16>> = None;
+
+        // Feed native pure-Rust decoders
+        match mode {
+            DemodMode::Wfm => {
+                if !demod.wfm_mpx_192k.is_empty() {
+                    self.rds.process_coherent(
+                        &demod.wfm_mpx_192k,
+                        &demod.wfm_pilot_phases,
+                        demod.stereo_pilot,
+                        &mut msgs,
+                    );
+                }
+            }
+            DemodMode::Dmr => {
+                // Always replace raw 4FSK discriminator buzzing with decoded AMBE+2 voice (or clean silence when idle!)
+                native_audio = Some(self.dmr.process(&demod.audio_f32, volume, &mut msgs));
+            }
+            DemodMode::Cw => {
+                self.cw.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::Rtty => {
+                self.rtty.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::Psk31 => {
+                self.psk31.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::Pocsag => {
+                self.pocsag.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::Aprs => {
+                self.aprs.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::M17 => {
+                self.m17.process(&demod.audio_f32, demod.s_meter_db, &mut msgs);
+            }
+            DemodMode::Tetra => {
+                self.tetra.process(baseband_iq, demod.s_meter_db, &mut msgs);
+            }
+            DemodMode::Adsb => {
+                if raw_sample_rate >= 1_900_000 {
+                    self.adsb.process_raw_iq(raw_iq_u8, &mut msgs);
+                }
+            }
+            _ => {}
+        }
+
+        // Feed active external decoder bridge if running
+        let ext_audio = self
+            .ext_bridge
+            .feed_and_poll(&demod.audio_pcm, baseband_iq, &mut msgs);
+
+        (msgs, ext_audio.or(native_audio))
+    }
+}
