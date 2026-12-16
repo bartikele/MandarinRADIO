@@ -472,6 +472,7 @@ async fn main() -> Result<()> {
         broadcast_store,
         logos,
         map_store,
+        sstv_gallery: Arc::new(RwLock::new(Vec::new())),
         receiver_state,
         receiver_dirty,
         next_client_id,

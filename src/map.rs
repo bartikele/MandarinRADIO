@@ -167,21 +167,40 @@ impl MapStore {
         let key = parsed.callsign.to_ascii_uppercase();
         let fix = {
             let mut map = self.stations.write();
-            let prev_hits = map.get(&key).map(|f| f.hits).unwrap_or(0);
+            let prev = map.get(&key).cloned();
+            let prev_hits = prev.as_ref().map(|f| f.hits).unwrap_or(0);
+            // Never overwrite an exact Maidenhead/APRS fix with an approximate DXCC centroid!
+            let keep_prev_coords = parsed.is_approx
+                && prev
+                    .as_ref()
+                    .map(|p| !p.comment.contains("[~DXCC"))
+                    .unwrap_or(false);
+            let (final_lat, final_lon, final_grid, final_dist, final_brg) = if keep_prev_coords {
+                let p = prev.unwrap();
+                (p.lat, p.lon, p.qth_grid, p.distance_km, p.bearing_deg)
+            } else {
+                (
+                    (parsed.lat * 10_000.0).round() / 10_000.0,
+                    (parsed.lon * 10_000.0).round() / 10_000.0,
+                    parsed
+                        .grid
+                        .unwrap_or_else(|| lat_lon_to_maidenhead(parsed.lat, parsed.lon)),
+                    dist,
+                    brg,
+                )
+            };
             let entry = StationFix {
                 callsign: key.clone(),
                 protocol: msg.protocol.clone(),
                 freq_hz,
-                lat: (parsed.lat * 10_000.0).round() / 10_000.0,
-                lon: (parsed.lon * 10_000.0).round() / 10_000.0,
-                qth_grid: parsed
-                    .grid
-                    .unwrap_or_else(|| lat_lon_to_maidenhead(parsed.lat, parsed.lon)),
+                lat: final_lat,
+                lon: final_lon,
+                qth_grid: final_grid,
                 altitude_m: parsed.altitude_m,
                 via_path: msg.target.clone(),
                 comment: parsed.comment,
-                distance_km: dist,
-                bearing_deg: brg,
+                distance_km: final_dist,
+                bearing_deg: final_brg,
                 last_seen_ms: now_ms,
                 hits: prev_hits + 1,
             };
@@ -223,6 +242,7 @@ struct ParsedPos {
     grid: Option<String>,
     altitude_m: Option<i32>,
     comment: String,
+    is_approx: bool,
 }
 
 fn parse_position_from_message(msg: &DigitalMessage) -> Option<ParsedPos> {
@@ -243,11 +263,12 @@ fn parse_position_from_message(msg: &DigitalMessage) -> Option<ParsedPos> {
                 grid: None,
                 altitude_m: alt_m,
                 comment,
+                is_approx: false,
             });
         }
     }
 
-    // 2. Maidenhead QTH locator in FT8, WSPR, PSK31, RTTY, CW, M17, FreeDV, APRS comments
+    // 2. Maidenhead QTH locator in FT8, FT4, WSPR, PSK31, RTTY, CW, M17, FreeDV, APRS comments
     if let Some((lat, lon, grid)) = extract_maidenhead_from_text(&msg.text) {
         let call = msg
             .source
@@ -261,7 +282,32 @@ fn parse_position_from_message(msg: &DigitalMessage) -> Option<ParsedPos> {
             grid: Some(grid),
             altitude_m: None,
             comment: msg.text.chars().take(120).collect(),
+            is_approx: false,
         });
+    }
+
+    // 3. ITU Amateur Callsign Prefix -> Country/DXCC centroid fallback for RTTY, FT8, FT4, CW, PSK31
+    // (Allows plotting RTTY/FT8/FT4 stations on the map even when they send a report or CQ without a grid!)
+    let proto_u = msg.protocol.to_ascii_uppercase();
+    if matches!(proto_u.as_str(), "RTTY" | "FT8" | "FT4" | "WSPR" | "PSK31" | "CW") {
+        let call = msg
+            .source
+            .clone()
+            .or_else(|| extract_callsign_from_text(&msg.text));
+        if let Some(call) = call {
+            if let Some((lat, lon, country)) = lookup_dxcc_by_callsign(&call) {
+                let base_comment: String = msg.text.chars().take(90).collect();
+                return Some(ParsedPos {
+                    callsign: call,
+                    lat,
+                    lon,
+                    grid: None,
+                    altitude_m: None,
+                    comment: format!("{} [~DXCC: {}]", base_comment, country),
+                    is_approx: true,
+                });
+            }
+        }
     }
 
     None
@@ -451,15 +497,189 @@ pub fn extract_maidenhead_from_text(text: &str) -> Option<(f64, f64, String)> {
 }
 
 fn extract_callsign_from_text(text: &str) -> Option<String> {
-    for tok in text.split_whitespace() {
-        let clean = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/' && c != '-');
-        if (4..=10).contains(&clean.len())
+    let toks: Vec<&str> = text
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/' && c != '-'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let is_call = |clean: &str| {
+        (3..=10).contains(&clean.len())
             && clean.chars().any(|c| c.is_ascii_digit())
             && clean.chars().any(|c| c.is_ascii_alphabetic())
-            && clean != "CQ"
+            && !clean.eq_ignore_ascii_case("CQ")
+            && !clean.eq_ignore_ascii_case("DE")
+            && !clean.eq_ignore_ascii_case("RR73")
+            && !clean.eq_ignore_ascii_case("RTTY")
             && maidenhead_to_lat_lon(clean).is_none()
-        {
+    };
+    // Prefer token right after "DE" (RTTY/CW/PSK31) or 2nd callsign in FT8/FT4 "<DST> <SRC> <GRID>"
+    for w in toks.windows(2) {
+        if w[0].eq_ignore_ascii_case("DE") && is_call(w[1]) {
+            return Some(w[1].to_ascii_uppercase());
+        }
+    }
+    if toks.len() >= 2 && is_call(toks[0]) && is_call(toks[1]) {
+        return Some(toks[1].to_ascii_uppercase());
+    }
+    for clean in toks {
+        if is_call(clean) {
             return Some(clean.to_ascii_uppercase());
+        }
+    }
+    None
+}
+
+/// Maps standard ITU amateur radio callsign prefixes to approximate DXCC country center coordinates.
+/// Used as a fallback for RTTY/FT8/FT4/CW/PSK31 when a station transmits its callsign without a grid locator.
+pub fn lookup_dxcc_by_callsign(call: &str) -> Option<(f64, f64, &'static str)> {
+    // Strip portable prefixes/suffixes (take base callsign with longest prefix match)
+    let upper = call.trim().to_ascii_uppercase();
+    let base = upper
+        .split('/')
+        .max_by_key(|p| p.len())
+        .unwrap_or(&upper);
+    if base.len() < 3 || !base.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+
+    // 2-character prefixes first (more specific), then 1-character prefixes
+    const PREFIXES: &[(&str, f64, f64, &str)] = &[
+        // Poland (with regional SP1-SP9 rough hints + general)
+        ("SP1", 53.43, 14.55, "Polska (Zachodniopomorskie)"),
+        ("SP2", 54.35, 18.65, "Polska (Pomorskie)"),
+        ("SP3", 52.41, 16.93, "Polska (Wielkopolska)"),
+        ("SP4", 53.78, 20.49, "Polska (Warmia-Mazury)"),
+        ("SP5", 52.23, 21.01, "Polska (Mazowsze)"),
+        ("SP6", 51.11, 17.03, "Polska (Dolny Śląsk)"),
+        ("SP7", 51.76, 19.46, "Polska (Łódzkie/Świętokrzyskie)"),
+        ("SP8", 50.04, 22.00, "Polska (Podkarpacie/Lubelskie)"),
+        ("SP9", 50.26, 19.02, "Polska (Śląsk/Małopolska)"),
+        ("SP", 52.07, 19.48, "Polska"),
+        ("SQ", 52.07, 19.48, "Polska"),
+        ("SO", 52.07, 19.48, "Polska"),
+        ("SN", 52.07, 19.48, "Polska"),
+        ("HF", 52.07, 19.48, "Polska"),
+        ("3Z", 52.07, 19.48, "Polska"),
+        // Europe
+        ("DL", 51.16, 10.45, "Niemcy"),
+        ("DA", 51.16, 10.45, "Niemcy"),
+        ("DB", 51.16, 10.45, "Niemcy"),
+        ("DC", 51.16, 10.45, "Niemcy"),
+        ("DD", 51.16, 10.45, "Niemcy"),
+        ("DF", 51.16, 10.45, "Niemcy"),
+        ("DG", 51.16, 10.45, "Niemcy"),
+        ("DH", 51.16, 10.45, "Niemcy"),
+        ("DJ", 51.16, 10.45, "Niemcy"),
+        ("DK", 51.16, 10.45, "Niemcy"),
+        ("DM", 51.16, 10.45, "Niemcy"),
+        ("DO", 51.16, 10.45, "Niemcy"),
+        ("OK", 49.82, 15.47, "Czechy"),
+        ("OL", 49.82, 15.47, "Czechy"),
+        ("OM", 48.67, 19.70, "Słowacja"),
+        ("OE", 47.52, 14.55, "Austria"),
+        ("HB", 46.82, 8.23, "Szwajcaria"),
+        ("PA", 52.13, 5.29, "Holandia"),
+        ("PB", 52.13, 5.29, "Holandia"),
+        ("PC", 52.13, 5.29, "Holandia"),
+        ("PD", 52.13, 5.29, "Holandia"),
+        ("PE", 52.13, 5.29, "Holandia"),
+        ("PH", 52.13, 5.29, "Holandia"),
+        ("ON", 50.50, 4.47, "Belgia"),
+        ("OO", 50.50, 4.47, "Belgia"),
+        ("LX", 49.82, 6.13, "Luksemburg"),
+        ("EA", 40.46, -3.75, "Hiszpania"),
+        ("EB", 40.46, -3.75, "Hiszpania"),
+        ("EC", 40.46, -3.75, "Hiszpania"),
+        ("CT", 39.40, -8.22, "Portugalia"),
+        ("SM", 60.13, 18.64, "Szwecja"),
+        ("SA", 60.13, 18.64, "Szwecja"),
+        ("LA", 60.47, 8.47, "Norwegia"),
+        ("LB", 60.47, 8.47, "Norwegia"),
+        ("OH", 61.92, 25.75, "Finlandia"),
+        ("OZ", 56.26, 9.50, "Dania"),
+        ("OU", 56.26, 9.50, "Dania"),
+        ("HA", 47.16, 19.50, "Węgry"),
+        ("HG", 47.16, 19.50, "Węgry"),
+        ("YO", 45.94, 24.97, "Rumunia"),
+        ("LZ", 42.73, 25.49, "Bułgaria"),
+        ("9A", 45.10, 15.20, "Chorwacja"),
+        ("S5", 46.15, 14.99, "Słowenia"),
+        ("YU", 44.02, 21.01, "Serbia"),
+        ("SV", 39.07, 21.82, "Grecja"),
+        ("LY", 55.17, 23.88, "Litwa"),
+        ("YL", 56.88, 24.60, "Łotwa"),
+        ("ES", 58.60, 25.01, "Estonia"),
+        ("UR", 48.38, 31.17, "Ukraina"),
+        ("US", 48.38, 31.17, "Ukraina"),
+        ("UT", 48.38, 31.17, "Ukraina"),
+        ("UW", 48.38, 31.17, "Ukraina"),
+        ("UX", 48.38, 31.17, "Ukraina"),
+        ("UY", 48.38, 31.17, "Ukraina"),
+        ("EU", 53.71, 27.95, "Białoruś"),
+        ("EW", 53.71, 27.95, "Białoruś"),
+        ("UA", 55.75, 37.62, "Rosja"),
+        ("RA", 55.75, 37.62, "Rosja"),
+        ("RN", 55.75, 37.62, "Rosja"),
+        ("RU", 55.75, 37.62, "Rosja"),
+        ("RV", 55.75, 37.62, "Rosja"),
+        ("RW", 55.75, 37.62, "Rosja"),
+        ("EI", 53.14, -7.69, "Irlandia"),
+        ("GM", 56.49, -4.20, "Szkocja"),
+        ("GW", 52.13, -3.78, "Walia"),
+        ("2E", 52.35, -1.17, "Wielka Brytania"),
+        ("TA", 38.96, 35.24, "Turcja"),
+        ("4X", 31.05, 34.85, "Izrael"),
+        ("IZ", 41.87, 12.57, "Włochy"),
+        ("IU", 41.87, 12.57, "Włochy"),
+        ("IK", 41.87, 12.57, "Włochy"),
+        ("IW", 41.87, 12.57, "Włochy"),
+        // World
+        ("VE", 56.13, -106.35, "Kanada"),
+        ("VA", 56.13, -106.35, "Kanada"),
+        ("JA", 36.20, 138.25, "Japonia"),
+        ("JH", 36.20, 138.25, "Japonia"),
+        ("JR", 36.20, 138.25, "Japonia"),
+        ("JF", 36.20, 138.25, "Japonia"),
+        ("JG", 36.20, 138.25, "Japonia"),
+        ("JI", 36.20, 138.25, "Japonia"),
+        ("JJ", 36.20, 138.25, "Japonia"),
+        ("JK", 36.20, 138.25, "Japonia"),
+        ("JL", 36.20, 138.25, "Japonia"),
+        ("JM", 36.20, 138.25, "Japonia"),
+        ("JN", 36.20, 138.25, "Japonia"),
+        ("JO", 36.20, 138.25, "Japonia"),
+        ("JP", 36.20, 138.25, "Japonia"),
+        ("JQ", 36.20, 138.25, "Japonia"),
+        ("JS", 36.20, 138.25, "Japonia"),
+        ("PY", -14.24, -51.93, "Brazylia"),
+        ("LU", -38.42, -63.62, "Argentyna"),
+        ("VK", -25.27, 133.78, "Australia"),
+        ("ZL", -40.90, 174.89, "Nowa Zelandia"),
+        ("ZS", -30.56, 22.94, "RPA"),
+        ("VU", 20.59, 78.96, "Indie"),
+        ("BY", 35.86, 104.20, "Chiny"),
+        ("BG", 35.86, 104.20, "Chiny"),
+        ("HL", 35.91, 127.77, "Korea Płd."),
+        // 1-char ITU allocations (matched last!)
+        ("G", 52.35, -1.17, "Wielka Brytania"),
+        ("M", 52.35, -1.17, "Wielka Brytania"),
+        ("F", 46.23, 2.21, "Francja"),
+        ("I", 41.87, 12.57, "Włochy"),
+        ("W", 39.83, -98.58, "USA"),
+        ("K", 39.83, -98.58, "USA"),
+        ("N", 39.83, -98.58, "USA"),
+    ];
+
+    for &(pfx, lat, lon, country) in PREFIXES {
+        if base.starts_with(pfx) {
+            // For 1-letter prefixes (G/M/F/I/W/K/N), require next char to be a digit
+            if pfx.len() == 1 {
+                if base.as_bytes().get(1).map(|b| b.is_ascii_digit()).unwrap_or(false) {
+                    return Some((lat, lon, country));
+                }
+            } else {
+                return Some((lat, lon, country));
+            }
         }
     }
     None
@@ -520,5 +740,18 @@ mod tests {
         assert!(extract_maidenhead_from_text("SP3ABC DL1XYZ RR73").is_none());
         let (_, _, g) = extract_maidenhead_from_text("CQ SP3ABC JO82").unwrap();
         assert_eq!(g, "JO82");
+
+        // RTTY callsign-only DXCC fallback + RTTY with Maidenhead grid!
+        let rtty_grid = DigitalMessage::with_meta("RTTY", Some("SP9MDR".into()), None, "CQ DE SP9MDR JO90 K", None);
+        let pos_grid = parse_position_from_message(&rtty_grid).expect("RTTY grid fix");
+        assert_eq!(pos_grid.callsign, "SP9MDR");
+        assert!(!pos_grid.is_approx);
+        assert_eq!(pos_grid.grid.as_deref(), Some("JO90"));
+
+        let rtty_dxcc = DigitalMessage::with_meta("RTTY", Some("DL1XYZ".into()), None, "CQ TEST DE DL1XYZ K", None);
+        let pos_dxcc = parse_position_from_message(&rtty_dxcc).expect("RTTY DXCC fallback fix");
+        assert_eq!(pos_dxcc.callsign, "DL1XYZ");
+        assert!(pos_dxcc.is_approx);
+        assert!(pos_dxcc.comment.contains("Niemcy"));
     }
 }

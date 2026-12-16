@@ -471,6 +471,9 @@
           <button class="mob-pill" data-mode="cw">CW</button>
           <button class="mob-pill" data-mode="m17">M17</button>
           <button class="mob-pill" data-mode="ft8">FT8</button>
+          <button class="mob-pill" data-mode="ft4">FT4</button>
+          <button class="mob-pill" data-mode="rtty">RTTY</button>
+          <button class="mob-pill" data-mode="sstv">SSTV</button>
           <button class="mob-pill" data-mode="adsb">ADS-B</button>
         </div>
 
@@ -547,6 +550,36 @@
           </div>
         </div>
         <div id="td-output" class="td-output" aria-live="polite"></div>
+      </section>
+
+      <!-- LIVE SSTV IMAGE DECODER & GALLERY (Auto-shown in SSTV mode: Martin, Scottie, Robot, PD120 / ISS) -->
+      <section id="sstv-viewer-bar" class="broadcast-bar sstv-viewer-bar hidden">
+        <div class="td-header">
+          <div class="td-title-wrap">
+            <svg class="ico"><use href="#i-radio"/></svg>
+            <span class="pill pill-accent" id="sstv-mode-badge">SSTV</span>
+            <strong>Dekoder Obrazów SSTV</strong>
+            <span class="pill" id="sstv-count-pill">0 obrazów</span>
+            <span class="mode-desc" id="sstv-status-text">Nasłuchiwanie nagłówka VIS (Martin / Scottie / Robot / PD120)...</span>
+          </div>
+          <div class="td-actions">
+            <button id="btn-sstv-tune-20m" class="btn btn-sm" title="20m HF SSTV (USB)">14.230 HF</button>
+            <button id="btn-sstv-tune-iss" class="btn btn-sm" title="ISS 2m SSTV (NFM)">145.800 ISS</button>
+            <a id="btn-sstv-download" class="btn btn-sm btn-primary hidden" download="mandarinsdr-sstv.png"><svg class="ico"><use href="#i-save"/></svg> Pobierz PNG</a>
+            <button id="btn-sstv-clear" class="btn btn-sm" title="Wyczyść galerię SSTV"><svg class="ico"><use href="#i-trash"/></svg> Wyczyść</button>
+          </div>
+        </div>
+        <div id="sstv-progress-wrap" class="sstv-progress-wrap hidden">
+          <div id="sstv-progress-fill" class="sstv-progress-fill" style="width:0%"></div>
+        </div>
+        <div class="sstv-stage">
+          <div class="sstv-preview-box" id="sstv-preview-box">
+            <div id="sstv-empty-hint" class="td-placeholder">Brak odebranych obrazów SSTV. Nastrój np. 14.230 MHz (HF USB) lub 145.800 MHz (ISS FM) — po wykryciu sygnału VIS obraz pojawi się tutaj automatycznie.</div>
+            <img id="sstv-main-img" class="sstv-main-img hidden" alt="Odebrany obraz SSTV" />
+            <div id="sstv-main-meta" class="sstv-main-meta hidden"></div>
+          </div>
+          <div id="sstv-gallery-strip" class="sstv-gallery-strip"></div>
+        </div>
       </section>
 
       <!-- 3-COLUMN CONTROL DECK (Always shown on Desktop; expandable drawer on Mobile!) -->
@@ -738,7 +771,10 @@
               <span class="pill pill-accent" id="map-dx-pill">Rekord DX: —</span>
             </div>
             <div class="map-quick-btns">
-              <button id="btn-map-tune-aprs" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-radio"/></svg> 2m APRS (144.800)</button>
+              <button id="btn-map-tune-aprs" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-radio"/></svg> 2m APRS</button>
+              <button id="btn-map-tune-ft8" class="btn btn-sm" title="20m FT8 (14.074 MHz USB)">FT8</button>
+              <button id="btn-map-tune-ft4" class="btn btn-sm" title="20m FT4 (14.080 MHz USB)">FT4</button>
+              <button id="btn-map-tune-rtty" class="btn btn-sm" title="20m RTTY (14.085 MHz USB)">RTTY</button>
               <button id="btn-map-center" class="btn btn-sm" title="Wyśrodkuj na QTH"><svg class="ico"><use href="#i-crosshair"/></svg></button>
             </div>
           </div>
@@ -789,14 +825,15 @@
                 <select id="map-proto-filter" class="compact-sel">
                   <option value="all">Wszystkie</option>
                   <option value="APRS">APRS (2m)</option>
-                  <option value="FT8">FT8 / WSPR</option>
+                  <option value="FT8">FT8 / FT4 / WSPR</option>
+                  <option value="RTTY">RTTY</option>
                   <option value="M17">M17 / Digi</option>
                 </select>
                 <button id="btn-map-clear" class="btn btn-icon btn-sm hidden" title="Wyczyść mapę (Admin)"><svg class="ico"><use href="#i-trash"/></svg></button>
               </div>
             </div>
             <div id="map-stations-list" class="scan-list map-scan-list">
-              <div class="mode-desc">Nastrój pasmo 2m APRS (144.800 MHz), FT8, WSPR, PSK31 lub M17 — odebrane stacje z lokalizacją pojawią się tutaj wraz z dystansem w km.</div>
+              <div class="mode-desc">Nastrój pasmo 2m APRS (144.800 MHz), FT8, FT4, RTTY, WSPR, PSK31 lub M17 — odebrane stacje z lokalizacją pojawią się tutaj wraz z dystansem w km.</div>
             </div>
           </div>
         </aside>

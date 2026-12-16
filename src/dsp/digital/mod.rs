@@ -1,10 +1,12 @@
 pub mod dmr;
 pub mod dstar;
 pub mod external;
+pub mod ftx;
 pub mod m17;
 pub mod native;
 pub mod nxdn;
 pub mod p25;
+pub mod sstv;
 pub mod voice_common;
 pub mod ysf;
 
@@ -96,6 +98,10 @@ pub struct DigitalEngine {
     ysf: ysf::YsfDecoder,
     m17: m17::M17VoiceDecoder,
     dstar: dstar::DStarDecoder,
+    ft8: ftx::FtxDecoder,
+    ft4: ftx::FtxDecoder,
+    sstv: sstv::SstvNativeDecoder,
+    pending_sstv: Vec<sstv::SstvOutput>,
     ext_bridge: external::ExternalDecoderBridge,
     status_emitted: bool,
 }
@@ -119,6 +125,10 @@ impl DigitalEngine {
             ysf: ysf::YsfDecoder::new(),
             m17: m17::M17VoiceDecoder::new(),
             dstar: dstar::DStarDecoder::new(),
+            ft8: ftx::FtxDecoder::new(ftx::FtxKind::Ft8),
+            ft4: ftx::FtxDecoder::new(ftx::FtxKind::Ft4),
+            sstv: sstv::SstvNativeDecoder::new(),
+            pending_sstv: Vec::new(),
             ext_bridge: external::ExternalDecoderBridge::new(),
             status_emitted: false,
         }
@@ -127,14 +137,22 @@ impl DigitalEngine {
     pub fn notify_tune_freq(&mut self, freq_hz: u64) {
         if self.last_freq_hz != 0 && (freq_hz as i64 - self.last_freq_hz as i64).abs() > 40_000 {
             self.rds.reset();
+            self.rtty.reset();
             self.dmr.reset();
             self.p25.reset();
             self.nxdn.reset();
             self.ysf.reset();
             self.m17.reset();
             self.dstar.reset();
+            self.ft8.reset();
+            self.ft4.reset();
+            self.sstv.reset();
         }
         self.last_freq_hz = freq_hz;
+    }
+
+    pub fn take_sstv_updates(&mut self) -> Vec<sstv::SstvOutput> {
+        std::mem::take(&mut self.pending_sstv)
     }
 
     pub fn is_voice_synced(&self, mode: DemodMode) -> bool {
@@ -145,6 +163,7 @@ impl DigitalEngine {
             DemodMode::Ysf => self.ysf.is_synced(),
             DemodMode::M17 => self.m17.is_synced(),
             DemodMode::DStar => self.dstar.is_synced(),
+            DemodMode::Sstv => self.sstv.is_receiving(),
             _ => false,
         }
     }
@@ -257,6 +276,16 @@ impl DigitalEngine {
             }
             DemodMode::Aprs => {
                 self.aprs.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::Ft8 => {
+                self.ft8.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::Ft4 => {
+                self.ft4.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::Sstv => {
+                let updates = self.sstv.process(&demod.audio_f32, self.last_freq_hz);
+                self.pending_sstv.extend(updates);
             }
             DemodMode::Tetra => {
                 self.tetra.process(baseband_iq, demod.s_meter_db, &mut msgs);

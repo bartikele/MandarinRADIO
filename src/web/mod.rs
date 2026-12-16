@@ -31,7 +31,11 @@ use crate::driver_win::{
 use crate::dsp::{
     ddc::DigitalDownConverter,
     demod::{ChannelParams, Demodulator},
-    digital::{external::probe_all_decoders, DigitalEngine, DigitalMessage},
+    digital::{
+        external::probe_all_decoders,
+        sstv::{SstvDecodedImage, SstvOutput},
+        DigitalEngine, DigitalMessage,
+    },
     tone::{CTCSS_TONES, DCS_CODES},
     IQ_LUT,
 };
@@ -181,6 +185,7 @@ pub struct AppState {
     pub broadcast_store: Arc<BroadcastStore>,
     pub logos: Arc<StationLogoManager>,
     pub map_store: Arc<MapStore>,
+    pub sstv_gallery: Arc<RwLock<Vec<SstvDecodedImage>>>,
     pub receiver_state: Arc<RwLock<SharedReceiverState>>,
     pub receiver_dirty: Arc<std::sync::atomic::AtomicBool>,
     pub next_client_id: Arc<std::sync::atomic::AtomicU64>,
@@ -232,9 +237,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/dab/probe", post(api_dab_probe))
         .route("/api/dab/icon/{sid}", get(api_dab_icon))
         .route("/api/station/logo", get(api_station_logo))
-        // RF & Amateur Radio Map (APRS 2m, Maidenhead QTH, Distance/Bearing)
+        // RF & Amateur Radio Map (APRS 2m, FT8/FT4, RTTY, Maidenhead QTH, Distance/Bearing)
         .route("/api/map/stations", get(api_map_stations).delete(api_map_clear))
         .route("/api/map/qth", post(api_map_set_qth))
+        // SSTV Decoded Image Gallery
+        .route("/api/sstv/images", get(api_sstv_list).delete(api_sstv_clear))
         // Built-in rtl_tcp Relay Server (Share local RTL-SDR to other PCs over LAN)
         .route("/api/rtltcp/status", get(api_rtltcp_status))
         .route("/api/rtltcp/config", post(api_rtltcp_config))
@@ -987,6 +994,19 @@ async fn api_map_clear(State(state): State<AppState>, headers: HeaderMap) -> Res
     Json(serde_json::json!({ "ok": true, "message": "Wyczyszczono historię stacji na mapie." })).into_response()
 }
 
+async fn api_sstv_list(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let images = state.sstv_gallery.read().clone();
+    Json(serde_json::json!({ "images": images }))
+}
+
+async fn api_sstv_clear(State(state): State<AppState>) -> Json<serde_json::Value> {
+    state.sstv_gallery.write().clear();
+    let _ = state.broadcast_store.events_tx.send(serde_json::json!({
+        "type": "sstv_cleared",
+    }));
+    Json(serde_json::json!({ "ok": true }))
+}
+
 // ---- Built-in rtl_tcp Relay Server API ----
 
 async fn api_rtltcp_status(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -1299,6 +1319,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let dsp_store = state.broadcast_store.clone();
     let dsp_logos = state.logos.clone();
     let dsp_map = state.map_store.clone();
+    let dsp_sstv = state.sstv_gallery.clone();
     let dsp_rtltcp_flag = state.rtltcp_server.active_flag();
     let dsp_out_tx = out_tx.clone();
     let dsp_task = tokio::spawn(async move {
@@ -1595,13 +1616,59 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             );
 
             for msg in dig_msgs {
-                // Automatically extract geographic coordinates (APRS / Maidenhead QTH) and plot on map!
+                // Automatically extract geographic coordinates (APRS / FT8 / FT4 / RTTY / Maidenhead QTH) and plot on map!
                 dsp_map.ingest_digital_message(&msg, params.tune_freq_hz, &dsp_store.events_tx);
                 let payload = serde_json::json!({
                     "type": "digital",
                     "message": msg,
                 });
                 let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+            }
+
+            // Stream live SSTV VIS/progress status and completed PNG images!
+            if params.mode == DemodMode::Sstv {
+                for ev in digital.take_sstv_updates() {
+                    match ev {
+                        SstvOutput::Status(st) => {
+                            let payload = serde_json::json!({
+                                "type": "sstv_status",
+                                "status": st,
+                            });
+                            let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+                        }
+                        SstvOutput::Image(img) => {
+                            {
+                                let mut g = dsp_sstv.write();
+                                g.insert(0, img.clone());
+                                if g.len() > 12 {
+                                    g.truncate(12);
+                                }
+                            }
+                            let _ = dsp_store.events_tx.send(serde_json::json!({
+                                "type": "sstv_image",
+                                "image": img,
+                            }));
+                            let log_payload = serde_json::json!({
+                                "type": "digital",
+                                "message": DigitalMessage::with_meta(
+                                    "SSTV",
+                                    Some(img.mode_name.clone()),
+                                    None,
+                                    format!(
+                                        "Odebrano obraz {} ({}×{}, sync {}%) @ {:.3} MHz",
+                                        img.mode_name,
+                                        img.width,
+                                        img.height,
+                                        img.quality_pct,
+                                        img.freq_hz as f64 / 1e6
+                                    ),
+                                    None,
+                                ),
+                            });
+                            let _ = dsp_out_tx.try_send(Message::Text(log_payload.to_string().into()));
+                        }
+                    }
+                }
             }
 
             // Push live structured RDS card updates whenever RDS changes
@@ -1689,8 +1756,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     {
                         let mut p = state.receiver_state.write();
                         p.mode = mode;
-                        p.low_cut_hz = low_cut_hz.unwrap_or(spec.default_low_cut);
-                        p.high_cut_hz = high_cut_hz.unwrap_or(spec.default_high_cut);
+                        let (def_lo, def_hi) = if mode == DemodMode::Sstv && p.tune_freq_hz >= 30_000_000 {
+                            (-6_250.0, 6_250.0) // VHF/UHF ISS SSTV uses NFM!
+                        } else {
+                            (spec.default_low_cut, spec.default_high_cut)
+                        };
+                        p.low_cut_hz = low_cut_hz.unwrap_or(def_lo);
+                        p.high_cut_hz = high_cut_hz.unwrap_or(def_hi);
                     }
                     state.notify_receiver_changed(client_id);
                 }

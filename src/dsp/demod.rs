@@ -369,6 +369,26 @@ impl Demodulator {
                 pll_locked = self.sam_lock_avg > 0.72;
             }
 
+            DemodMode::Sstv => {
+                // Auto HF USB (< 30 MHz, e.g. 14.230 MHz) vs VHF/UHF NFM (>= 30 MHz, e.g. ISS 145.800 MHz)!
+                if params.tune_freq_hz >= 30_000_000 {
+                    for &c in iq {
+                        let prod = c * self.prev_iq.conj();
+                        self.prev_iq = c;
+                        let raw = fast_atan2(prod.im, prod.re) * 0.55;
+                        audio_f32.push(self.nfm_deemph.process(raw));
+                    }
+                } else {
+                    for &c in iq {
+                        let mut s = c.re * 2.5;
+                        if params.agc_enabled {
+                            s = self.agc.process(s);
+                        }
+                        audio_f32.push(s);
+                    }
+                }
+            }
+
             DemodMode::Lsb
             | DemodMode::Usb
             | DemodMode::Cw
@@ -377,6 +397,7 @@ impl Demodulator {
             | DemodMode::Rtty
             | DemodMode::Psk31
             | DemodMode::Ft8
+            | DemodMode::Ft4
             | DemodMode::Wspr
             | DemodMode::FreeDv
             | DemodMode::RadeL
@@ -386,7 +407,10 @@ impl Demodulator {
             | DemodMode::Dab
             | DemodMode::Adsb => {
                 let use_agc = params.agc_enabled
-                    && !matches!(params.mode, DemodMode::Data | DemodMode::Dig | DemodMode::Ft8 | DemodMode::Wspr);
+                    && !matches!(
+                        params.mode,
+                        DemodMode::Data | DemodMode::Dig | DemodMode::Ft8 | DemodMode::Ft4 | DemodMode::Wspr
+                    );
                 for &c in iq {
                     let mut s = c.re * 2.5;
                     if use_agc {

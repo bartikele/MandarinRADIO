@@ -900,6 +900,8 @@ pub struct RttyDecoder {
     cur_byte: u8,
     figs: bool,
     line_buf: String,
+    context_buf: String,
+    idle_samples: u32,
 }
 
 impl RttyDecoder {
@@ -918,13 +920,45 @@ impl RttyDecoder {
             cur_byte: 0,
             figs: false,
             line_buf: String::new(),
+            context_buf: String::new(),
+            idle_samples: 0,
         }
+    }
+
+    pub fn reset(&mut self) {
+        self.state = 0;
+        self.timer = 0.0;
+        self.figs = false;
+        self.line_buf.clear();
+        self.context_buf.clear();
+        self.idle_samples = 0;
+    }
+
+    fn flush_line(&mut self, out: &mut Vec<DigitalMessage>) {
+        let txt = self.line_buf.trim().to_string();
+        self.line_buf.clear();
+        if txt.len() < 2 {
+            return;
+        }
+        // Keep rolling context window so callsign ("DE SP9ABC") and grid ("JO90") split across
+        // adjacent lines still pair up cleanly for live map plotting!
+        if !self.context_buf.is_empty() {
+            self.context_buf.push(' ');
+        }
+        self.context_buf.push_str(&txt);
+        if self.context_buf.len() > 140 {
+            let trim_at = self.context_buf.len() - 140;
+            self.context_buf.drain(0..trim_at);
+        }
+        let src = extract_rtty_callsign(&self.context_buf);
+        out.push(DigitalMessage::with_meta("RTTY", src, None, txt, None));
     }
 
     pub fn process(&mut self, audio: &[f32], out: &mut Vec<DigitalMessage>) {
         // Standard amateur RTTY audio tones: Mark 2125 Hz, Space 2295 Hz (170 Hz shift)
         let m_step = TAU * 2125.0 / self.sample_rate;
         let s_step = TAU * 2295.0 / self.sample_rate;
+        let idle_flush_limit = (self.sample_rate * 1.2) as u32;
 
         for &x in audio {
             let (ms, mc) = self.mark_phase.sin_cos();
@@ -947,6 +981,13 @@ impl RttyDecoder {
                     self.state = 1;
                     self.timer = self.bit_samples * 1.5;
                     self.cur_byte = 0;
+                    self.idle_samples = 0;
+                } else if !self.line_buf.is_empty() {
+                    self.idle_samples += 1;
+                    if self.idle_samples >= idle_flush_limit {
+                        self.idle_samples = 0;
+                        self.flush_line(out);
+                    }
                 }
             } else {
                 self.timer -= 1.0;
@@ -969,12 +1010,8 @@ impl RttyDecoder {
                                     } else {
                                         BAUDOT_LTRS[code as usize]
                                     };
-                                    if ch == '\n' || ch == '\r' || self.line_buf.len() >= 40 {
-                                        let txt = self.line_buf.trim().to_string();
-                                        self.line_buf.clear();
-                                        if txt.len() >= 2 {
-                                            out.push(DigitalMessage::decode("RTTY", txt));
-                                        }
+                                    if ch == '\n' || ch == '\r' || self.line_buf.len() >= 48 {
+                                        self.flush_line(out);
                                     } else if ch != '\0' {
                                         self.line_buf.push(ch);
                                     }
@@ -987,6 +1024,34 @@ impl RttyDecoder {
             }
         }
     }
+}
+
+/// Extracts transmitting amateur callsign from RTTY text (preferring token right after `DE` or `CQ`).
+fn extract_rtty_callsign(text: &str) -> Option<String> {
+    let toks: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '/')
+        .filter(|t| !t.is_empty())
+        .collect();
+    let is_call = |t: &str| {
+        (3..=10).contains(&t.len())
+            && t.chars().any(|c| c.is_ascii_digit())
+            && t.chars().any(|c| c.is_ascii_alphabetic())
+            && !t.eq_ignore_ascii_case("RTTY")
+            && !t.eq_ignore_ascii_case("599")
+            && crate::map::maidenhead_to_lat_lon(t).is_none()
+    };
+    // Prefer the most recent "DE <CALL>" occurrence in rolling context!
+    for w in toks.windows(2).rev() {
+        if w[0].eq_ignore_ascii_case("DE") && is_call(w[1]) {
+            return Some(w[1].to_ascii_uppercase());
+        }
+    }
+    for w in toks.windows(2).rev() {
+        if w[0].eq_ignore_ascii_case("CQ") && is_call(w[1]) {
+            return Some(w[1].to_ascii_uppercase());
+        }
+    }
+    toks.iter().rev().find(|&&t| is_call(t)).map(|t| t.to_ascii_uppercase())
 }
 
 // ============================================================================

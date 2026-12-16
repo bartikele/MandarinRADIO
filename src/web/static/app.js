@@ -42,6 +42,9 @@
     mapQth: { lat: null, lon: null, name: 'MandarinSDR QTH', grid: null },
     mapStations: [],
     mapFilter: 'all',
+    sstvImages: [],
+    sstvActiveId: null,
+    sstvLoaded: false,
     mapPickMode: false,
     leafletMap: null,
     leafletLayer: null,
@@ -448,8 +451,10 @@
     dig: { stream: true, title: 'Dekoder tekstu — DIG', placeholder: 'Odbiór cyfrowych transmisji tekstowych...' },
     aprs: { stream: false, title: 'Odbiór pakietów i tekstu — APRS 2m', placeholder: 'Nasłuchiwanie APRS (144.800 MHz, 1200 baud AFSK) — odebrane znaki, trasy i wiadomości tekstowe pojawią się tutaj...' },
     pocsag: { stream: false, title: 'Odbiór wiadomości — POCSAG Pager', placeholder: 'Nasłuchiwanie POCSAG (512/1200/2400 baud) — odebrane wiadomości pagerowe (RIC + tekst) pojawią się tutaj...' },
-    ft8: { stream: false, title: 'Odbiór komunikatów — FT8', placeholder: 'Nasłuchiwanie ramek FT8 (cykle 15 s) — odebrane znaki, raporty SNR i lokatory pojawią się tutaj...' },
+    ft8: { stream: false, title: 'Odbiór komunikatów — FT8 (15 s + Mapa QTH)', placeholder: 'Nasłuchiwanie ramek FT8 (cykle UTC 15 s) — odebrane znaki, raporty SNR i lokatory pojawią się tutaj oraz na Mapie...' },
+    ft4: { stream: false, title: 'Odbiór komunikatów — FT4 (7.5 s + Mapa QTH)', placeholder: 'Nasłuchiwanie ramek FT4 (cykle UTC 7.5 s) — odebrane znaki, raporty SNR i lokatory pojawią się tutaj oraz na Mapie...' },
     wspr: { stream: false, title: 'Odbiór beaconów — WSPR', placeholder: 'Nasłuchiwanie WSPR (cykle 2 min) — odebrane stacje i lokatory pojawią się tutaj...' },
+    sstv: { stream: false, title: 'Log odbioru — SSTV', placeholder: 'Nasłuchiwanie nagłówków VIS (Martin / Scottie / Robot / PD120) — odebrane obrazy wyświetlą się w oknie SSTV powyżej...' },
     adsb: { stream: false, title: 'Odbiór ramek — ADS-B (1090 MHz)', placeholder: 'Nasłuchiwanie ADS-B 1090 MHz — odebrane ICAO, callsigny i dane lotu pojawią się tutaj...' },
     m17: { stream: false, title: 'Dane i znaki — M17', placeholder: 'Nasłuchiwanie M17 4FSK — znaki SRC/DST i metadane pojawią się tutaj...' },
     dmr: { stream: false, title: 'Ramki i metadane — DMR', placeholder: 'Nasłuchiwanie DMR 4FSK — Color Code, szczelina (TS1/TS2), TalkGroup i ID pojawią się tutaj...' },
@@ -576,6 +581,7 @@
     $('fm-broadcast-bar').classList.toggle('hidden', !isFmBand);
     $('dab-ensemble-bar').classList.toggle('hidden', !isDabBand);
     updateTextDecoderBar();
+    updateSstvViewerBar();
 
     if (isDabBand && state.dabChannels.length) {
       const match = state.dabChannels.find(([_, cf]) => Math.abs(cf - f) <= 400_000);
@@ -1125,10 +1131,109 @@
     return dirs[Math.round(deg / 45) % 8];
   }
 
+  function updateSstvViewerBar() {
+    const bar = $('sstv-viewer-bar');
+    if (!bar) return;
+    const active = state.mode === 'sstv';
+    bar.classList.toggle('hidden', !active);
+    if (active && !state.sstvLoaded) {
+      loadSstvImages();
+    }
+    if (active) renderSstvGallery();
+  }
+
+  async function loadSstvImages() {
+    state.sstvLoaded = true;
+    try {
+      const r = await apiFetch('/api/sstv/images');
+      if (r.ok) {
+        const j = await r.json();
+        if (Array.isArray(j.images)) {
+          state.sstvImages = j.images;
+          if (!state.sstvActiveId && state.sstvImages.length) {
+            state.sstvActiveId = state.sstvImages[0].id;
+          }
+          renderSstvGallery();
+        }
+      }
+    } catch (_) {}
+  }
+
+  function handleSstvStatus(st) {
+    if (!st) return;
+    const badge = $('sstv-mode-badge');
+    const txt = $('sstv-status-text');
+    const wrap = $('sstv-progress-wrap');
+    const fill = $('sstv-progress-fill');
+    if (badge && st.mode_name) badge.textContent = st.mode_name;
+    if (txt && st.detail) txt.textContent = st.detail;
+    if (wrap && fill) {
+      const showProg = st.state === 'receiving' && st.progress_pct > 0;
+      wrap.classList.toggle('hidden', !showProg);
+      fill.style.width = `${Math.min(100, Math.max(0, st.progress_pct || 0))}%`;
+    }
+  }
+
+  function renderSstvGallery() {
+    const cnt = $('sstv-count-pill');
+    const empty = $('sstv-empty-hint');
+    const mainImg = $('sstv-main-img');
+    const mainMeta = $('sstv-main-meta');
+    const dlBtn = $('btn-sstv-download');
+    const strip = $('sstv-gallery-strip');
+    if (!cnt || !strip) return;
+
+    const n = state.sstvImages.length;
+    cnt.textContent = n === 1 ? '1 obraz' : `${n} obrazów`;
+    const active = state.sstvImages.find((x) => x.id === state.sstvActiveId) || state.sstvImages[0] || null;
+
+    if (!active) {
+      if (empty) empty.classList.remove('hidden');
+      if (mainImg) mainImg.classList.add('hidden');
+      if (mainMeta) mainMeta.classList.add('hidden');
+      if (dlBtn) dlBtn.classList.add('hidden');
+      strip.innerHTML = '';
+      return;
+    }
+
+    state.sstvActiveId = active.id;
+    if (empty) empty.classList.add('hidden');
+    if (mainImg) {
+      mainImg.src = active.png_data_url;
+      mainImg.classList.remove('hidden');
+    }
+    const ts = new Date(active.timestamp_ms || Date.now()).toLocaleTimeString('pl-PL', { hour12: false });
+    const fMhz = ((active.freq_hz || 0) / 1e6).toFixed(3);
+    if (mainMeta) {
+      mainMeta.textContent = `${active.mode_name} • ${active.width}×${active.height} • Sync ${active.quality_pct}% • ${fMhz} MHz • ${ts}`;
+      mainMeta.classList.remove('hidden');
+    }
+    if (dlBtn) {
+      dlBtn.href = active.png_data_url;
+      dlBtn.download = `mandarinsdr-${active.short_name || 'sstv'}-${fMhz}MHz.png`;
+      dlBtn.classList.remove('hidden');
+    }
+
+    strip.innerHTML = state.sstvImages.map((img) => {
+      const sel = img.id === active.id ? ' active' : '';
+      return `<button class="sstv-thumb${sel}" data-sstv-id="${escapeHtml(img.id)}" title="${escapeHtml(img.mode_name)} (${img.width}×${img.height})">
+        <img src="${img.png_data_url}" alt="${escapeHtml(img.mode_name)}" />
+        <span>${escapeHtml(img.mode_name)}</span>
+      </button>`;
+    }).join('');
+    strip.querySelectorAll('.sstv-thumb').forEach((btn) => {
+      btn.onclick = () => {
+        state.sstvActiveId = btn.dataset.sstvId;
+        renderSstvGallery();
+      };
+    });
+  }
+
   function protoColor(proto) {
     const p = (proto || '').toUpperCase();
     if (p === 'APRS') return '#0a84ff';
-    if (p === 'FT8' || p === 'WSPR') return '#30d158';
+    if (p === 'FT8' || p === 'FT4' || p === 'WSPR') return '#30d158';
+    if (p === 'RTTY') return '#ff9f0a';
     if (p === 'ADS-B') return '#ffd60a';
     return '#bf5af2';
   }
@@ -1146,8 +1251,9 @@
 
     const filtered = state.mapStations.filter((s) => {
       if (state.mapFilter === 'all') return true;
-      if (state.mapFilter === 'FT8') return s.protocol === 'FT8' || s.protocol === 'WSPR';
-      if (state.mapFilter === 'M17') return s.protocol !== 'APRS' && s.protocol !== 'FT8' && s.protocol !== 'WSPR';
+      if (state.mapFilter === 'FT8') return s.protocol === 'FT8' || s.protocol === 'FT4' || s.protocol === 'WSPR';
+      if (state.mapFilter === 'RTTY') return s.protocol === 'RTTY';
+      if (state.mapFilter === 'M17') return !['APRS', 'FT8', 'FT4', 'WSPR', 'RTTY'].includes(s.protocol);
       return s.protocol === state.mapFilter;
     });
 
@@ -1846,7 +1952,7 @@
 
   function renderDecoders(decoders) {
     state.decoders = decoders;
-    let html = `<div class="tool-row"><div><strong>Wbudowany silnik Rust DSP</strong><div class="tool-hint">WFM/RDS (240 kSPS + FEC), DAB/DAB+ (HE-AAC + MOT), DMR (4FSK + AMBE+2 mowa), FM (CTCSS + DCS), AM, SAM, SSB, CW, APRS 2m (Mapa), POCSAG, RTTY, PSK31, M17, ADS-B</div></div><span class="tool-ok">WBUDOWANY</span></div>`;
+    let html = `<div class="tool-row"><div><strong>Wbudowany silnik Rust DSP</strong><div class="tool-hint">WFM/RDS (240 kSPS + FEC), DAB/DAB+ (HE-AAC + MOT), DMR (BS/MS/DMO TS1/TS2 AMBE+2), P25 (IMBE), NXDN48/96 (AMBE+2), YSF (DN/VW), M17 (Codec2), D-STAR (AMBE), FT8 &amp; FT4 (Mapa), RTTY (Mapa), SSTV (Obrazy PNG), FM (CTCSS/DCS), APRS 2m (Mapa), POCSAG, PSK31, CW, ADS-B</div></div><span class="tool-ok">WBUDOWANY</span></div>`;
     for (const d of decoders) {
       html += `<div class="tool-row"><div><strong>${d.tool}</strong> — ${d.modes}<div class="tool-hint">${d.available ? d.resolved_path : d.install_hint}</div></div><span class="${d.available ? 'tool-ok' : 'tool-miss'}">${d.available ? 'GOTOWY' : 'OPCJONALNY'}</span></div>`;
     }
@@ -2060,7 +2166,7 @@
     if ($('excl-rtltcp-addr')) $('excl-rtltcp-addr').textContent = addr;
     if ($('excl-rtltcp-clients')) $('excl-rtltcp-clients').textContent = String(count);
 
-    for (const sel of ['.waterfall-section', '#mobile-player-card', '#sdr-control-deck', '#fm-broadcast-bar', '#dab-ensemble-bar', '#text-decoder-bar']) {
+    for (const sel of ['.waterfall-section', '#mobile-player-card', '#sdr-control-deck', '#fm-broadcast-bar', '#dab-ensemble-bar', '#text-decoder-bar', '#sstv-viewer-bar']) {
       const el = document.querySelector(sel);
       if (el) el.classList.toggle('websdr-paused', running);
     }
@@ -2384,6 +2490,17 @@
           if (msg.qth) state.mapQth = msg.qth;
           if (msg.stations) state.mapStations = msg.stations;
           if (state.activeView === 'map') renderMap();
+        } else if (msg.type === 'sstv_status' && msg.status) {
+          handleSstvStatus(msg.status);
+        } else if (msg.type === 'sstv_image' && msg.image) {
+          state.sstvImages.unshift(msg.image);
+          if (state.sstvImages.length > 12) state.sstvImages.length = 12;
+          state.sstvActiveId = msg.image.id;
+          renderSstvGallery();
+        } else if (msg.type === 'sstv_cleared') {
+          state.sstvImages = [];
+          state.sstvActiveId = null;
+          renderSstvGallery();
         } else if (msg.type === 'digital') {
           appendDigitalLog(msg.message);
         }
@@ -2524,11 +2641,40 @@
   };
   $('btn-mob-add-cur-fav').onclick = () => quickSaveChannel(null, state.tuneFreqHz, state.mode, null);
 
-  // ---- Wire Map Controls ----
+  // ---- Wire Map & SSTV Quick Controls ----
   $('btn-map-tune-aprs').onclick = () => {
     selectMode('aprs', { autoTune: false });
     setTuneFreq(144_800_000, true);
     appendDigitalLog({ protocol: 'APRS', kind: 'status', text: 'Nastrojono 144.800 MHz (2m APRS EU) — pakiety z lokalizacją pojawią się na Mapie.' });
+  };
+  if ($('btn-map-tune-ft8')) $('btn-map-tune-ft8').onclick = () => {
+    selectMode('ft8');
+    setTuneFreq(14_074_000, true);
+    appendDigitalLog({ protocol: 'FT8', kind: 'status', text: 'Nastrojono 14.074 MHz (20m FT8 USB) — stacje pojawią się na Mapie po cyklu 15 s.' });
+  };
+  if ($('btn-map-tune-ft4')) $('btn-map-tune-ft4').onclick = () => {
+    selectMode('ft4');
+    setTuneFreq(14_080_000, true);
+    appendDigitalLog({ protocol: 'FT4', kind: 'status', text: 'Nastrojono 14.080 MHz (20m FT4 USB) — stacje pojawią się na Mapie po cyklu 7.5 s.' });
+  };
+  if ($('btn-map-tune-rtty')) $('btn-map-tune-rtty').onclick = () => {
+    selectMode('rtty');
+    setTuneFreq(14_085_000, true);
+    appendDigitalLog({ protocol: 'RTTY', kind: 'status', text: 'Nastrojono 14.085 MHz (20m RTTY USB) — stacje z lokatorem lub znakiem pojawią się na Mapie.' });
+  };
+  if ($('btn-sstv-tune-20m')) $('btn-sstv-tune-20m').onclick = () => {
+    selectMode('sstv');
+    setTuneFreq(14_230_000, true);
+  };
+  if ($('btn-sstv-tune-iss')) $('btn-sstv-tune-iss').onclick = () => {
+    setTuneFreq(145_800_000, true);
+    selectMode('sstv');
+  };
+  if ($('btn-sstv-clear')) $('btn-sstv-clear').onclick = async () => {
+    try { await apiFetch('/api/sstv/images', { method: 'DELETE' }); } catch (_) {}
+    state.sstvImages = [];
+    state.sstvActiveId = null;
+    renderSstvGallery();
   };
   $('btn-map-center').onclick = () => {
     if (state.leafletMap && state.mapQth.lat != null && state.mapQth.lon != null) {
