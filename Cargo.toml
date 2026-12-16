@@ -1,6 +1,6 @@
 [package]
 name = "mandarinsdr"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "MandarinSDR — Turbo-optimized WebSDR server in Rust for RTL-SDR Blog V3 & V4 (Windows & Raspberry Pi 4)"
 
