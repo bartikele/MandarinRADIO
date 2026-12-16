@@ -70,7 +70,7 @@ if [[ -n "$DEB_FILE" ]]; then
 fi
 
 # 2. APT repository install (enables `sudo apt update && sudo apt upgrade` and `sudo mandarinsdr-ctl update`!)
-if [[ -z "$APT_URL" && "$DEFAULT_APT_URL" != "__MANDARINSDR_APT_URL__" ]]; then
+if [[ -z "$APT_URL" && "$DEFAULT_APT_URL" == http* ]]; then
     APT_URL="$DEFAULT_APT_URL"
 fi
 
