@@ -202,7 +202,7 @@ impl RtlSdrUsb {
             rtl_xtal_freq: DEF_RTL_XTAL_FREQ,
             tuner_xtal_freq: DEF_RTL_XTAL_FREQ,
             ppm: 0,
-            sample_rate: 2_048_000,
+            sample_rate: 2_400_000,
             center_freq_hz: 100_000_000,
             direct_sampling_mode: DirectSamplingMode::AutoHf,
             direct_sampling_hw: 0,

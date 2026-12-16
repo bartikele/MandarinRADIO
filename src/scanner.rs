@@ -298,7 +298,7 @@ async fn capture_avg_spectrum(
 
     let mut flushed = 0usize;
     let mut collected = 0usize;
-    let mut sample_rate = 2_048_000u32;
+    let mut sample_rate = 2_400_000u32;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(1400);
 
     while collected < num_blocks && tokio::time::Instant::now() < deadline {
@@ -398,7 +398,7 @@ pub async fn scan_fm_band(
     let tx = hw_cmd_tx.read().clone();
 
     if orig_rate < 1_900_000 {
-        let _ = tx.send(HardwareCommand::SetSampleRate(2_048_000)).await;
+        let _ = tx.send(HardwareCommand::SetSampleRate(2_400_000)).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
 
@@ -883,7 +883,7 @@ pub async fn scan_dab_band(
     let tx = hw_cmd_tx.read().clone();
 
     if orig_rate != 2_048_000 {
-        let _ = tx.send(HardwareCommand::SetSampleRate(2_048_000)).await;
+        let _ = tx.send(HardwareCommand::SetSampleRate(2_400_000)).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 

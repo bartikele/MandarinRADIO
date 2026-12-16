@@ -123,7 +123,7 @@ impl Default for RtlTcpServerStatus {
             clients: Vec::new(),
             client_stats: Vec::new(),
             tuning: RtlTcpTuning::default(),
-            current_sample_rate: 2_048_000,
+            current_sample_rate: 2_400_000,
             expected_mbps: 32.77,
             last_error: None,
         }

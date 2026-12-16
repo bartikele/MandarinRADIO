@@ -64,7 +64,7 @@ impl Default for SystemMetrics {
             cpu_temp_c: None,
             uptime_secs: 0,
             iq_throughput_mb_s: 0.0,
-            sample_rate: 2_048_000,
+            sample_rate: 2_400_000,
             blocks_per_sec: 0.0,
             dropped_blocks: 0,
             active_clients: 0,
