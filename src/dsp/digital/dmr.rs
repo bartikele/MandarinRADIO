@@ -249,6 +249,7 @@ struct FullLcInfo {
 struct SlotState {
     vocoder: Vocoder,
     active_until_sample: u64,
+    last_valid_voice_sample: u64,
     last_voice_log_sample: u64,
     frames_decoded: u64,
     color_code: Option<u8>,
@@ -262,6 +263,7 @@ impl SlotState {
         Self {
             vocoder,
             active_until_sample: 0,
+            last_valid_voice_sample: 0,
             last_voice_log_sample: 0,
             frames_decoded: 0,
             color_code: None,
@@ -333,6 +335,7 @@ impl DmrDecoder {
         for s in &mut self.slots {
             s.vocoder.reset();
             s.active_until_sample = 0;
+            s.last_valid_voice_sample = 0;
             s.last_lc = None;
             s.color_code = None;
         }
@@ -624,13 +627,14 @@ impl DmrDecoder {
             );
         }
 
-        // Gently adapt DC offset on embedded B..F frames using the 108 payload symbols (helps if slightly off-freq)
+        // Gently adapt DC offset on embedded B..F frames using interior payload symbols
+        // (skipping edge symbols 0..2 / 130..132 which can carry simplex DMO PA ramp transients)
         let dc = if burst.frame_in_superframe > 0 {
             let mut psum = 0.0f32;
-            for k in (0..54).chain(78..132) {
+            for k in (2..54).chain(78..130) {
                 psum += raw_syms[k];
             }
-            let payload_mean = psum / 108.0;
+            let payload_mean = psum / 104.0;
             burst.dc * 0.7 + payload_mean * 0.3
         } else {
             burst.dc
@@ -641,9 +645,11 @@ impl DmrDecoder {
         for k in 0..BURST_SYMS {
             let norm = (raw_syms[k] - dc) * burst.scale;
             syms[k] = norm;
-            energy += norm * norm;
+            if (2..130).contains(&k) {
+                energy += norm * norm;
+            }
         }
-        let rms = (energy / BURST_SYMS as f32).sqrt();
+        let rms = (energy / 128.0).sqrt();
         if rms < 0.7 || rms > 6.5 {
             return;
         }
@@ -701,7 +707,14 @@ impl DmrDecoder {
 
         let slot_idx = burst.slot_idx;
         let other = 1 - slot_idx;
-        if self.sample_idx > self.slots[other].active_until_sample {
+        // Switch active audio slot immediately to TS1/TS2 (including DMO Voice TS2!) if the other slot
+        // hasn't produced valid voice in the last 120 ms (2 bursts).
+        let other_has_recent_voice = self.slots[other].last_valid_voice_sample > 0
+            && self
+                .sample_idx
+                .saturating_sub(self.slots[other].last_valid_voice_sample)
+                < 5760;
+        if !other_has_recent_voice {
             self.active_slot = slot_idx;
         }
         let emit_audio = slot_idx == self.active_slot;
@@ -734,6 +747,7 @@ impl DmrDecoder {
         if valid_in_burst > 0 {
             let slot = &mut self.slots[slot_idx];
             slot.frames_decoded += valid_in_burst as u64;
+            slot.last_valid_voice_sample = self.sample_idx;
             self.last_sync_sample = self.sample_idx;
             if burst.frame_in_superframe == 0
                 && self.sample_idx.saturating_sub(slot.last_voice_log_sample) > 48_000 * 3
@@ -1043,5 +1057,84 @@ mod tests {
             "Decoded DMR AMBE+2 voice audio was silent/too quiet (peak={})",
             peak
         );
+    }
+
+    #[test]
+    fn test_dmr_dmo_voice_ts2_simplex_decode() {
+        // Simulate real Direct Mode (simplex) DMO Voice TS2 (0x7DFFD5F55D5F):
+        // 30 ms voice burst followed by 30 ms RF-OFF noise gap (Frame A + Frame B embedded)!
+        let mut enc = Vocoder::new(Rate::HalfRate3600x2450);
+        let mut ambe_dibits = [[0u8; 36]; 6];
+        for f in 0..6 {
+            let mut pcm = [0i16; FRAME_SAMPLES];
+            for n in 0..FRAME_SAMPLES {
+                let t = (f * FRAME_SAMPLES + n) as f32 / 8000.0;
+                pcm[n] = (11_000.0 * (2.0 * PI * 520.0 * t).sin()) as i16;
+            }
+            let wire9 = enc.encode_pcm(&pcm).expect("AMBE+2 encode");
+            for i in 0..36 {
+                ambe_dibits[f][i] = (wire9[i / 4] >> (6 - 2 * (i % 4))) & 3;
+            }
+        }
+
+        let dmo_ts2_sync = hex48_to_symbols(0x7DFFD5F55D5F);
+        let make_dmo_burst = |idx_base: usize, with_sync: bool| -> [f32; BURST_SYMS] {
+            let mut b = [0.0f32; BURST_SYMS];
+            for i in 0..36 {
+                b[i] = dibit_to_symbol(ambe_dibits[idx_base][i]);
+            }
+            for i in 0..18 {
+                b[36 + i] = dibit_to_symbol(ambe_dibits[idx_base + 1][i]);
+                b[78 + i] = dibit_to_symbol(ambe_dibits[idx_base + 1][18 + i]);
+            }
+            if with_sync {
+                b[54..78].copy_from_slice(&dmo_ts2_sync);
+            }
+            for i in 0..36 {
+                b[96 + i] = dibit_to_symbol(ambe_dibits[idx_base + 2][i]);
+            }
+            b
+        };
+
+        let mut tx_rrc = RrcFilter::new();
+        let mut stream = Vec::new();
+        for _ in 0..(100 * SAMPLES_PER_SYM) {
+            stream.push(tx_rrc.process(0.0));
+        }
+        // Frame A (with DMO Voice TS2 SYNC) + 30 ms OFF gap + Frame B (embedded without SYNC!)
+        for (cyc, with_sync) in [(0, true), (1, false)] {
+            let vb = make_dmo_burst(cyc * 3, with_sync);
+            for &sym in &vb {
+                stream.push(0.18 * tx_rrc.process(sym * 10.0) - 0.04);
+                for _ in 1..SAMPLES_PER_SYM {
+                    stream.push(0.18 * tx_rrc.process(0.0) - 0.04);
+                }
+            }
+            // 156 guard/OFF symbols (12 guard + 144 opposite DMO OFF slot = 32.5 ms)
+            for k in 0..(156 * SAMPLES_PER_SYM) {
+                let noise = if k % 3 == 0 { 0.45 } else { -0.45 };
+                stream.push(tx_rrc.process(noise * 0.1));
+            }
+        }
+        for _ in 0..(160 * SAMPLES_PER_SYM) {
+            stream.push(tx_rrc.process(0.0));
+        }
+
+        let mut dec = DmrDecoder::new();
+        let mut msgs = Vec::new();
+        let mut all_pcm = Vec::new();
+        for chunk in stream.chunks(1536) {
+            all_pcm.extend_from_slice(&dec.process(chunk, 1.0, &mut msgs));
+        }
+
+        assert!(dec.is_synced(), "DmrDecoder failed to lock on DMO Voice TS2!");
+        assert!(
+            dec.slots[1].frames_decoded >= 6,
+            "Expected >= 6 decoded AMBE+2 frames on DMO Voice TS2 (slot 1), got TS1={} TS2={}",
+            dec.slots[0].frames_decoded,
+            dec.slots[1].frames_decoded
+        );
+        let peak = all_pcm.iter().map(|&x| x.abs()).max().unwrap_or(0);
+        assert!(peak > 1500, "Decoded DMO Voice TS2 audio too quiet (peak={})", peak);
     }
 }

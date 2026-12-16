@@ -1637,7 +1637,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 if out.stereo_pilot {
                     flags |= 1 << 1;
                 }
-                if out.pll_locked || (params.mode == DemodMode::Dmr && digital.is_dmr_synced()) {
+                if out.pll_locked || digital.is_voice_synced(params.mode) {
                     flags |= 1 << 2;
                 }
                 frame.push(flags);

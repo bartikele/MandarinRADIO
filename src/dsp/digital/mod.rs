@@ -1,6 +1,12 @@
 pub mod dmr;
+pub mod dstar;
 pub mod external;
+pub mod m17;
 pub mod native;
+pub mod nxdn;
+pub mod p25;
+pub mod voice_common;
+pub mod ysf;
 
 use rustfft::num_complex::Complex32;
 use serde::{Deserialize, Serialize};
@@ -82,10 +88,14 @@ pub struct DigitalEngine {
     psk31: native::Psk31Decoder,
     pocsag: native::PocsagDecoder,
     aprs: native::AprsDecoder,
-    m17: native::M17Decoder,
     tetra: native::TetraAnalyzer,
     adsb: native::AdsbDecoder,
     dmr: dmr::DmrDecoder,
+    p25: p25::P25Decoder,
+    nxdn: nxdn::NxdnDecoder,
+    ysf: ysf::YsfDecoder,
+    m17: m17::M17VoiceDecoder,
+    dstar: dstar::DStarDecoder,
     ext_bridge: external::ExternalDecoderBridge,
     status_emitted: bool,
 }
@@ -101,10 +111,14 @@ impl DigitalEngine {
             psk31: native::Psk31Decoder::new(48_000.0),
             pocsag: native::PocsagDecoder::new(48_000.0, 1200.0),
             aprs: native::AprsDecoder::new(48_000.0),
-            m17: native::M17Decoder::new(48_000.0),
             tetra: native::TetraAnalyzer::new(48_000.0),
             adsb: native::AdsbDecoder::new(),
             dmr: dmr::DmrDecoder::new(),
+            p25: p25::P25Decoder::new(),
+            nxdn: nxdn::NxdnDecoder::new(),
+            ysf: ysf::YsfDecoder::new(),
+            m17: m17::M17VoiceDecoder::new(),
+            dstar: dstar::DStarDecoder::new(),
             ext_bridge: external::ExternalDecoderBridge::new(),
             status_emitted: false,
         }
@@ -114,12 +128,25 @@ impl DigitalEngine {
         if self.last_freq_hz != 0 && (freq_hz as i64 - self.last_freq_hz as i64).abs() > 40_000 {
             self.rds.reset();
             self.dmr.reset();
+            self.p25.reset();
+            self.nxdn.reset();
+            self.ysf.reset();
+            self.m17.reset();
+            self.dstar.reset();
         }
         self.last_freq_hz = freq_hz;
     }
 
-    pub fn is_dmr_synced(&self) -> bool {
-        self.dmr.is_synced()
+    pub fn is_voice_synced(&self, mode: DemodMode) -> bool {
+        match mode {
+            DemodMode::Dmr => self.dmr.is_synced(),
+            DemodMode::P25 => self.p25.is_synced(),
+            DemodMode::Nxdn => self.nxdn.is_synced(),
+            DemodMode::Ysf => self.ysf.is_synced(),
+            DemodMode::M17 => self.m17.is_synced(),
+            DemodMode::DStar => self.dstar.is_synced(),
+            _ => false,
+        }
     }
 
     pub fn take_rds_update(&mut self, stereo: bool) -> Option<native::RdsSnapshot> {
@@ -201,6 +228,21 @@ impl DigitalEngine {
                 // Always replace raw 4FSK discriminator buzzing with decoded AMBE+2 voice (or clean silence when idle!)
                 native_audio = Some(self.dmr.process(&demod.audio_f32, volume, &mut msgs));
             }
+            DemodMode::P25 => {
+                native_audio = Some(self.p25.process(&demod.audio_f32, volume, &mut msgs));
+            }
+            DemodMode::Nxdn => {
+                native_audio = Some(self.nxdn.process(&demod.audio_f32, volume, &mut msgs));
+            }
+            DemodMode::Ysf => {
+                native_audio = Some(self.ysf.process(&demod.audio_f32, volume, &mut msgs));
+            }
+            DemodMode::M17 => {
+                native_audio = Some(self.m17.process(&demod.audio_f32, volume, &mut msgs));
+            }
+            DemodMode::DStar => {
+                native_audio = Some(self.dstar.process(&demod.audio_f32, volume, &mut msgs));
+            }
             DemodMode::Cw => {
                 self.cw.process(&demod.audio_f32, &mut msgs);
             }
@@ -215,9 +257,6 @@ impl DigitalEngine {
             }
             DemodMode::Aprs => {
                 self.aprs.process(&demod.audio_f32, &mut msgs);
-            }
-            DemodMode::M17 => {
-                self.m17.process(&demod.audio_f32, demod.s_meter_db, &mut msgs);
             }
             DemodMode::Tetra => {
                 self.tetra.process(baseband_iq, demod.s_meter_db, &mut msgs);
