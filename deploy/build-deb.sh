@@ -12,6 +12,8 @@ BIN_PATH="${1:-${ROOT_DIR}/target/aarch64-unknown-linux-gnu/release/mandarinsdr}
 ARCH="${2:-arm64}"
 VERSION="${3:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "${ROOT_DIR}/Cargo.toml" | head -n1)}"
 VERSION="${VERSION#v}"
+# Debian sorts ~ before empty string so 0.2.6 < 0.3.0~beta.1 < 0.3.0 upgrades cleanly via apt
+DEB_VERSION="$(echo "$VERSION" | sed -E 's/-(alpha|beta|rc)/~\1/g')"
 
 if [[ ! -f "$BIN_PATH" ]]; then
     echo "ERROR: Binary not found: $BIN_PATH" >&2
@@ -50,14 +52,14 @@ INSTALLED_KB="$(du -sk "${STAGE}/usr" "${STAGE}/lib" "${STAGE}/etc" | awk '{s+=$
 
 cat > "${STAGE}/DEBIAN/control" <<EOF
 Package: mandarinsdr
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Section: hamradio
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
-Maintainer: MandarinSDR <noreply@mandarinsdr.local>
+Maintainer: Mandarin <noreply@mandarinsdr.local>
 Depends: libc6, systemd, udev
-Description: MandarinSDR WebSDR & rtl_tcp server for RTL-SDR Blog V3 & V4
+Description: RadioServer by Mandarin — WebSDR & rtl_tcp server for RTL-SDR Blog V3 & V4
  Turbo-optimized Rust WebSDR server with native FM RDS, DAB/DAB+ (HE-AAC + MOT),
  DMR AMBE+2 voice, CTCSS/DCS tone squelch, APRS/FT8 OpenStreetMap distance map,
  and Wi-Fi-optimized rtl_tcp relay for Raspberry Pi 4B.
@@ -101,7 +103,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
     echo ""
     echo "=========================================================="
-    echo "  MandarinSDR zainstalowany i uruchomiony!"
+    echo "  RadioServer zainstalowany i uruchomiony!"
     echo "  Panel WWW:   http://${IP}:8073"
     echo "  Aktualizacja: sudo apt update && sudo apt upgrade -y"
     echo "  Zarządzanie:  mandarinsdr-ctl status | logs | update"

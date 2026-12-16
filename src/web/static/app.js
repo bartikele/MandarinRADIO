@@ -120,7 +120,42 @@
     return resp;
   }
 
-  function showAuthGate(message = '') {
+  const authIntroStartedAt = performance.now();
+  let authIntroTimer = null;
+
+  function setFooterVersion(version) {
+    const el = $('rs-footer-ver');
+    if (el && version) {
+      el.textContent = `RadioServer V${version} - by Mandarin\u00A9`;
+    }
+  }
+
+  function revealLoginCard(message = '') {
+    const gate = $('auth-gate');
+    const card = $('auth-card');
+    if (gate) {
+      gate.classList.remove('hidden', 'auth-gate-leaving', 'auth-stage-splash');
+      gate.classList.add('auth-stage-login');
+    }
+    if (card) card.setAttribute('aria-hidden', 'false');
+    if ($('gate-msg')) $('gate-msg').textContent = message;
+    if (window.matchMedia && !window.matchMedia('(pointer: coarse)').matches) {
+      setTimeout(() => {
+        const u = $('gate-user');
+        if (u && !u.value) u.focus();
+      }, 260);
+    }
+  }
+
+  function triggerLoginShake() {
+    const card = $('auth-card');
+    if (!card) return;
+    card.classList.remove('rs-shake');
+    void card.offsetWidth;
+    card.classList.add('rs-shake');
+  }
+
+  function showAuthGate(message = '', opts = {}) {
     state.user = null;
     if (state.ws) {
       try { state.ws.close(); } catch (_) { }
@@ -130,20 +165,55 @@
       clearTimeout(state.wsReconnectTimer);
       state.wsReconnectTimer = null;
     }
+    if (authIntroTimer) {
+      clearTimeout(authIntroTimer);
+      authIntroTimer = null;
+    }
     document.body.classList.add('locked-auth');
     $('app-shell').classList.add('hidden');
-    $('auth-gate').classList.remove('hidden');
-    $('gate-msg').textContent = message;
+    const gate = $('auth-gate');
+    gate.classList.remove('hidden', 'auth-gate-leaving');
+
+    const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (opts.withIntro && !reducedMotion) {
+      gate.classList.add('auth-stage-splash');
+      gate.classList.remove('auth-stage-login');
+      const card = $('auth-card');
+      if (card) card.setAttribute('aria-hidden', 'true');
+      const elapsed = performance.now() - authIntroStartedAt;
+      const waitMs = Math.max(0, 1380 - elapsed);
+      authIntroTimer = setTimeout(() => {
+        authIntroTimer = null;
+        revealLoginCard(message);
+      }, waitMs);
+    } else {
+      revealLoginCard(message);
+    }
   }
 
   function unlockAppShell(user) {
-    document.body.classList.remove('locked-auth');
-    $('auth-gate').classList.add('hidden');
-    $('app-shell').classList.remove('hidden');
-    applyAuthUi(user);
-    requestAnimationFrame(resizeCanvases);
-    if (!state.ws || state.ws.readyState > 1) {
-      connectWs();
+    if (authIntroTimer) {
+      clearTimeout(authIntroTimer);
+      authIntroTimer = null;
+    }
+    const gate = $('auth-gate');
+    const finishUnlock = () => {
+      document.body.classList.remove('locked-auth');
+      gate.classList.add('hidden');
+      gate.classList.remove('auth-gate-leaving');
+      $('app-shell').classList.remove('hidden');
+      applyAuthUi(user);
+      requestAnimationFrame(resizeCanvases);
+      if (!state.ws || state.ws.readyState > 1) {
+        connectWs();
+      }
+    };
+    const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!gate.classList.contains('hidden') && !reducedMotion) {
+      gate.classList.add('auth-gate-leaving');
+      setTimeout(finishUnlock, 280);
+    } else {
+      finishUnlock();
     }
   }
 
@@ -153,13 +223,16 @@
         credentials: 'same-origin',
         headers: authHeaders(false),
       }).then((r) => r.json());
+      if (res && res.version) {
+        setFooterVersion(res.version);
+      }
       if (res && res.user) {
         unlockAppShell(res.user);
       } else {
-        showAuthGate('');
+        showAuthGate('', { withIntro: true });
       }
     } catch (_) {
-      showAuthGate('Błąd połączenia z serwerem.');
+      showAuthGate('Błąd połączenia z serwerem.', { withIntro: true });
     }
   }
 
@@ -2530,15 +2603,18 @@
   }
 
   // ---- Wire Auth Gate ----
-  async function performGateLogin() {
+  async function performGateLogin(ev) {
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
     const username = $('gate-user').value.trim();
     const password = $('gate-pass').value;
     if (!username || !password) {
       $('gate-msg').textContent = 'Podaj login i hasło.';
+      triggerLoginShake();
       return;
     }
     const btn = $('btn-gate-login');
     btn.disabled = true;
+    btn.classList.add('is-loading');
     $('gate-msg').textContent = '';
     try {
       const res = await fetch('/api/auth/login', {
@@ -2554,16 +2630,28 @@
         unlockAppShell(res.user);
       } else {
         $('gate-msg').textContent = res.message || 'Nieprawidłowy login lub hasło.';
+        triggerLoginShake();
       }
     } catch (_) {
       $('gate-msg').textContent = 'Błąd połączenia z serwerem.';
+      triggerLoginShake();
     } finally {
       btn.disabled = false;
+      btn.classList.remove('is-loading');
     }
   }
-  $('btn-gate-login').onclick = performGateLogin;
-  $('gate-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') performGateLogin(); });
-  $('gate-user').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('gate-pass').focus(); });
+  const authForm = $('auth-login-form');
+  if (authForm) {
+    authForm.addEventListener('submit', performGateLogin);
+  } else {
+    $('btn-gate-login').onclick = performGateLogin;
+  }
+  $('gate-user').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      $('gate-pass').focus();
+    }
+  });
 
   // ---- Wire Mobile App Controls ----
   $('btn-mob-play').onclick = toggleAudio;

@@ -308,7 +308,7 @@ async fn require_auth_middleware(
             Json(serde_json::json!({
                 "ok": false,
                 "auth_required": true,
-                "message": "Wymagane zalogowanie, aby korzystać z MandarinSDR."
+                "message": "Wymagane zalogowanie, aby korzystać z RadioServer."
             })),
         )
             .into_response();
@@ -370,13 +370,13 @@ async fn serve_worklet() -> Response {
 
 async fn serve_manifest() -> Response {
     let manifest = r##"{
-  "name": "MandarinSDR",
-  "short_name": "MandarinSDR",
-  "description": "WebSDR Receiver for RTL-SDR Blog V3 & V4",
+  "name": "RadioServer",
+  "short_name": "RadioServer",
+  "description": "RadioServer by Mandarin — WebSDR Receiver for RTL-SDR Blog V3 & V4",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#0c0c0e",
+  "background_color": "#050507",
+  "theme_color": "#09090d",
   "icons": [
     { "src": "/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
   ]
@@ -633,7 +633,11 @@ async fn api_auth_logout(State(state): State<AppState>, headers: HeaderMap) -> R
 
 async fn api_auth_me(State(state): State<AppState>, headers: HeaderMap) -> Json<serde_json::Value> {
     let user = extract_token(&headers).and_then(|t| state.auth.session_user(&t));
-    Json(serde_json::json!({ "user": user }))
+    Json(serde_json::json!({
+        "user": user,
+        "version": env!("CARGO_PKG_VERSION"),
+        "app_name": "RadioServer",
+    }))
 }
 
 #[derive(Deserialize)]

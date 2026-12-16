@@ -60,7 +60,7 @@ jobs:
             VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          echo "Building MandarinSDR v${VER} for Raspberry Pi 4B (arm64 Cortex-A72 + NEON)"
+          echo "Building RadioServer v${VER} for Raspberry Pi 4B (arm64 Cortex-A72 + NEON)"
 
       - name: Run Rust unit tests
         run: cargo test --locked
@@ -99,7 +99,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
-          name: MandarinSDR v${{ steps.ver.outputs.version }} (Raspberry Pi 4B ARM64)
+          name: RadioServer v${{ steps.ver.outputs.version }} (Raspberry Pi 4B ARM64)
+          prerelease: ${{ contains(steps.ver.outputs.version, '-') }}
           generate_release_notes: true
           files: dist/*.deb
 

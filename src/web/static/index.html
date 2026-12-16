@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#000000" />
+  <meta name="theme-color" content="#050507" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="MandarinSDR" />
+  <meta name="apple-mobile-web-app-title" content="RadioServer" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" href="/logo.png" />
   <link rel="apple-touch-icon" href="/logo.png" />
-  <title>MandarinSDR</title>
+  <title>RadioServer</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <link rel="stylesheet" href="/style.css" />
 </head>
@@ -131,26 +131,64 @@
     </symbol>
   </svg>
 
-  <!-- FULL-SCREEN APPLE-STYLE AUTH GATE (Required before accessing ANY SDR feature!) -->
-  <div id="auth-gate" class="auth-gate">
-    <div class="auth-card">
-      <img src="/logo.png" alt="MandarinSDR" class="auth-logo" />
-      <h1 class="auth-title">MandarinSDR</h1>
-      <p class="auth-sub">Zaloguj się, aby uzyskać dostęp do odbiornika i mapy RF</p>
-
-      <div class="auth-form">
-        <div class="apple-field">
-          <input id="gate-user" type="text" autocomplete="username" placeholder="Nazwa użytkownika" />
-        </div>
-        <div class="apple-field">
-          <input id="gate-pass" type="password" autocomplete="current-password" placeholder="Hasło" />
-        </div>
-        <button id="btn-gate-login" class="btn btn-primary btn-lg">Zaloguj się</button>
-        <div id="gate-msg" class="auth-msg"></div>
-      </div>
-
-      <p class="auth-foot">Sesja pozostaje aktywna przez 90 dni • Konta tworzy administrator</p>
+  <!-- FULL-SCREEN RADIOSERVER INTRO & MINIMALIST LOGIN GATE -->
+  <div id="auth-gate" class="auth-gate auth-stage-splash" role="dialog" aria-modal="true" aria-label="RadioServer — Logowanie">
+    <div class="auth-ambient" aria-hidden="true">
+      <span class="auth-orb auth-orb-1"></span>
+      <span class="auth-orb auth-orb-2"></span>
     </div>
+
+    <main class="auth-stage">
+      <!-- Short GPU-accelerated Loading Intro -->
+      <section id="auth-splash" class="auth-splash" aria-live="polite">
+        <div class="splash-logo-wrap">
+          <span class="splash-ring splash-ring-outer" aria-hidden="true"></span>
+          <span class="splash-ring splash-ring-inner" aria-hidden="true"></span>
+          <img src="/logo.png" alt="RadioServer" class="splash-logo" decoding="async" fetchpriority="high" />
+        </div>
+        <div class="splash-brand">
+          <div class="splash-title">RadioServer</div>
+          <div class="splash-by">by Mandarin</div>
+        </div>
+        <div class="splash-loader" aria-hidden="true">
+          <span class="splash-loader-bar"></span>
+        </div>
+      </section>
+
+      <!-- Minimalist Login Card -->
+      <section id="auth-card" class="auth-card" aria-hidden="true">
+        <h1 class="auth-title">Zaloguj się</h1>
+
+        <form id="auth-login-form" class="auth-form" autocomplete="on" novalidate>
+          <div class="rs-field">
+            <label for="gate-user" class="rs-label">
+              <svg class="ico rs-field-ico" aria-hidden="true"><use href="#i-user"/></svg>
+              <span>Login:</span>
+            </label>
+            <input id="gate-user" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" enterkeyhint="next" />
+          </div>
+
+          <div class="rs-field">
+            <label for="gate-pass" class="rs-label">
+              <svg class="ico rs-field-ico" aria-hidden="true"><use href="#i-lock"/></svg>
+              <span>Hasło:</span>
+            </label>
+            <input id="gate-pass" name="password" type="password" autocomplete="current-password" enterkeyhint="go" />
+          </div>
+
+          <button id="btn-gate-login" type="submit" class="rs-login-btn">
+            <span class="rs-login-btn-label">Zaloguj</span>
+          </button>
+
+          <div id="gate-msg" class="auth-msg" role="alert" aria-live="assertive"></div>
+        </form>
+      </section>
+    </main>
+
+    <!-- Bottom Darker Footer Bar -->
+    <footer class="rs-footer-bar">
+      <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.1 - by Mandarin&copy;</span>
+    </footer>
   </div>
 
   <!-- MAIN APPLICATION SHELL (Hidden until authenticated) -->
@@ -161,9 +199,9 @@
       <div class="modal-card">
         <div class="modal-header">
           <div class="brand">
-            <img src="/logo.png" alt="MandarinSDR" class="brand-logo" />
+            <img src="/logo.png" alt="RadioServer" class="brand-logo" />
             <div>
-              <h2>Konfiguracja MandarinSDR</h2>
+              <h2>Konfiguracja RadioServer</h2>
               <p class="modal-sub">RTL-SDR Blog V3 (R820T2) i Blog V4 (R828D + HF Upconverter)</p>
             </div>
           </div>
@@ -280,9 +318,9 @@
     <header class="topbar">
       <div class="topbar-row">
         <div class="brand">
-          <img src="/logo.png" alt="MandarinSDR" class="brand-logo" />
+          <img src="/logo.png" alt="RadioServer" class="brand-logo" />
           <div class="brand-text">
-            <span class="brand-name">MandarinSDR</span>
+            <span class="brand-name">RadioServer</span>
             <span id="brand-hw-badge" class="badge-hw">RTL-SDR</span>
           </div>
           <span class="status-dot" id="hw-status-dot"></span>
