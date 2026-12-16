@@ -16,6 +16,10 @@ permissions:
   pages: write
   id-token: write
 
+concurrency:
+  group: "pages-apt-deploy"
+  cancel-in-progress: false
+
 jobs:
   build-pi4-arm64:
     runs-on: ubuntu-latest
@@ -27,8 +31,11 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       deb_name: ${{ steps.pkg.outputs.deb_name }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 & SHA-1 compatible)
+        shell: bash
+        run: |
+          rm -rf ./* ./.[!.]* 2>/dev/null || true
+          git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" .
 
       - name: Install ARM64 cross-compiler & dpkg-dev
         run: |
@@ -74,6 +81,7 @@ jobs:
           chmod +x deploy/build-deb.sh
           ./deploy/build-deb.sh target/aarch64-unknown-linux-gnu/release/mandarinsdr arm64 "${{ steps.ver.outputs.version }}"
           DEB_FILE="$(ls -t dist/mandarinsdr_*_arm64.deb | head -n1)"
+          cp deploy/install-pi4.sh dist/install-pi4.sh
           echo "deb_name=$(basename "$DEB_FILE")" >> "$GITHUB_OUTPUT"
           dpkg-deb --info "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE"
@@ -84,7 +92,7 @@ jobs:
           name: mandarinsdr-pi4-arm64-deb
           path: |
             dist/*.deb
-            target/aarch64-unknown-linux-gnu/release/mandarinsdr
+            dist/install-pi4.sh
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -98,11 +106,11 @@ jobs:
   publish-apt-repo:
     needs: build-pi4-arm64
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download built .deb
+      - name: Download built .deb & installer
         uses: actions/download-artifact@v4
         with:
           name: mandarinsdr-pi4-arm64-deb
@@ -140,28 +148,35 @@ jobs:
               release . > Release
           )
 
-          sed "s|__MANDARINSDR_APT_URL__|${APT_URL}|g" deploy/install-pi4.sh > apt-repo/install.sh
+          sed "s|__MANDARINSDR_APT_URL__|${APT_URL}|g" dist/install-pi4.sh | tr -d '\r' > apt-repo/install.sh
           chmod +x apt-repo/install.sh
+          touch apt-repo/.nojekyll
 
           cat > apt-repo/index.html <<EOF
           <!DOCTYPE html>
           <html lang="pl">
-          <head><meta charset="utf-8"><title>MandarinSDR APT Repo (Raspberry Pi 4B)</title></head>
-          <body style="font-family:system-ui,sans-serif;background:#0a0a0c;color:#f5f5f7;padding:32px;max-width:760px;margin:auto">
+          <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MandarinSDR APT Repo (Raspberry Pi 4B)</title></head>
+          <body style="font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;background:#0a0a0c;color:#f5f5f7;padding:32px;max-width:780px;margin:auto;line-height:1.6">
             <h1>MandarinSDR — Repozytorium APT dla Raspberry Pi 4B (arm64)</h1>
-            <p>Instalacja 1 poleceniem na Raspberry Pi OS 64-bit:</p>
-            <pre style="background:#1c1c1e;padding:14px;border-radius:10px;overflow:auto">curl -fsSL ${APT_URL}/install.sh | sudo bash</pre>
-            <p>Aktualizacja:</p>
-            <pre style="background:#1c1c1e;padding:14px;border-radius:10px;overflow:auto">sudo apt update &amp;&amp; sudo apt upgrade -y</pre>
-            <p>Zarządzanie usługą:</p>
-            <pre style="background:#1c1c1e;padding:14px;border-radius:10px;overflow:auto">mandarinsdr-ctl status | logs | restart | update</pre>
+            <p>Wersja pakietu: <strong>${{ needs.build-pi4-arm64.outputs.version }}</strong> (<code>${{ needs.build-pi4-arm64.outputs.deb_name }}</code>)</p>
+            <h3>Instalacja 1 poleceniem (Raspberry Pi OS 64-bit)</h3>
+            <pre style="background:#1c1c1e;border:1px solid rgba(255,255,255,0.12);padding:14px;border-radius:12px;overflow:auto">curl -fsSL ${APT_URL}/install.sh | sudo bash</pre>
+            <h3>Aktualizacja (jak zwykły pakiet apt)</h3>
+            <pre style="background:#1c1c1e;border:1px solid rgba(255,255,255,0.12);padding:14px;border-radius:12px;overflow:auto">sudo apt update &amp;&amp; sudo apt upgrade -y</pre>
+            <h3>Zarządzanie usługą</h3>
+            <pre style="background:#1c1c1e;border:1px solid rgba(255,255,255,0.12);padding:14px;border-radius:12px;overflow:auto">mandarinsdr-ctl status | logs | restart | update</pre>
           </body>
           </html>
           EOF
 
-      - name: Deploy APT repository to gh-pages branch
-        uses: peaceiris/actions-gh-pages@v4
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages APT artifact
+        uses: actions/upload-pages-artifact@v3
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./apt-repo
-          keep_files: true
+          path: ./apt-repo
+
+      - name: Deploy APT repository to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
