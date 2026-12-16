@@ -740,7 +740,9 @@
     const el = $('bm-cur-preview');
     if (!el) return;
     const rdsHint = state.rds && state.rds.ps ? ` • ${state.rds.ps}` : '';
-    el.textContent = `${(state.tuneFreqHz / 1e6).toFixed(4)} MHz [${state.mode.toUpperCase()}]${rdsHint}`;
+    const modeSpec = state.modes.find((m) => m.id === state.mode);
+    const modeLabel = modeSpec ? modeSpec.label : state.mode.toUpperCase();
+    el.textContent = `${(state.tuneFreqHz / 1e6).toFixed(4)} MHz [${modeLabel}]${rdsHint}`;
   }
 
   function renderBookmarks(list) {
@@ -1952,7 +1954,7 @@
 
   function renderDecoders(decoders) {
     state.decoders = decoders;
-    let html = `<div class="tool-row"><div><strong>Wbudowany silnik Rust DSP</strong><div class="tool-hint">WFM/RDS (240 kSPS + FEC), DAB/DAB+ (HE-AAC + MOT), DMR (BS/MS/DMO TS1/TS2 AMBE+2), P25 (IMBE), NXDN48/96 (AMBE+2), YSF (DN/VW), M17 (Codec2), D-STAR (AMBE), FT8 &amp; FT4 (Mapa), RTTY (Mapa), SSTV (Obrazy PNG), FM (CTCSS/DCS), APRS 2m (Mapa), POCSAG, PSK31, CW, ADS-B</div></div><span class="tool-ok">WBUDOWANY</span></div>`;
+    let html = `<div class="tool-row"><div><strong>Wbudowany silnik Rust DSP</strong><div class="tool-hint">WFM/RDS (240 kSPS + FEC), DAB/DAB+ (HE-AAC + MOT), DMR (BS/MS/DMO TS1/TS2 AMBE+2), P25 (IMBE), NXDN48/96 (AMBE+2), YSF (DN/VW), M17 (Codec2), D-STAR (AMBE), FT8 &amp; FT4 (Mapa), RTTY (Mapa), SSTV (Obrazy PNG), NFM (CTCSS/DCS), APRS 2m (Mapa), POCSAG, PSK31, CW, ADS-B</div></div><span class="tool-ok">WBUDOWANY</span></div>`;
     for (const d of decoders) {
       html += `<div class="tool-row"><div><strong>${d.tool}</strong> — ${d.modes}<div class="tool-hint">${d.available ? d.resolved_path : d.install_hint}</div></div><span class="${d.available ? 'tool-ok' : 'tool-miss'}">${d.available ? 'GOTOWY' : 'OPCJONALNY'}</span></div>`;
     }

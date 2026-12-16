@@ -236,14 +236,14 @@ impl DemodMode {
             },
             DemodMode::Fm => ModeSpec {
                 id: self,
-                label: "FM",
+                label: "NFM",
                 category: "analog",
                 default_low_cut: -6_250.0,
                 default_high_cut: 6_250.0,
                 is_digital: false,
                 native_decoder: true,
                 external_tool: None,
-                description: "Narrowband FM (VHF/UHF/PMR/Ham) + Squelch + CTCSS / DCS",
+                description: "Narrowband FM / NFM (VHF/UHF/PMR/Ham) + Squelch + CTCSS / DCS",
             },
             DemodMode::Am => ModeSpec {
                 id: self,
