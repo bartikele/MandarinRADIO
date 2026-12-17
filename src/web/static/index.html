@@ -129,6 +129,24 @@
     <symbol id="i-network" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <rect x="2" y="3" width="20" height="6" rx="2"/><rect x="2" y="15" width="20" height="6" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>
     </symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>
+    </symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/>
+    </symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18"/>
+    </symbol>
+    <symbol id="i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+    </symbol>
+    <symbol id="i-disc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-wrench" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+    </symbol>
   </svg>
 
   <!-- FULL-SCREEN RADIOSERVER (UNIFI DARK MODE) INTRO & MINIMALIST LOGIN GATE -->
@@ -205,9 +223,11 @@
           <div class="oobe-stepper" aria-label="Etapy konfiguracji">
             <div class="oobe-step-dot active" data-step="1"><span class="oobe-step-num">1</span><span class="oobe-step-lbl">Odbiornik</span></div>
             <span class="oobe-step-line"></span>
-            <div class="oobe-step-dot" data-step="2"><span class="oobe-step-num">2</span><span class="oobe-step-lbl">Administrator</span></div>
+            <div class="oobe-step-dot" data-step="2"><span class="oobe-step-num">2</span><span class="oobe-step-lbl">Admin</span></div>
             <span class="oobe-step-line"></span>
-            <div class="oobe-step-dot" data-step="3"><span class="oobe-step-num">3</span><span class="oobe-step-lbl">Lokalizacja</span></div>
+            <div class="oobe-step-dot" data-step="3"><span class="oobe-step-num">3</span><span class="oobe-step-lbl">Użytkownik</span></div>
+            <span class="oobe-step-line"></span>
+            <div class="oobe-step-dot" data-step="4"><span class="oobe-step-num">4</span><span class="oobe-step-lbl">Lokalizacja</span></div>
           </div>
         </div>
 
@@ -278,8 +298,49 @@
           </form>
         </div>
 
-        <!-- STEP 3: Receiver Location on Map -->
+        <!-- STEP 3: Add First User (Optional) -->
         <div id="oobe-step-3" class="oobe-pane hidden">
+          <h2 class="oobe-pane-title">Dodaj pierwszego użytkownika</h2>
+          <form id="oobe-user-form" class="auth-form" autocomplete="off" novalidate>
+            <div class="rs-field">
+              <label for="oobe-first-user" class="rs-label">
+                <svg class="ico rs-field-ico" aria-hidden="true"><use href="#i-user"/></svg>
+                <span>Login użytkownika (opcjonalnie):</span>
+              </label>
+              <input id="oobe-first-user" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="np. operator (zostaw puste, aby pominąć)" />
+            </div>
+            <div class="rs-field">
+              <label for="oobe-first-pass" class="rs-label">
+                <svg class="ico rs-field-ico" aria-hidden="true"><use href="#i-lock"/></svg>
+                <span>Hasło:</span>
+              </label>
+              <input id="oobe-first-pass" type="password" autocomplete="new-password" placeholder="Min. 4 znaki" />
+            </div>
+            <div class="rs-field">
+              <label for="oobe-first-role" class="rs-label">
+                <svg class="ico rs-field-ico" aria-hidden="true"><use href="#i-shield"/></svg>
+                <span>Poziom uprawnień:</span>
+              </label>
+              <select id="oobe-first-role" class="oobe-select">
+                <option value="user" selected>Użytkownik standardowy (odsłuch, własne listy, Replay)</option>
+                <option value="admin">Administrator (pełne zarządzanie serwerem)</option>
+              </select>
+            </div>
+            <div id="oobe-user-msg" class="auth-msg" role="alert"></div>
+            <div class="oobe-actions">
+              <button id="btn-oobe-step3-back" type="button" class="oobe-sec-btn">Wstecz</button>
+              <div style="display:flex;gap:8px;align-items:center">
+                <button id="btn-oobe-step3-skip" type="button" class="oobe-sec-btn">Pomiń</button>
+                <button id="btn-oobe-step3-next" type="submit" class="rs-login-btn oobe-btn-inline">
+                  <span class="rs-login-btn-label">Dalej</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <!-- STEP 4: Receiver Location on Map -->
+        <div id="oobe-step-4" class="oobe-pane hidden">
           <div class="oobe-map-top">
             <h2 class="oobe-pane-title" style="margin:0;text-align:left">Lokalizacja radioodbiornika</h2>
             <button id="btn-oobe-gps" type="button" class="oobe-sec-btn oobe-btn-xs" title="Użyj lokalizacji przeglądarki">
@@ -293,7 +354,7 @@
           </div>
           <div id="oobe-map-msg" class="auth-msg" role="alert"></div>
           <div class="oobe-actions">
-            <button id="btn-oobe-step3-back" type="button" class="oobe-sec-btn">Wstecz</button>
+            <button id="btn-oobe-step4-back" type="button" class="oobe-sec-btn">Wstecz</button>
             <button id="btn-oobe-finish" type="button" class="rs-login-btn oobe-btn-inline">
               <span class="rs-login-btn-label">Zapisz i skonfiguruj</span>
             </button>
@@ -324,13 +385,13 @@
           </div>
         </div>
         <h2 class="prov-title">Konfigurowanie serwera</h2>
-        <div id="prov-step-msg" class="prov-step-msg">Zapisywanie konfiguracji i uruchamianie skanowania...</div>
+        <div id="prov-step-msg" class="prov-step-msg">Testowanie odbiornika RTL-SDR i optymalizacja 2.400 MSPS...</div>
         <div class="prov-progress-track">
-          <div id="prov-progress-fill" class="prov-progress-fill" style="width:8%"></div>
+          <div id="prov-progress-fill" class="prov-progress-fill" style="width:12%"></div>
         </div>
         <div class="prov-counters">
-          <span class="prov-pill tnum">Stacje FM: <strong id="prov-fm-cnt">0</strong></span>
-          <span class="prov-pill tnum">Stacje DAB / DAB+: <strong id="prov-dab-cnt">0</strong></span>
+          <span class="prov-pill tnum">Próbkowanie: <strong>2.400 MSPS</strong></span>
+          <span class="prov-pill tnum">FFT / FPS: <strong>4096 • 30 FPS</strong></span>
         </div>
       </div>
     </section>
@@ -361,110 +422,12 @@
 
     <!-- Bottom Darker UniFi Console Footer Bar -->
     <footer class="rs-footer-bar">
-      <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.2 - by Mandarin&copy;</span>
+      <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.3 - by Mandarin&copy;</span>
     </footer>
   </div>
 
   <!-- MAIN APPLICATION SHELL (Hidden until authenticated) -->
   <div id="app-shell" class="app-shell hidden">
-
-    <!-- STARTUP CONFIGURATION WIZARD MODAL (Admin only) -->
-    <div id="startup-modal" class="modal-backdrop hidden">
-      <div class="modal-card">
-        <div class="modal-header">
-          <div class="brand">
-            <img src="/logo.png" alt="RadioServer" class="brand-logo" />
-            <div>
-              <h2>Konfiguracja RadioServer</h2>
-              <p class="modal-sub">RTL-SDR Blog V3 (R820T2) i Blog V4 (R828D + HF Upconverter)</p>
-            </div>
-          </div>
-          <button id="btn-wizard-close" class="btn btn-icon" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
-        </div>
-
-        <div id="wiz-driver-box" class="driver-banner">
-          <div class="driver-banner-top">
-            <div>
-              <strong class="title-with-ico"><svg class="ico"><use href="#i-usb"/></svg> Sterownik USB Windows (WinUSB / Zadig)</strong>
-              <div id="wiz-driver-summary" class="driver-summary">Sprawdzanie statusu sterownika...</div>
-            </div>
-            <div class="driver-actions">
-              <button id="btn-wiz-driver-check" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Sprawdź</button>
-              <button id="btn-wiz-driver-install" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-download"/></svg> Zainstaluj WinUSB</button>
-            </div>
-          </div>
-          <pre id="wiz-driver-log" class="driver-log hidden"></pre>
-        </div>
-
-        <div class="wizard-grid">
-          <div class="wizard-section">
-            <h4>Odbiornik SDR</h4>
-            <label class="form-row">
-              <span>Źródło sygnału</span>
-              <select id="wiz-backend">
-                <option value="usb">Bezpośrednie USB (RTL-SDR V3 / V4)</option>
-                <option value="rtl_tcp">Zdalny rtl_tcp</option>
-              </select>
-            </label>
-            <label class="form-row">
-              <span>Model sprzętu</span>
-              <select id="wiz-model">
-                <option value="auto">Auto-detekcja (R828D = V4 / R820T2 = V3)</option>
-                <option value="v4">RTL-SDR Blog V4 (R828D)</option>
-                <option value="v3">RTL-SDR Blog V3 (R820T2)</option>
-              </select>
-            </label>
-            <label class="form-row">
-              <span>Urządzenie USB</span>
-              <div class="inline-field">
-                <select id="wiz-usb-device"><option value="0">[0] Skanowanie USB...</option></select>
-                <button id="btn-wiz-scan" class="btn btn-icon btn-sm" title="Odśwież"><svg class="ico"><use href="#i-refresh"/></svg></button>
-              </div>
-            </label>
-            <label class="form-row">
-              <span>Adres rtl_tcp</span>
-              <input id="wiz-rtltcp" type="text" value="127.0.0.1:1234" />
-            </label>
-          </div>
-
-          <div class="wizard-section">
-            <h4>Parametry RF i Waterfall</h4>
-            <label class="form-row">
-              <span>Częstotliwość startowa</span>
-              <input id="wiz-freq" type="text" value="100M" />
-            </label>
-            <label class="form-row">
-              <span>Próbkowanie</span>
-              <select id="wiz-rate">
-                <option value="1024000">1.024 MSPS</option>
-                <option value="1536000">1.536 MSPS</option>
-                <option value="2048000">2.048 MSPS</option>
-                <option value="2400000" selected>2.400 MSPS (Zalecane)</option>
-                <option value="2560000">2.560 MSPS</option>
-              </select>
-            </label>
-            <div class="inline-field">
-              <label class="form-row" style="flex:1"><span>FFT</span>
-                <select id="wiz-fft"><option value="2048">2048</option><option value="4096" selected>4096</option><option value="8192">8192</option></select>
-              </label>
-              <label class="form-row" style="flex:1"><span>FPS</span>
-                <select id="wiz-fps"><option value="20">20</option><option value="30" selected>30</option><option value="45">45</option></select>
-              </label>
-              <label class="form-row" style="flex:1"><span>PPM</span>
-                <input id="wiz-ppm" type="number" value="0" min="-200" max="200" />
-              </label>
-            </div>
-            <label class="chk"><input id="wiz-v4-notch" type="checkbox" checked /> Filtr Notch Blog V4</label>
-            <label class="chk"><input id="wiz-show-on-start" type="checkbox" /> Pokazuj ten panel przy starcie</label>
-          </div>
-        </div>
-
-        <div class="modal-footer">
-          <span id="wiz-status-msg" class="status-note"></span>
-          <button id="btn-wiz-apply" class="btn btn-primary">Zapisz i uruchom</button>
-        </div>
-      </div>
-    </div>
 
     <!-- MOBILE DIRECT FREQUENCY INPUT SHEET -->
     <div id="mob-freq-modal" class="modal-backdrop hidden">
@@ -504,10 +467,9 @@
         <!-- Desktop Segmented Navigation -->
         <nav class="nav-tabs desktop-only" aria-label="Nawigacja">
           <button class="nav-tab active" data-view="sdr"><svg class="ico"><use href="#i-radio"/></svg> Radio</button>
+          <button class="nav-tab" data-view="replay" id="nav-tab-replay"><svg class="ico"><use href="#i-clock"/></svg> Replay</button>
           <button class="nav-tab" data-view="map"><svg class="ico"><use href="#i-map"/></svg> Mapa</button>
-          <button class="nav-tab" data-view="accounts"><svg class="ico"><use href="#i-star"/></svg> Kanały</button>
           <button class="nav-tab" data-view="settings"><svg class="ico"><use href="#i-settings"/></svg> Ustawienia</button>
-          <button class="nav-tab" data-view="monitor"><svg class="ico"><use href="#i-activity"/></svg> System</button>
         </nav>
 
         <div class="top-right-actions">
@@ -519,7 +481,6 @@
             <svg class="ico"><use href="#i-user"/></svg>
             <span id="user-pill-label">Konto</span>
           </button>
-          <button id="btn-open-wizard" class="btn btn-icon desktop-only" title="Konfiguracja SDR"><svg class="ico"><use href="#i-sliders"/></svg></button>
         </div>
       </div>
 
@@ -912,36 +873,127 @@
           </div>
         </div>
 
-        <div class="card card-console">
+        <!-- USER CHANNEL GROUPS & FAVORITES (Replaces old Dekodery i Skanery card!) -->
+        <div class="card card-user-channels">
           <div class="card-header">
-            <h3 class="title-with-ico"><svg class="ico"><use href="#i-terminal"/></svg> Dekodery i Skanery</h3>
+            <h3 class="title-with-ico"><svg class="ico"><use href="#i-layers"/></svg> Moje Kanały</h3>
             <div class="tab-btns">
-              <button id="tab-log" class="btn btn-sm btn-seg-active">Log</button>
-              <button id="tab-fmscan" class="btn btn-sm">Stacje FM</button>
-              <button id="tab-dabscan" class="btn btn-sm">Stacje DAB / DAB+</button>
-              <button id="tab-tools" class="btn btn-sm">Status</button>
-              <button id="btn-clear-log" class="btn btn-icon btn-sm" title="Wyczyść"><svg class="ico"><use href="#i-x"/></svg></button>
+              <button id="btn-dmr-hs-quick" class="btn btn-sm hidden" title="BrandMeister DMR Hotspot"><svg class="ico"><use href="#i-globe"/></svg> DMR Net</button>
+              <button id="btn-manage-my-channels" class="btn btn-sm" title="Zarządzaj grupami w Ustawieniach"><svg class="ico"><use href="#i-plus"/></svg> Edytuj</button>
             </div>
           </div>
-          <div id="decoder-log" class="decoder-log"></div>
-          <div id="panel-fmscan" class="scanner-panel hidden">
-            <div class="scanner-top">
-              <button id="btn-scan-fm" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-search"/></svg> Skanuj FM + RDS</button>
-              <button id="btn-save-all-fm" class="btn btn-sm hidden"><svg class="ico"><use href="#i-star"/></svg> Zapisz wszystkie</button>
-              <span id="fm-scan-status" class="mode-desc">Wyszukuje lokalne stacje FM i zapisuje nazwy RDS</span>
-            </div>
-            <div id="fm-scan-list" class="scan-list"></div>
+
+          <!-- Desktop/Tablet/TV Scrollable Group Tabs (Ulubione is always first!) -->
+          <div id="user-group-tabs" class="ch-group-tabs desktop-tabs" role="tablist">
+            <button class="ch-group-tab active" data-gid="__fav__"><svg class="ico"><use href="#i-star"/></svg> Ulubione</button>
           </div>
-          <div id="panel-dabscan" class="scanner-panel hidden">
-            <div class="scanner-top">
-              <button id="btn-scan-dab" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-search"/></svg> Skanuj DAB+</button>
-              <span id="dab-scan-status" class="mode-desc">Wyszukuje multipleksy Band III (5A–13F)</span>
-            </div>
-            <div id="dab-scan-list" class="scan-list"></div>
+          <!-- Mobile Select Dropdown for Groups -->
+          <select id="user-group-select-mob" class="ch-group-select-mob" aria-label="Wybierz grupę kanałów">
+            <option value="__fav__">★ Ulubione</option>
+          </select>
+
+          <div id="user-channels-list" class="ch-items-list">
+            <div class="mode-desc" style="padding:12px">Brak kanałów — dodaj grupy i stacje w Ustawieniach → Moje grupy i kanały.</div>
           </div>
-          <div id="decoder-tools" class="decoder-tools hidden"></div>
+
+          <!-- Inline BrandMeister DMR Hotspot Last-Heard Panel (only shown when toggled) -->
+          <div id="dmr-hs-inline-box" class="dmr-hs-inline hidden">
+            <div class="dmr-hs-inline-head">
+              <strong>BrandMeister / DMR Virtual Hotspot</strong>
+              <button id="btn-dmr-hs-refresh" class="btn btn-icon btn-sm" title="Odśwież Last-Heard"><svg class="ico"><use href="#i-refresh"/></svg></button>
+            </div>
+            <div id="dmr-hs-lh-list" class="dmr-hs-lh-list"></div>
+          </div>
         </div>
       </section>
+
+      <!-- COMPACT COLLAPSIBLE BOTTOM LOG BAR -->
+      <section class="bottom-log-drawer" id="bottom-log-drawer">
+        <div class="bottom-log-head" id="btn-toggle-bottom-log">
+          <span class="title-with-ico"><svg class="ico"><use href="#i-terminal"/></svg> Logi systemu i dekoderów <span id="bottom-log-latest" class="bottom-log-latest"></span></span>
+          <div class="tab-btns">
+            <button id="btn-clear-log" class="btn btn-icon btn-sm" title="Wyczyść logi"><svg class="ico"><use href="#i-x"/></svg></button>
+            <svg class="ico" id="bottom-log-chev"><use href="#i-chev-d"/></svg>
+          </div>
+        </div>
+        <div id="decoder-log" class="decoder-log bottom-log-body hidden"></div>
+      </section>
+    </main>
+
+    <!-- VIEW REPLAY: RECORDED HISTORY, HOURLY TIMELINE & WAV FRAGMENT DOWNLOAD -->
+    <main id="view-replay" class="main-stage hidden">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="title-with-ico"><svg class="ico"><use href="#i-clock"/></svg> Replay — Historia nagrań</h3>
+          <div class="tab-btns">
+            <span class="pill tnum" id="replay-quota-pill">Limit: 0.0 / 30.0 h • 7 dni</span>
+            <span class="ind" id="replay-active-pill">Bezczynny</span>
+            <button id="btn-replay-refresh" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Odśwież</button>
+            <button id="btn-replay-goto-sched" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-disc"/></svg> Harmonogram</button>
+          </div>
+        </div>
+
+        <div id="replay-disabled-banner" class="mode-desc hidden" style="padding:10px 0;color:#ffb800">
+          Nagrywanie w tle jest obecnie wyłączone przez administratora (możesz jednak odsłuchiwać i pobierać istniejące nagrania).
+        </div>
+
+        <div class="replay-filters">
+          <select id="replay-ch-filter"><option value="__all__">Wszystkie kanały</option></select>
+          <select id="replay-hour-filter"><option value="__all__">Wszystkie godziny</option></select>
+        </div>
+
+        <!-- Visual Timeline & Active Player -->
+        <div id="replay-player-panel" class="replay-player-panel hidden">
+          <div class="replay-now-head">
+            <div>
+              <strong id="replay-cur-title">—</strong>
+              <div id="replay-cur-meta" class="mode-desc tnum">—</div>
+            </div>
+            <button id="btn-replay-del-cur" class="btn btn-sm btn-danger"><svg class="ico"><use href="#i-trash"/></svg> Usuń nagranie</button>
+          </div>
+
+          <!-- Visual Timeline Track showing recorded intervals / continuous FM scrub bar -->
+          <div class="replay-timeline-wrap">
+            <div class="replay-timeline-labels tnum">
+              <span id="replay-tl-start">00:00</span>
+              <span id="replay-tl-type">Oś czasu nagrania</span>
+              <span id="replay-tl-end">00:00</span>
+            </div>
+            <div id="replay-timeline-track" class="replay-timeline-track">
+              <div id="replay-timeline-blocks" class="replay-timeline-blocks"></div>
+              <div id="replay-timeline-playhead" class="replay-timeline-playhead" style="left:0%"></div>
+            </div>
+          </div>
+
+          <audio id="replay-audio-player" controls preload="metadata" class="replay-audio"></audio>
+
+          <!-- Arbitrary Fragment Export / Download (WAV) -->
+          <div class="replay-fragment-bar">
+            <div class="replay-frag-field">
+              <label>Początek (s)</label>
+              <div class="inline-field">
+                <input id="replay-frag-start" type="number" min="0" step="0.5" value="0" />
+                <button id="btn-frag-set-start" type="button" class="btn btn-sm" title="Ustaw z bieżącej pozycji">Tu</button>
+              </div>
+            </div>
+            <div class="replay-frag-field">
+              <label>Koniec (s)</label>
+              <div class="inline-field">
+                <input id="replay-frag-end" type="number" min="0" step="0.5" value="0" />
+                <button id="btn-frag-set-end" type="button" class="btn btn-sm" title="Ustaw z bieżącej pozycji">Tu</button>
+              </div>
+            </div>
+            <button id="btn-replay-download-frag" type="button" class="rs-login-btn oobe-btn-inline">
+              <svg class="ico"><use href="#i-download"/></svg> <span class="rs-login-btn-label">Pobierz fragment (WAV)</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Hourly Grouped Recording List -->
+        <div id="replay-hourly-list" class="replay-hourly-list">
+          <div class="mode-desc" style="padding:14px">Brak zapisanych nagrań. Zaplanuj nagrywanie w Ustawieniach → Nagrywanie.</div>
+        </div>
+      </div>
     </main>
 
     <!-- DEDICATED MOBILE STATIONS VIEW (FM + DAB+ + SAVED in iOS Segmented App Layout!) -->
@@ -1059,267 +1111,715 @@
       </div>
     </main>
 
-    <!-- VIEW 3: ACCOUNTS, ADMIN PANEL & SAVED CHANNELS -->
-    <main id="view-accounts" class="main-stage hidden">
-      <div class="settings-grid">
-        <div class="card">
-          <div class="card-header">
-            <h3 class="title-with-ico"><svg class="ico"><use href="#i-user"/></svg> Twoje Konto</h3>
-            <span class="pill" id="acc-role-badge">Użytkownik</span>
-          </div>
-
-          <div id="acc-logged-box">
-            <div class="drv-item">
-              <div>
-                <strong id="acc-logged-name">—</strong>
-                <div class="tool-hint" id="acc-logged-role">—</div>
-              </div>
-              <button id="btn-do-logout" class="btn btn-sm btn-danger"><svg class="ico"><use href="#i-logout"/></svg> Wyloguj</button>
-            </div>
-            <div class="form-row" style="margin-top:12px">
-              <label>Zmień hasło</label>
-              <div class="inline-field">
-                <input id="acc-new-pass" type="password" placeholder="Nowe hasło (min. 4 znaki)" />
-                <button id="btn-change-pass" class="btn btn-sm btn-primary">Zmień</button>
-              </div>
-              <span id="acc-pass-msg" class="status-note"></span>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h3 class="title-with-ico"><svg class="ico"><use href="#i-star"/></svg> Zapisane Kanały</h3>
-            <span class="pill" id="bm-count-badge">0 kanałów</span>
-          </div>
-
-          <div id="bm-add-form">
-            <div class="form-row">
-              <label>Zapisz aktualny kanał (<span id="bm-cur-preview">—</span>)</label>
-              <div class="inline-field">
-                <input id="bm-name-input" type="text" placeholder="Nazwa kanału (np. RMF FM, 2m APRS)" />
-                <button id="btn-bm-save" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-star"/></svg> Zapisz</button>
-              </div>
-              <input id="bm-notes-input" type="text" placeholder="Notatka (opcjonalnie)" />
-            </div>
-            <span id="bm-msg" class="status-note"></span>
-          </div>
-
-          <div id="bm-list" class="scan-list"></div>
-        </div>
-
-        <div id="admin-users-card" class="card settings-wide hidden">
-          <div class="card-header">
-            <h3 class="title-with-ico"><svg class="ico"><use href="#i-shield"/></svg> Panel Administratora — Konta</h3>
-            <button id="btn-admin-refresh" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Odśwież</button>
-          </div>
-          <div class="admin-create-row">
-            <input id="adm-new-user" type="text" placeholder="Nowy login" />
-            <input id="adm-new-pass" type="password" placeholder="Hasło (min. 4 znaki)" />
-            <select id="adm-new-role">
-              <option value="user" selected>Użytkownik</option>
-              <option value="admin">Administrator</option>
-            </select>
-            <button id="btn-adm-create" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-plus"/></svg> Dodaj konto</button>
-            <span id="adm-msg" class="status-note"></span>
-          </div>
-          <div id="adm-users-list" class="drv-table"></div>
-        </div>
-      </div>
-    </main>
-
-    <!-- VIEW 4: SETTINGS -->
+    <!-- VIEW 4: UNIFI DARK MODE ROLE-SEPARATED SETTINGS (Right-hand Icon Menu!) -->
     <main id="view-settings" class="main-stage hidden">
-      <div class="mobile-only ios-segmented" style="margin-bottom:4px">
-        <button class="ios-seg-btn active" data-sys-sub="settings">Ustawienia</button>
-        <button class="ios-seg-btn" data-sys-sub="monitor">Zasoby</button>
+      <!-- Mobile section selector -->
+      <div class="mobile-only unifi-set-mob-wrap">
+        <select id="unifi-set-mob-select" class="oobe-select" aria-label="Sekcja ustawień"></select>
       </div>
-      <div class="settings-grid">
-        <div class="card">
-          <div class="card-header">
-            <h3 class="title-with-ico"><svg class="ico"><use href="#i-antenna"/></svg> Odbiornik RTL-SDR V3 / V4</h3>
-            <span class="pill">rustsdr.json</span>
-          </div>
-          <div class="form-row"><label>Źródło</label>
-            <select id="set-backend"><option value="usb">USB (RTL-SDR V3 / V4)</option><option value="rtl_tcp">Zdalny rtl_tcp</option></select>
-          </div>
-          <div class="form-row"><label>Model</label>
-            <select id="set-model"><option value="auto">Auto-detekcja</option><option value="v4">RTL-SDR Blog V4</option><option value="v3">RTL-SDR Blog V3</option></select>
-          </div>
-          <div class="form-row"><label>Urządzenie USB</label>
-            <div class="inline-field">
-              <select id="set-usb-device"><option value="0">[0] Skanowanie...</option></select>
-              <button id="btn-set-scan" class="btn btn-icon btn-sm"><svg class="ico"><use href="#i-refresh"/></svg></button>
+
+      <div class="unifi-settings-layout">
+        <!-- LEFT: ACTIVE SETTINGS CONTENT PANE -->
+        <div class="unifi-set-content">
+
+          <!-- ADMIN PANE 1: PREDEFINED CHANNEL CATALOG -->
+          <section id="set-pane-presets" class="unifi-set-pane hidden">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-layers"/></svg> Definiowanie predefiniowanych list kanałów</h3>
+                <span class="pill">Katalog serwera</span>
+              </div>
+              <p class="mode-desc">Kanały dodane tutaj są dostępne jako presety dla wszystkich użytkowników. Podając lokalizację nadajnika (FM, DAB+, przemienniki), RadioServer automatycznie podpowiada użytkownikom najbliższą częstotliwość i przypisuje logo stacji.</p>
+
+              <div class="unifi-form-grid">
+                <div class="form-row">
+                  <label>Kategoria</label>
+                  <select id="pre-cat">
+                    <option value="broadcast_fm">Broadcast FM</option>
+                    <option value="broadcast_dab">Broadcast DAB / DAB+</option>
+                    <option value="amateur">Amatorskie</option>
+                    <option value="repeater">Przemiennik</option>
+                    <option value="services">Służby</option>
+                    <option value="aviation">Lotnictwo</option>
+                    <option value="other">Inne</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label>Nazwa stacji / kanału</label>
+                  <input id="pre-name" type="text" placeholder="np. RMF FM, SR9K, Warszawa Tower" />
+                </div>
+                <div class="form-row" id="pre-dab-ch-wrap" style="display:none">
+                  <label>Kanał DAB / DAB+ (5A–13F)</label>
+                  <select id="pre-dab-ch"></select>
+                </div>
+                <div class="form-row">
+                  <label>Częstotliwość RX (MHz)</label>
+                  <input id="pre-freq" type="text" placeholder="np. 96.4 lub 145.650" />
+                </div>
+                <div class="form-row" id="pre-mode-wrap">
+                  <label>Tryb odbioru</label>
+                  <select id="pre-mode">
+                    <option value="wfm">WFM</option>
+                    <option value="fm">NFM</option>
+                    <option value="dab">DAB / DAB+</option>
+                    <option value="am">AM</option>
+                    <option value="usb">USB</option>
+                    <option value="lsb">LSB</option>
+                    <option value="cw">CW</option>
+                    <option value="dmr">DMR</option>
+                    <option value="dstar">D-STAR</option>
+                    <option value="ysf">YSF</option>
+                    <option value="nxdn">NXDN</option>
+                    <option value="m17">M17</option>
+                    <option value="p25">P25</option>
+                    <option value="aprs">APRS</option>
+                    <option value="ft8">FT8</option>
+                    <option value="ft4">FT4</option>
+                    <option value="rtty">RTTY</option>
+                    <option value="sstv">SSTV</option>
+                    <option value="adsb">ADS-B</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label>Logo stacji (URL lub plik)</label>
+                  <div class="inline-field">
+                    <input id="pre-logo-url" type="text" placeholder="https://... lub wgraj plik" style="flex:1" />
+                    <label class="btn btn-sm" style="cursor:pointer"><svg class="ico"><use href="#i-image"/></svg> Plik<input id="pre-logo-file" type="file" accept="image/*" style="display:none" /></label>
+                  </div>
+                </div>
+                <div class="form-row" id="pre-dmr-wrap" style="display:none">
+                  <label>Typ ruchu cyfrowego (DMR)</label>
+                  <select id="pre-dmr-traffic">
+                    <option value="auto">Auto</option>
+                    <option value="voice">Mowa (Voice)</option>
+                    <option value="data">Dane (Data)</option>
+                  </select>
+                </div>
+                <div class="form-row" id="pre-tone-wrap" style="display:none">
+                  <label>Blokada tonowa (CTCSS / DCS)</label>
+                  <div class="inline-field">
+                    <select id="pre-tone-mode">
+                      <option value="off">Brak</option>
+                      <option value="ctcss">CTCSS</option>
+                      <option value="dcs">DCS</option>
+                    </select>
+                    <input id="pre-ctcss-hz" type="number" step="0.1" value="88.5" style="width:90px" title="Hz" />
+                    <input id="pre-dcs-code" type="number" value="23" style="width:76px;display:none" title="Kod DCS" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Transmitter Location (for Broadcast FM, DAB+, Repeaters) -->
+              <div id="pre-tx-loc-box" class="unifi-subbox">
+                <div class="unifi-subbox-title"><svg class="ico"><use href="#i-pin"/></svg> Lokalizacja nadajnika (do automatycznego wyboru najbliższej stacji)</div>
+                <div class="unifi-form-grid">
+                  <div class="form-row"><label>Szerokość (Lat)</label><input id="pre-tx-lat" type="number" step="0.0001" placeholder="np. 50.0614" /></div>
+                  <div class="form-row"><label>Długość (Lon)</label><input id="pre-tx-lon" type="number" step="0.0001" placeholder="np. 19.9366" /></div>
+                  <div class="form-row"><label>Nazwa obiektu / miasta</label><input id="pre-tx-locname" type="text" placeholder="np. RTCN Chorągwica" /></div>
+                </div>
+              </div>
+
+              <!-- DAB+ Sub-Stations Builder (only for Broadcast DAB/DAB+) -->
+              <div id="pre-dab-subs-box" class="unifi-subbox hidden">
+                <div class="unifi-subbox-title"><svg class="ico"><use href="#i-radio"/></svg> Stacje wewnątrz multipleksu DAB / DAB+</div>
+                <div class="inline-field" style="flex-wrap:wrap">
+                  <input id="pre-dab-sub-name" type="text" placeholder="Nazwa stacji DAB+" style="flex:1;min-width:140px" />
+                  <input id="pre-dab-sub-sid" type="text" placeholder="SID np. 0x3211" style="width:110px" />
+                  <input id="pre-dab-sub-logo" type="text" placeholder="Logo URL (opcjonalnie)" style="flex:1;min-width:140px" />
+                  <button id="btn-pre-add-dab-sub" type="button" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-plus"/></svg> Dodaj stację</button>
+                </div>
+                <div id="pre-dab-subs-list" class="drv-table" style="margin-top:8px"></div>
+              </div>
+
+              <div class="settings-save-bar">
+                <button id="btn-pre-save" type="button" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-save"/></svg> <span class="rs-login-btn-label">Zapisz kanał</span></button>
+                <span id="pre-save-msg" class="status-note"></span>
+              </div>
             </div>
-          </div>
-          <div class="form-row"><label>rtl_tcp</label><input id="set-rtltcp" type="text" value="127.0.0.1:1234" /></div>
-          <div class="form-row"><label>Częstotliwość startowa</label><input id="set-freq" type="text" value="100M" /></div>
-          <div class="form-row"><label>Sample Rate</label>
-            <select id="set-rate">
-              <option value="250000">250 kSPS</option><option value="1024000">1.024 MSPS</option>
-              <option value="1536000">1.536 MSPS</option><option value="2048000">2.048 MSPS</option>
-              <option value="2400000" selected>2.400 MSPS</option><option value="2560000">2.560 MSPS</option>
-            </select>
-          </div>
-          <div class="form-row"><label>PPM</label><input id="set-ppm" type="number" min="-200" max="200" value="0" /></div>
-          <label class="chk"><input id="set-v4-notch" type="checkbox" checked /> Filtr Notch Blog V4</label>
-          <label class="chk"><input id="set-show-wizard" type="checkbox" /> Panel startowy przy otwarciu</label>
-        </div>
 
-        <div class="card">
-          <div class="card-header">
-            <h3 class="title-with-ico"><svg class="ico"><use href="#i-sliders"/></svg> Silnik FFT i Waterfall</h3>
-            <span class="pill">SIMD</span>
-          </div>
-          <div class="form-row"><label>Rozmiar FFT</label>
-            <select id="set-fft"><option value="1024">1024</option><option value="2048">2048</option><option value="4096" selected>4096</option><option value="8192">8192</option><option value="16384">16384</option></select>
-          </div>
-          <div class="form-row"><label>FPS Waterfalla (<span id="set-fps-val" class="tnum">30 FPS</span>)</label>
-            <input id="set-fps" type="range" min="5" max="60" step="1" value="30" />
-          </div>
-          <div class="form-row"><label>Wygładzanie (<span id="set-smooth-val" class="tnum">0.45</span>)</label>
-            <input id="set-smooth" type="range" min="0.05" max="0.95" step="0.05" value="0.45" />
-          </div>
-          <div class="form-row"><label>Domyślny tryb</label>
-            <select id="set-default-mode">
-              <option value="wfm">WFM</option><option value="fm">NFM</option><option value="am">AM</option>
-              <option value="usb">USB</option><option value="lsb">LSB</option><option value="cw">CW</option>
-              <option value="aprs">APRS 2m</option><option value="dab">DAB+</option>
-            </select>
-          </div>
-          <div class="settings-save-bar">
-            <button id="btn-set-save" class="btn btn-primary"><svg class="ico"><use href="#i-save"/></svg> Zapisz i zastosuj</button>
-            <span id="set-save-msg" class="status-note"></span>
-          </div>
-        </div>
-
-        <div class="card settings-wide" id="rtltcp-server-card">
-          <div class="card-header">
-            <h3 class="title-with-ico"><svg class="ico"><use href="#i-network"/></svg> Tryb pracy odbiornika: WebSDR ↔ Serwer rtl_tcp</h3>
-            <span class="ind" id="set-rtltcp-status-pill">Tryb WebSDR</span>
-          </div>
-          <p class="mode-desc">Przełącz cały odbiornik pomiędzy lokalnym <strong>WebSDR</strong> a wyłącznym serwerem <strong>rtl_tcp</strong>. W trybie <strong>rtl_tcp</strong> lokalny WebSDR (wodospad, demodulacja, skanery) zostaje wstrzymany i oddaje 100% kontroli nad RTL-SDR zdalnemu komputerowi (SDR#, SDR++, GQRX, CubicSDR, OpenWebRX).</p>
-          <div class="op-mode-switch" id="op-mode-switch">
-            <button type="button" class="op-mode-btn active" data-op="websdr">
-              <svg class="ico"><use href="#i-radio"/></svg>
-              <div>
-                <strong>Tryb WebSDR</strong>
-                <span>Lokalny odbiór, wodospad, RDS, DAB+, DMR, APRS</span>
-              </div>
-            </button>
-            <button type="button" class="op-mode-btn" data-op="rtltcp">
-              <svg class="ico"><use href="#i-network"/></svg>
-              <div>
-                <strong>Wyłączny serwer rtl_tcp</strong>
-                <span>Przekazuje RTL-SDR po sieci i oddaje 100% sterowania</span>
-              </div>
-            </button>
-          </div>
-          <div class="rtltcp-srv-grid">
-            <div class="rtltcp-srv-form">
-              <div class="inline-field">
-                <div class="form-row" style="flex:1">
-                  <label>Adres nasłuchu (0.0.0.0 = cała sieć LAN)</label>
-                  <input id="set-rtltcp-srv-bind" type="text" value="0.0.0.0" placeholder="0.0.0.0" />
-                </div>
-                <div class="form-row" style="width:110px">
-                  <label>Port TCP</label>
-                  <input id="set-rtltcp-srv-port" type="number" min="1024" max="65535" value="1234" />
-                </div>
-              </div>
-              <div class="form-row">
-                <label>Optymalizacja sieci (Profil Wi-Fi / LAN)</label>
-                <select id="set-rtltcp-profile">
-                  <option value="wifi" selected>Wi-Fi 5 GHz — Zalecane (bufor 8 MB, SO_SNDBUF 2 MB, 256 KB)</option>
-                  <option value="wifi_weak">Wi-Fi 2.4 GHz / Słaby zasięg — Maks. płynność (16 MB, 4 MB, 512 KB)</option>
-                  <option value="lan">Kabel LAN — Najniższe opóźnienie (2 MB, 1 MB, TCP_NODELAY)</option>
-                  <option value="custom">Własne parametry</option>
+            <div class="card">
+              <div class="card-header">
+                <h3>Zdefiniowane kanały (<span id="pre-count">0</span>)</h3>
+                <select id="pre-filter-cat" class="compact-sel">
+                  <option value="all">Wszystkie kategorie</option>
+                  <option value="broadcast_fm">Broadcast FM</option>
+                  <option value="broadcast_dab">Broadcast DAB / DAB+</option>
+                  <option value="amateur">Amatorskie</option>
+                  <option value="repeater">Przemiennik</option>
+                  <option value="services">Służby</option>
+                  <option value="aviation">Lotnictwo</option>
+                  <option value="other">Inne</option>
                 </select>
               </div>
-              <div class="inline-field">
-                <div class="form-row" style="flex:1">
-                  <label>Bufor jitter Wi-Fi (<span id="val-rtltcp-buf" class="tnum">8 MB</span>)</label>
-                  <input id="set-rtltcp-buf" type="range" min="2" max="32" step="2" value="8" />
-                </div>
-                <div class="form-row" style="width:125px">
-                  <label>TCP SO_SNDBUF</label>
-                  <select id="set-rtltcp-sndbuf">
-                    <option value="512">512 KB</option>
-                    <option value="1024">1 MB</option>
-                    <option value="2048" selected>2 MB</option>
-                    <option value="4096">4 MB</option>
-                  </select>
-                </div>
-                <div class="form-row" style="width:125px">
-                  <label>Pakietowanie</label>
-                  <select id="set-rtltcp-coalesce">
-                    <option value="64">64 KB</option>
-                    <option value="128">128 KB</option>
-                    <option value="256" selected>256 KB</option>
-                    <option value="512">512 KB</option>
-                  </select>
-                </div>
+              <div id="admin-presets-list" class="drv-table"></div>
+            </div>
+          </section>
+
+          <!-- ADMIN PANE 2: DMR VIRTUAL HOTSPOT (BrandMeister / DMR+ / TGIF) -->
+          <section id="set-pane-dmr-hotspot" class="unifi-set-pane hidden">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-globe"/></svg> DMR Virtual Hotspot (BrandMeister / Sieci DMR)</h3>
+                <span class="ind" id="dmr-hs-pill">Wyłączony</span>
               </div>
-              <label class="chk"><input id="set-rtltcp-nodelay" type="checkbox" /> TCP_NODELAY (wyłączone = płynniejsze ramki A-MPDU po Wi-Fi)</label>
+              <p class="mode-desc">Włącz wirtualny hotspot DMR, aby użytkownicy mogli monitorować i odsłuchiwać przez internet aktywne grupy rozmowne (Talkgroups) sieci BrandMeister, DMR+ lub TGIF bezpośrednio z panelu RadioServer.</p>
+
+              <label class="chk" style="margin:6px 0"><input id="dmr-hs-enabled" type="checkbox" /> <strong>Udostępnij użytkownikom DMR Virtual Hotspot (BrandMeister)</strong></label>
+              <div class="unifi-form-grid">
+                <div class="form-row">
+                  <label>Sieć DMR</label>
+                  <select id="dmr-hs-network">
+                    <option value="brandmeister">BrandMeister</option>
+                    <option value="dmrplus">DMR+</option>
+                    <option value="tgif">TGIF Network</option>
+                    <option value="custom">Własny serwer MMDVM</option>
+                  </select>
+                </div>
+                <div class="form-row"><label>Serwer Master (Host)</label><input id="dmr-hs-host" type="text" value="master.brandmeister.network" /></div>
+                <div class="form-row"><label>Port UDP</label><input id="dmr-hs-port" type="number" value="62031" /></div>
+                <div class="form-row"><label>DMR ID (RadioID)</label><input id="dmr-hs-dmrid" type="text" placeholder="np. 2601234" /></div>
+                <div class="form-row"><label>Znak wywoławczy</label><input id="dmr-hs-callsign" type="text" placeholder="np. SP9XYZ" /></div>
+                <div class="form-row"><label>Hasło Hotspot Security</label><input id="dmr-hs-pass" type="password" placeholder="Zostaw puste, aby nie zmieniać" /></div>
+              </div>
+              <div class="form-row" style="margin-top:8px">
+                <label>Dozwolone grupy rozmowne Talkgroups (oddzielone przecinkiem)</label>
+                <input id="dmr-hs-tgs" type="text" value="260, 2600, 2602, 26099, 91" />
+              </div>
               <div class="settings-save-bar">
-                <button id="btn-rtltcp-apply" class="btn btn-primary"><svg class="ico"><use href="#i-save"/></svg> Zastosuj ustawienia</button>
-                <span id="set-rtltcp-msg" class="status-note"></span>
+                <button id="btn-dmr-hs-save" type="button" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-save"/></svg> <span class="rs-login-btn-label">Zapisz Hotspot</span></button>
+                <span id="dmr-hs-msg" class="status-note"></span>
               </div>
             </div>
-            <div class="rtltcp-srv-info">
+          </section>
+
+          <!-- ADMIN PANE 3: USERS -->
+          <section id="set-pane-users" class="unifi-set-pane hidden">
+            <div class="card" id="admin-users-card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-users"/></svg> Użytkownicy serwera</h3>
+                <button id="btn-admin-refresh" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Odśwież</button>
+              </div>
+              <div class="admin-create-row">
+                <input id="adm-new-user" type="text" placeholder="Nowy login" />
+                <input id="adm-new-pass" type="password" placeholder="Hasło (min. 4 znaki)" />
+                <select id="adm-new-role">
+                  <option value="user" selected>Użytkownik</option>
+                  <option value="admin">Administrator</option>
+                </select>
+                <button id="btn-adm-create" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-plus"/></svg> Dodaj konto</button>
+                <span id="adm-msg" class="status-note"></span>
+              </div>
+              <div id="adm-users-list" class="drv-table"></div>
+            </div>
+          </section>
+
+          <!-- ADMIN PANE 4: RECEIVER HARDWARE CONFIG -->
+          <section id="set-pane-receiver" class="unifi-set-pane hidden">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-antenna"/></svg> Konfiguracja odbiornika RTL-SDR V3 / V4</h3>
+                <span class="pill">rustsdr.json</span>
+              </div>
+              <div class="unifi-form-grid">
+                <div class="form-row"><label>Źródło</label>
+                  <select id="set-backend"><option value="usb">USB (RTL-SDR V3 / V4)</option><option value="rtl_tcp">Zdalny rtl_tcp</option></select>
+                </div>
+                <div class="form-row"><label>Model</label>
+                  <select id="set-model"><option value="auto">Auto-detekcja</option><option value="v4">RTL-SDR Blog V4</option><option value="v3">RTL-SDR Blog V3</option></select>
+                </div>
+                <div class="form-row"><label>Urządzenie USB</label>
+                  <div class="inline-field">
+                    <select id="set-usb-device" style="flex:1"><option value="0">[0] Skanowanie...</option></select>
+                    <button id="btn-set-scan" class="btn btn-icon btn-sm"><svg class="ico"><use href="#i-refresh"/></svg></button>
+                  </div>
+                </div>
+                <div class="form-row"><label>Adres rtl_tcp</label><input id="set-rtltcp" type="text" value="127.0.0.1:1234" /></div>
+                <div class="form-row"><label>Częstotliwość startowa</label><input id="set-freq" type="text" value="100M" /></div>
+                <div class="form-row"><label>Sample Rate</label>
+                  <select id="set-rate">
+                    <option value="250000">250 kSPS</option><option value="1024000">1.024 MSPS</option>
+                    <option value="1536000">1.536 MSPS</option><option value="2048000">2.048 MSPS</option>
+                    <option value="2400000" selected>2.400 MSPS (Zalecane)</option><option value="2560000">2.560 MSPS</option>
+                  </select>
+                </div>
+                <div class="form-row"><label>Korekcja PPM</label><input id="set-ppm" type="number" min="-200" max="200" value="0" /></div>
+              </div>
+              <label class="chk" style="margin-top:8px"><input id="set-v4-notch" type="checkbox" checked /> Filtr Notch Blog V4</label>
+              <div class="settings-save-bar">
+                <button id="btn-set-save" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-save"/></svg> <span class="rs-login-btn-label">Zapisz i zastosuj</span></button>
+                <span id="set-save-msg" class="status-note"></span>
+              </div>
+            </div>
+          </section>
+
+          <!-- ADMIN PANE 5: FFT & WATERFALL ENGINE -->
+          <section id="set-pane-fft" class="unifi-set-pane hidden">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-sliders"/></svg> Silnik FFT i Waterfall</h3>
+                <span class="pill">SIMD</span>
+              </div>
+              <div class="unifi-form-grid">
+                <div class="form-row"><label>Rozmiar FFT</label>
+                  <select id="set-fft"><option value="1024">1024</option><option value="2048">2048</option><option value="4096" selected>4096</option><option value="8192">8192</option><option value="16384">16384</option></select>
+                </div>
+                <div class="form-row"><label>Domyślny tryb</label>
+                  <select id="set-default-mode">
+                    <option value="wfm">WFM</option><option value="fm">NFM</option><option value="am">AM</option>
+                    <option value="usb">USB</option><option value="lsb">LSB</option><option value="cw">CW</option>
+                    <option value="aprs">APRS 2m</option><option value="dab">DAB+</option>
+                  </select>
+                </div>
+                <div class="form-row"><label>FPS Waterfalla (<span id="set-fps-val" class="tnum">30 FPS</span>)</label>
+                  <input id="set-fps" type="range" min="5" max="60" step="1" value="30" />
+                </div>
+                <div class="form-row"><label>Wygładzanie (<span id="set-smooth-val" class="tnum">0.45</span>)</label>
+                  <input id="set-smooth" type="range" min="0.05" max="0.95" step="0.05" value="0.45" />
+                </div>
+              </div>
+              <div class="settings-save-bar">
+                <button id="btn-set-save-fft" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-save"/></svg> <span class="rs-login-btn-label">Zapisz FFT i Waterfall</span></button>
+                <span id="set-fft-msg" class="status-note"></span>
+              </div>
+            </div>
+          </section>
+
+          <!-- ADMIN PANE 6: OPERATING MODE (WebSDR <-> rtl_tcp) -->
+          <section id="set-pane-opmode" class="unifi-set-pane hidden">
+            <div class="card" id="rtltcp-server-card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-network"/></svg> Tryb pracy odbiornika: WebSDR ↔ Serwer rtl_tcp</h3>
+                <span class="ind" id="set-rtltcp-status-pill">Tryb WebSDR</span>
+              </div>
+              <p class="mode-desc">Przełącz cały odbiornik pomiędzy lokalnym <strong>WebSDR</strong> a wyłącznym serwerem <strong>rtl_tcp</strong> (SDR#, SDR++, GQRX, OpenWebRX).</p>
+              <div class="op-mode-switch" id="op-mode-switch">
+                <button type="button" class="op-mode-btn active" data-op="websdr">
+                  <svg class="ico"><use href="#i-radio"/></svg>
+                  <div>
+                    <strong>Tryb WebSDR</strong>
+                    <span>Lokalny odbiór, wodospad, RDS, DAB+, DMR, APRS, Replay</span>
+                  </div>
+                </button>
+                <button type="button" class="op-mode-btn" data-op="rtltcp">
+                  <svg class="ico"><use href="#i-network"/></svg>
+                  <div>
+                    <strong>Wyłączny serwer rtl_tcp</strong>
+                    <span>Przekazuje RTL-SDR po sieci i oddaje 100% sterowania</span>
+                  </div>
+                </button>
+              </div>
+              <div class="rtltcp-srv-grid">
+                <div class="rtltcp-srv-form">
+                  <div class="inline-field">
+                    <div class="form-row" style="flex:1">
+                      <label>Adres nasłuchu (0.0.0.0 = cała sieć LAN)</label>
+                      <input id="set-rtltcp-srv-bind" type="text" value="0.0.0.0" placeholder="0.0.0.0" />
+                    </div>
+                    <div class="form-row" style="width:110px">
+                      <label>Port TCP</label>
+                      <input id="set-rtltcp-srv-port" type="number" min="1024" max="65535" value="1234" />
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <label>Optymalizacja sieci (Profil Wi-Fi / LAN)</label>
+                    <select id="set-rtltcp-profile">
+                      <option value="wifi" selected>Wi-Fi 5 GHz — Zalecane (bufor 8 MB, SO_SNDBUF 2 MB, 256 KB)</option>
+                      <option value="wifi_weak">Wi-Fi 2.4 GHz / Słaby zasięg — Maks. płynność (16 MB, 4 MB, 512 KB)</option>
+                      <option value="lan">Kabel LAN — Najniższe opóźnienie (2 MB, 1 MB, TCP_NODELAY)</option>
+                      <option value="custom">Własne parametry</option>
+                    </select>
+                  </div>
+                  <div class="inline-field">
+                    <div class="form-row" style="flex:1">
+                      <label>Bufor jitter Wi-Fi (<span id="val-rtltcp-buf" class="tnum">8 MB</span>)</label>
+                      <input id="set-rtltcp-buf" type="range" min="2" max="32" step="2" value="8" />
+                    </div>
+                    <div class="form-row" style="width:125px">
+                      <label>TCP SO_SNDBUF</label>
+                      <select id="set-rtltcp-sndbuf">
+                        <option value="512">512 KB</option><option value="1024">1 MB</option>
+                        <option value="2048" selected>2 MB</option><option value="4096">4 MB</option>
+                      </select>
+                    </div>
+                    <div class="form-row" style="width:125px">
+                      <label>Pakietowanie</label>
+                      <select id="set-rtltcp-coalesce">
+                        <option value="64">64 KB</option><option value="128">128 KB</option>
+                        <option value="256" selected>256 KB</option><option value="512">512 KB</option>
+                      </select>
+                    </div>
+                  </div>
+                  <label class="chk"><input id="set-rtltcp-nodelay" type="checkbox" /> TCP_NODELAY</label>
+                  <div class="settings-save-bar">
+                    <button id="btn-rtltcp-apply" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-save"/></svg> <span class="rs-login-btn-label">Zastosuj ustawienia</span></button>
+                    <span id="set-rtltcp-msg" class="status-note"></span>
+                  </div>
+                </div>
+                <div class="rtltcp-srv-info">
+                  <div class="form-row">
+                    <label>Adres do wpisania w SDR# / SDR++ / GQRX</label>
+                    <div class="inline-field">
+                      <input id="set-rtltcp-connect-addr" type="text" readonly value="—" />
+                      <button id="btn-rtltcp-copy" class="btn btn-sm"><svg class="ico"><use href="#i-copy"/></svg> Kopiuj</button>
+                    </div>
+                  </div>
+                  <div class="rtltcp-bw-box" id="set-rtltcp-bw-tip">
+                    <div class="rtltcp-bw-top">
+                      <span>Aktualny strumień RTL-SDR:</span>
+                      <strong id="set-rtltcp-bw-val" class="tnum">2.400 MSPS • 38.4 Mbps</strong>
+                    </div>
+                    <div class="mode-desc">Wskazówka Wi-Fi: przy słabym zasięgu zmniejsz w kliencie Sample Rate do 1.024 MSPS.</div>
+                  </div>
+                  <div class="form-row">
+                    <label>Połączeni zdalni klienci (<span id="set-rtltcp-client-cnt">0</span>)</label>
+                    <div id="set-rtltcp-clients-list" class="rtltcp-clients-list">
+                      <span class="mode-desc">Tryb WebSDR — serwer rtl_tcp jest wyłączony.</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ADMIN PANE 7: SYSTEM RESOURCES (Embedded directly in Admin Settings!) -->
+          <section id="set-pane-resources" class="unifi-set-pane hidden">
+            <div class="monitor-grid">
+              <div class="card metric-card">
+                <div class="metric-label">CPU</div>
+                <div class="metric-big tnum" id="mon-cpu-pct">0.0%</div>
+                <div class="metric-sub" id="mon-cpu-brand">—</div>
+                <div class="bar-bg"><div class="bar-fill bar-accent" id="mon-cpu-bar"></div></div>
+              </div>
+              <div class="card metric-card">
+                <div class="metric-label">Pamięć RAM</div>
+                <div class="metric-big tnum" id="mon-ram-pct">0.0%</div>
+                <div class="metric-sub" id="mon-ram-detail">—</div>
+                <div class="bar-bg"><div class="bar-fill bar-green" id="mon-ram-bar"></div></div>
+              </div>
+              <div class="card metric-card">
+                <div class="metric-label">RadioServer</div>
+                <div class="metric-big tnum" id="mon-proc-ram">0 MB</div>
+                <div class="metric-sub" id="mon-proc-cpu">—</div>
+                <div class="bar-bg"><div class="bar-fill bar-accent" id="mon-proc-bar"></div></div>
+              </div>
+              <div class="card metric-card">
+                <div class="metric-label">Temperatura</div>
+                <div class="metric-big tnum" id="mon-temp">—</div>
+                <div class="metric-sub" id="mon-os-info">—</div>
+                <div class="bar-bg"><div class="bar-fill bar-green" id="mon-temp-bar"></div></div>
+              </div>
+              <div class="card metric-card">
+                <div class="metric-label">Strumień IQ</div>
+                <div class="metric-big tnum" id="mon-iq-mbps">0.00 MB/s</div>
+                <div class="metric-sub" id="mon-iq-detail">—</div>
+              </div>
+              <div class="card metric-card">
+                <div class="metric-label">DSP / Uptime</div>
+                <div class="metric-mid" id="mon-simd">—</div>
+                <div class="metric-sub" id="mon-uptime">—</div>
+              </div>
+            </div>
+            <div class="monitor-bottom" style="margin-top:12px">
+              <div class="card">
+                <div class="card-header">
+                  <h3 class="title-with-ico"><svg class="ico"><use href="#i-cpu"/></svg> Rdzenie CPU</h3>
+                  <span class="pill" id="mon-cores-badge">0</span>
+                </div>
+                <div id="mon-cores-grid" class="cores-grid"></div>
+              </div>
+              <div class="card">
+                <div class="card-header">
+                  <h3 class="title-with-ico"><svg class="ico"><use href="#i-activity"/></svg> Historia (60s)</h3>
+                  <span class="pill" id="mon-hw-path">—</span>
+                </div>
+                <canvas id="mon-history-canvas" height="170"></canvas>
+                <div class="meta-grid" id="mon-meta-grid"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ADMIN PANE 8: MANAGEMENT (Updates, Driver, Decoders, Recording Toggle, Danger Zone) -->
+          <section id="set-pane-manage" class="unifi-set-pane hidden">
+            <!-- Software Updates -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.3</span>
+              </div>
+              <div class="danger-zone-body">
+                <div class="danger-zone-desc">
+                  <strong id="upd-status-title">Sprawdź dostępność nowej wersji w GitHub / APT</strong>
+                  <p id="upd-status-desc">Kliknij „Sprawdź aktualizacje”, aby porównać zainstalowaną wersję z najnowszym wydaniem RadioServer.</p>
+                </div>
+                <div class="driver-actions">
+                  <button id="btn-upd-check" type="button" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Sprawdź aktualizacje</button>
+                  <button id="btn-upd-apply" type="button" class="btn btn-sm btn-primary hidden"><svg class="ico"><use href="#i-download"/></svg> Aktualizuj teraz</button>
+                </div>
+              </div>
+              <pre id="upd-log" class="driver-log hidden"></pre>
+            </div>
+
+            <!-- Global Recording Engine Toggle -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-disc"/></svg> Nagrywanie w tle i zakładka Replay</h3>
+                <span class="ind" id="adm-rec-pill">Włączone</span>
+              </div>
+              <div class="danger-zone-body">
+                <div class="danger-zone-desc">
+                  <strong>Udostępnij nagrywanie programu użytkownikom</strong>
+                  <p>Pozwala użytkownikom planować nagrywanie do 24 h w przód na maks. 3 kanałach (limit 30 h na konto, auto-usuwanie po 7 dniach) oraz odtwarzać i pobierać fragmenty w zakładce Replay.</p>
+                </div>
+                <label class="chk"><input id="adm-rec-enabled" type="checkbox" checked /> Włącz nagrywanie</label>
+              </div>
+              <span id="adm-rec-msg" class="status-note"></span>
+            </div>
+
+            <!-- Windows WinUSB Driver -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-usb"/></svg> Sterownik USB (WinUSB)</h3>
+                <div class="driver-actions">
+                  <button id="btn-drv-refresh" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Sprawdź</button>
+                  <button id="btn-drv-install" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-download"/></svg> Zainstaluj WinUSB</button>
+                </div>
+              </div>
+              <div id="drv-status-banner" class="driver-summary">Sprawdzanie urządzeń USB...</div>
+              <div id="drv-devices-list" class="drv-table"></div>
+              <pre id="drv-install-log" class="driver-log hidden"></pre>
+            </div>
+
+            <!-- Decoders Status -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-sparkles"/></svg> Status dekoderów (DMR, D-STAR, YSF, NXDN, M17, P25, DAB+, FT8, SSTV)</h3>
+              </div>
+              <div id="decoder-tools" class="decoder-tools"></div>
+            </div>
+
+            <!-- ADMIN DANGER ZONE -->
+            <div id="admin-danger-zone" class="card danger-zone-card hidden">
+              <div class="card-header">
+                <h3 class="title-with-ico danger-zone-title"><svg class="ico ico-danger"><use href="#i-alert"/></svg> Danger Zone — Rekonfiguracja serwera</h3>
+                <span class="pill pill-danger">Administrator</span>
+              </div>
+              <div class="danger-zone-body">
+                <div class="danger-zone-desc">
+                  <strong>Rekonfiguracja fabryczna RadioServer</strong>
+                  <p>Trwale wymazuje wszystkie konta użytkowników, grupy kanałów, katalog predefiniowanych stacji, nagrania Replay, lokalizację QTH oraz wszystkie ustawienia serwera, a następnie uruchamia kreator pierwszego uruchomienia od zera.</p>
+                </div>
+                <button id="btn-admin-reconfigure" type="button" class="btn-danger-solid">
+                  <svg class="ico"><use href="#i-alert"/></svg> Rekonfiguruj
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- USER PANE 1: MY CHANNEL GROUPS & CHANNELS -->
+          <section id="set-pane-my-channels" class="unifi-set-pane hidden">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-layers"/></svg> Moje grupy kanałów</h3>
+              </div>
+              <div class="inline-field">
+                <input id="usr-new-group-name" type="text" placeholder="Nazwa nowej grupy (np. Moje FM, 2m Lokalne, Lotnictwo)" style="flex:1" />
+                <button id="btn-usr-create-group" type="button" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-plus"/></svg> <span class="rs-login-btn-label">Utwórz grupę</span></button>
+              </div>
+              <span id="usr-grp-msg" class="status-note"></span>
+              <div id="usr-groups-manage-list" class="drv-table" style="margin-top:8px"></div>
+            </div>
+
+            <!-- Add Channel from Admin Presets (with Nearest Transmitter Auto-Recommendation!) -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-sparkles"/></svg> Dodaj kanał z listy predefiniowanej (najbliższe nadajniki)</h3>
+                <select id="usr-preset-cat-filter" class="compact-sel">
+                  <option value="all">Wszystkie kategorie</option>
+                  <option value="broadcast_fm">Broadcast FM</option>
+                  <option value="broadcast_dab">Broadcast DAB / DAB+</option>
+                  <option value="amateur">Amatorskie</option>
+                  <option value="repeater">Przemiennik</option>
+                  <option value="services">Służby</option>
+                  <option value="aviation">Lotnictwo</option>
+                  <option value="other">Inne</option>
+                </select>
+              </div>
               <div class="form-row">
-                <label>Adres do wpisania w SDR# / SDR++ / GQRX</label>
+                <label>Docelowa grupa</label>
+                <select id="usr-preset-target-group"></select>
+              </div>
+              <div id="usr-presets-pick-list" class="drv-table" style="margin-top:8px"></div>
+            </div>
+
+            <!-- Add Custom Channel Directly -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-plus"/></svg> Dodaj własny kanał ręcznie</h3>
+              </div>
+              <div class="unifi-form-grid">
+                <div class="form-row"><label>Docelowa grupa</label><select id="usr-cust-group"></select></div>
+                <div class="form-row"><label>Nazwa kanału</label><input id="usr-cust-name" type="text" placeholder="np. Przemiennik SR9P" /></div>
+                <div class="form-row"><label>Częstotliwość RX (MHz)</label><input id="usr-cust-freq" type="text" placeholder="np. 145.650 lub 96.4" /></div>
+                <div class="form-row">
+                  <label>Typ odbioru (modulacja)</label>
+                  <select id="usr-cust-mode">
+                    <option value="wfm">WFM (Radio FM)</option>
+                    <option value="fm" selected>NFM</option>
+                    <option value="am">AM</option>
+                    <option value="usb">USB</option>
+                    <option value="lsb">LSB</option>
+                    <option value="cw">CW</option>
+                    <option value="sam">SAM</option>
+                    <option value="dab">DAB / DAB+</option>
+                    <option value="dmr">DMR</option>
+                    <option value="dstar">D-STAR</option>
+                    <option value="ysf">YSF (C4FM)</option>
+                    <option value="nxdn">NXDN</option>
+                    <option value="m17">M17</option>
+                    <option value="p25">P25</option>
+                    <option value="aprs">APRS</option>
+                    <option value="ft8">FT8</option>
+                    <option value="ft4">FT4</option>
+                    <option value="rtty">RTTY</option>
+                    <option value="sstv">SSTV</option>
+                    <option value="pocsag">POCSAG</option>
+                    <option value="adsb">ADS-B</option>
+                    <option value="freedv">FreeDV</option>
+                    <option value="tetra">TETRA</option>
+                  </select>
+                </div>
+                <div class="form-row" id="usr-cust-dmr-wrap" style="display:none">
+                  <label>Domyślny typ ruchu DMR</label>
+                  <select id="usr-cust-dmr-traffic">
+                    <option value="voice">Mowa (Voice)</option>
+                    <option value="data">Dane (Data)</option>
+                    <option value="auto">Auto</option>
+                  </select>
+                </div>
+                <div class="form-row" id="usr-cust-tone-wrap">
+                  <label>Kody CTCSS / DCS (jeśli wymagane)</label>
+                  <div class="inline-field">
+                    <select id="usr-cust-tone-mode">
+                      <option value="off">Brak</option>
+                      <option value="ctcss">CTCSS</option>
+                      <option value="dcs">DCS</option>
+                    </select>
+                    <input id="usr-cust-ctcss-hz" type="number" step="0.1" value="88.5" style="width:90px;display:none" />
+                    <input id="usr-cust-dcs-code" type="number" value="23" style="width:76px;display:none" />
+                  </div>
+                </div>
+              </div>
+              <div class="settings-save-bar">
+                <button id="btn-usr-cust-add" type="button" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-plus"/></svg> <span class="rs-login-btn-label">Dodaj kanał do grupy</span></button>
+                <span id="usr-cust-msg" class="status-note"></span>
+              </div>
+            </div>
+          </section>
+
+          <!-- USER PANE 2: RECORDING SCHEDULER (max 3 channels, 24h window, 30h quota) -->
+          <section id="set-pane-recording" class="unifi-set-pane hidden">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-disc"/></svg> Planowanie nagrywania w tle</h3>
+                <span class="pill tnum" id="rec-sched-quota-pill">0.0 / 30.0 h • maks. 3 kanały</span>
+              </div>
+              <p class="mode-desc">Możesz ustawić nagrywanie maksymalnie na <strong>3 kanałach jednocześnie</strong> i do <strong>24 godzin do przodu</strong>. Pierwszy kanał, na którym pojawi się transmisja, nagrywa się nieprzerwanie do jej zakończenia (inny kanał go nie przerywa). Stacje Broadcast FM (WFM) nagrywane są ciągle. Limit: 30 h / konto, auto-usuwanie po 7 dniach.</p>
+
+              <div id="rec-disabled-notice" class="auth-msg hidden" style="margin:6px 0">Nagrywanie jest wyłączone przez administratora serwera.</div>
+
+              <div class="unifi-form-grid">
+                <div class="form-row">
+                  <label>Wybierz z moich kanałów (opcjonalnie)</label>
+                  <select id="rec-pick-my-ch"><option value="">— Wpisz ręcznie poniżej —</option></select>
+                </div>
+                <div class="form-row"><label>Nazwa kanału</label><input id="rec-ch-name" type="text" placeholder="np. RMF FM lub 2m Przemiennik" /></div>
+                <div class="form-row"><label>Częstotliwość RX (MHz)</label><input id="rec-freq" type="text" placeholder="np. 145.650" /></div>
+                <div class="form-row">
+                  <label>Modulacja</label>
+                  <select id="rec-mode">
+                    <option value="wfm">WFM (ciągłe nagrywanie FM)</option>
+                    <option value="fm" selected>NFM (nagrywanie po nośnej / VOX)</option>
+                    <option value="am">AM (VOX)</option>
+                    <option value="usb">USB (VOX)</option>
+                    <option value="lsb">LSB (VOX)</option>
+                    <option value="dmr">DMR (VOX)</option>
+                  </select>
+                </div>
+                <div class="form-row"><label>Początek nagrywania</label><input id="rec-start" type="datetime-local" /></div>
+                <div class="form-row"><label>Koniec nagrywania (maks. +24 h)</label><input id="rec-end" type="datetime-local" /></div>
+              </div>
+              <div class="settings-save-bar">
+                <button id="btn-rec-add-sched" type="button" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-disc"/></svg> <span class="rs-login-btn-label">Zaplanuj nagrywanie</span></button>
+                <span id="rec-sched-msg" class="status-note"></span>
+              </div>
+
+              <div style="margin-top:14px">
+                <strong style="font-size:13px">Aktywne harmonogramy (<span id="rec-sched-cnt">0</span> / 3)</strong>
+                <div id="rec-schedules-list" class="drv-table" style="margin-top:8px"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- USER PANE 3: ACCOUNT (Change Username & Password + Logout) -->
+          <section id="set-pane-account" class="unifi-set-pane hidden">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-user"/></svg> Moje konto</h3>
+                <span class="pill" id="acc-role-badge">Użytkownik</span>
+              </div>
+              <div class="acc-logged-box">
+                <div>
+                  <strong id="acc-logged-name">—</strong>
+                  <div class="mode-desc" id="acc-logged-role">Sesja 90 dni</div>
+                </div>
+                <button id="btn-do-logout" class="btn btn-sm btn-danger"><svg class="ico"><use href="#i-logout"/></svg> Wyloguj się</button>
+              </div>
+
+              <div class="unifi-subbox" style="margin-top:12px">
+                <div class="unifi-subbox-title"><svg class="ico"><use href="#i-user"/></svg> Zmiana nazwy użytkownika (Login)</div>
                 <div class="inline-field">
-                  <input id="set-rtltcp-connect-addr" type="text" readonly value="—" />
-                  <button id="btn-rtltcp-copy" class="btn btn-sm"><svg class="ico"><use href="#i-copy"/></svg> Kopiuj</button>
+                  <input id="acc-new-username" type="text" placeholder="Nowy login (2–32 znaki)" style="flex:1" />
+                  <button id="btn-change-username" type="button" class="btn btn-sm btn-primary">Zmień login</button>
                 </div>
+                <div id="acc-user-msg" class="status-note"></div>
               </div>
-              <div class="rtltcp-bw-box" id="set-rtltcp-bw-tip">
-                <div class="rtltcp-bw-top">
-                  <span>Aktualny strumień RTL-SDR:</span>
-                  <strong id="set-rtltcp-bw-val" class="tnum">2.400 MSPS • 38.4 Mbps</strong>
+
+              <div class="unifi-subbox" style="margin-top:10px">
+                <div class="unifi-subbox-title"><svg class="ico"><use href="#i-lock"/></svg> Zmiana hasła</div>
+                <div class="inline-field">
+                  <input id="acc-new-pass" type="password" placeholder="Nowe hasło (min. 4 znaki)" style="flex:1" />
+                  <button id="btn-change-pass" type="button" class="btn btn-sm btn-primary">Zmień hasło</button>
                 </div>
-                <div class="mode-desc">Wskazówka Wi-Fi: jeśli tnie na słabym Wi-Fi 2.4 GHz, zmniejsz w SDR#/SDR++ <strong>Sample Rate</strong> z 2.048/2.4 MSPS na <strong>1.024 MSPS (16 Mbps)</strong> lub <strong>0.25 MSPS (4 Mbps)</strong> — to natychmiast zmniejsza ruch 2–8×.</div>
-              </div>
-              <div class="form-row">
-                <label>Połączeni zdalni klienci (<span id="set-rtltcp-client-cnt">0</span>)</label>
-                <div id="set-rtltcp-clients-list" class="rtltcp-clients-list">
-                  <span class="mode-desc">Tryb WebSDR — serwer rtl_tcp jest wyłączony.</span>
-                </div>
+                <div id="acc-pass-msg" class="status-note"></div>
               </div>
             </div>
-          </div>
+          </section>
+
         </div>
 
-        <div class="card settings-wide">
-          <div class="card-header">
-            <h3 class="title-with-ico"><svg class="ico"><use href="#i-usb"/></svg> Sterownik Windows WinUSB</h3>
-            <div class="driver-actions">
-              <button id="btn-drv-refresh" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Odśwież</button>
-              <button id="btn-drv-install" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-download"/></svg> Zainstaluj WinUSB</button>
-            </div>
+        <!-- RIGHT: UNIFI DARK MODE ICON NAVIGATION SIDEBAR -->
+        <aside class="unifi-set-sidebar" aria-label="Menu ustawień">
+          <!-- Admin Section -->
+          <div id="unifi-nav-admin-group" class="unifi-nav-group hidden">
+            <div class="unifi-nav-heading">Administracja</div>
+            <button type="button" class="unifi-nav-item" data-pane="presets"><svg class="ico"><use href="#i-layers"/></svg><span>Predefiniowane kanały</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="dmr-hotspot"><svg class="ico"><use href="#i-globe"/></svg><span>DMR Virtual Hotspot</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="users"><svg class="ico"><use href="#i-users"/></svg><span>Użytkownicy</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="receiver"><svg class="ico"><use href="#i-antenna"/></svg><span>Konfiguracja odbiornika</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="fft"><svg class="ico"><use href="#i-sliders"/></svg><span>Silnik FFT i Waterfall</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="opmode"><svg class="ico"><use href="#i-network"/></svg><span>Tryb pracy odbiornika</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="resources"><svg class="ico"><use href="#i-activity"/></svg><span>Zasoby</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="manage"><svg class="ico"><use href="#i-wrench"/></svg><span>Zarządzanie</span></button>
           </div>
-          <div id="drv-status-banner" class="driver-summary">Sprawdzanie urządzeń USB...</div>
-          <div id="drv-devices-list" class="drv-table"></div>
-          <pre id="drv-install-log" class="driver-log hidden"></pre>
-        </div>
 
-        <!-- ADMIN DANGER ZONE (Visible only to Administrator) -->
-        <div id="admin-danger-zone" class="card settings-wide danger-zone-card hidden">
-          <div class="card-header">
-            <h3 class="title-with-ico danger-zone-title"><svg class="ico ico-danger"><use href="#i-alert"/></svg> Danger Zone — Reset i rekonfiguracja serwera</h3>
-            <span class="pill pill-danger">Administrator</span>
+          <!-- Personal / User Section -->
+          <div class="unifi-nav-group">
+            <div class="unifi-nav-heading">Użytkownik</div>
+            <button type="button" class="unifi-nav-item" data-pane="my-channels"><svg class="ico"><use href="#i-star"/></svg><span>Moje grupy i kanały</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="recording" id="unifi-nav-recording"><svg class="ico"><use href="#i-disc"/></svg><span>Nagrywanie</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="account"><svg class="ico"><use href="#i-user"/></svg><span>Konto</span></button>
           </div>
-          <div class="danger-zone-body">
-            <div class="danger-zone-desc">
-              <strong>Rekonfiguracja fabryczna RadioServer</strong>
-              <p>Trwale wymazuje wszystkie konta użytkowników, sesje, zapisane kanały, lokalizację QTH, zapisane listy <strong>Stacje FM</strong> oraz <strong>Stacje DAB / DAB+</strong> i wszystkie ustawienia serwera, a następnie uruchamia kreator pierwszego uruchomienia od zera.</p>
-            </div>
-            <button id="btn-admin-reconfigure" type="button" class="btn-danger-solid">
-              <svg class="ico"><use href="#i-alert"/></svg> Rekonfiguruj
-            </button>
-          </div>
-        </div>
+        </aside>
       </div>
     </main>
 
@@ -1335,9 +1835,9 @@
           <p class="reconf-warn-sub">Ta operacja jest <strong>nieodwracalna</strong> i trwale usunie:</p>
           <ul class="reconf-warn-list">
             <li>wszystkie konta użytkowników (w tym obecne konto administratora) i aktywne sesje,</li>
-            <li>zapisane kanały ulubione i ustawienia odbiornika,</li>
-            <li>ustawioną lokalizację radioodbiornika na mapie (QTH),</li>
-            <li>zapisane listy <strong>Stacje FM</strong> oraz <strong>Stacje DAB / DAB+</strong>.</li>
+            <li>wszystkie predefiniowane kanały, grupy kanałów i ulubione,</li>
+            <li>wszystkie zapisane nagrania Replay i harmonogramy,</li>
+            <li>ustawioną lokalizację radioodbiornika na mapie (QTH) oraz konfigurację serwera.</li>
           </ul>
           <div id="reconf-msg" class="auth-msg"></div>
         </div>
@@ -1348,75 +1848,12 @@
       </div>
     </div>
 
-    <!-- VIEW 5: SYSTEM RESOURCES MONITOR -->
-    <main id="view-monitor" class="main-stage hidden">
-      <div class="mobile-only ios-segmented" style="margin-bottom:4px">
-        <button class="ios-seg-btn" data-sys-sub="settings">Ustawienia</button>
-        <button class="ios-seg-btn active" data-sys-sub="monitor">Zasoby</button>
-      </div>
-      <div class="monitor-grid">
-        <div class="card metric-card">
-          <div class="metric-label">CPU</div>
-          <div class="metric-big tnum" id="mon-cpu-pct">0.0%</div>
-          <div class="metric-sub" id="mon-cpu-brand">—</div>
-          <div class="bar-bg"><div class="bar-fill bar-accent" id="mon-cpu-bar"></div></div>
-        </div>
-        <div class="card metric-card">
-          <div class="metric-label">Pamięć RAM</div>
-          <div class="metric-big tnum" id="mon-ram-pct">0.0%</div>
-          <div class="metric-sub" id="mon-ram-detail">—</div>
-          <div class="bar-bg"><div class="bar-fill bar-green" id="mon-ram-bar"></div></div>
-        </div>
-        <div class="card metric-card">
-          <div class="metric-label">MandarinSDR</div>
-          <div class="metric-big tnum" id="mon-proc-ram">0 MB</div>
-          <div class="metric-sub" id="mon-proc-cpu">—</div>
-          <div class="bar-bg"><div class="bar-fill bar-accent" id="mon-proc-bar"></div></div>
-        </div>
-        <div class="card metric-card">
-          <div class="metric-label">Temperatura</div>
-          <div class="metric-big tnum" id="mon-temp">—</div>
-          <div class="metric-sub" id="mon-os-info">—</div>
-          <div class="bar-bg"><div class="bar-fill bar-green" id="mon-temp-bar"></div></div>
-        </div>
-        <div class="card metric-card">
-          <div class="metric-label">Strumień IQ</div>
-          <div class="metric-big tnum" id="mon-iq-mbps">0.00 MB/s</div>
-          <div class="metric-sub" id="mon-iq-detail">—</div>
-        </div>
-        <div class="card metric-card">
-          <div class="metric-label">DSP / Uptime</div>
-          <div class="metric-mid" id="mon-simd">—</div>
-          <div class="metric-sub" id="mon-uptime">—</div>
-        </div>
-      </div>
-
-      <div class="monitor-bottom">
-        <div class="card">
-          <div class="card-header">
-            <h3 class="title-with-ico"><svg class="ico"><use href="#i-cpu"/></svg> Rdzenie CPU</h3>
-            <span class="pill" id="mon-cores-badge">0</span>
-          </div>
-          <div id="mon-cores-grid" class="cores-grid"></div>
-        </div>
-        <div class="card">
-          <div class="card-header">
-            <h3 class="title-with-ico"><svg class="ico"><use href="#i-activity"/></svg> Historia (60s)</h3>
-            <span class="pill" id="mon-hw-path">—</span>
-          </div>
-          <canvas id="mon-history-canvas" height="170"></canvas>
-          <div class="meta-grid" id="mon-meta-grid"></div>
-        </div>
-      </div>
-    </main>
-
     <!-- FLOATING iOS-STYLE MOBILE BOTTOM TAB BAR (Visible ONLY on phones <= 820px!) -->
     <nav class="mobile-bottom-nav" aria-label="Nawigacja mobilna">
       <button class="mnav-tab active" data-view="sdr"><svg class="ico"><use href="#i-radio"/></svg><span>Radio</span></button>
-      <button class="mnav-tab" data-view="stations"><svg class="ico"><use href="#i-stations"/></svg><span>Stacje</span></button>
+      <button class="mnav-tab" data-view="replay"><svg class="ico"><use href="#i-clock"/></svg><span>Replay</span></button>
       <button class="mnav-tab" data-view="map"><svg class="ico"><use href="#i-map"/></svg><span>Mapa</span></button>
-      <button class="mnav-tab" data-view="accounts"><svg class="ico"><use href="#i-user"/></svg><span>Konto</span></button>
-      <button class="mnav-tab" data-view="settings"><svg class="ico"><use href="#i-settings"/></svg><span>System</span></button>
+      <button class="mnav-tab" data-view="settings"><svg class="ico"><use href="#i-settings"/></svg><span>Ustawienia</span></button>
     </nav>
   </div>
 

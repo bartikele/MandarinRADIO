@@ -23,7 +23,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tracing::{debug, info};
 
-use crate::auth::{AuthManager, UserRole, SESSION_TTL_SECS};
+use crate::auth::{AuthManager, UserChannel, UserRole, SESSION_TTL_SECS};
 use crate::config::{default_presets, AppConfig, DemodMode};
 use crate::driver_win::{
     inspect_driver_status, install_winusb_driver_auto, WinDriverInstallResult, WinDriverStatus,
@@ -42,10 +42,11 @@ use crate::dsp::{
 };
 use crate::logos::StationLogoManager;
 use crate::map::MapStore;
+use crate::presets::{PredefinedChannel, PresetStore};
+use crate::recorder::{slice_wav_fragment, RecorderManager};
 use crate::scanner::{
-    build_ensemble_from_dabradio, enrich_dab_ensembles_online, enrich_fm_stations_online,
-    lookup_dab_channel, probe_dab_ensemble_metadata, scan_dab_band, scan_fm_band, BroadcastStore,
-    DAB_CHANNELS,
+    build_ensemble_from_dabradio, lookup_dab_channel, probe_dab_ensemble_metadata, scan_dab_band,
+    scan_fm_band, BroadcastStore, DAB_CHANNELS,
 };
 use crate::sdr::{
     rtlsdr_usb::list_rtlsdr_devices,
@@ -228,6 +229,8 @@ pub struct AppState {
     pub broadcast_store: Arc<BroadcastStore>,
     pub logos: Arc<StationLogoManager>,
     pub map_store: Arc<MapStore>,
+    pub preset_store: Arc<PresetStore>,
+    pub recorder: Arc<RecorderManager>,
     pub sstv_gallery: Arc<RwLock<Vec<SstvDecodedImage>>>,
     pub provision_state: Arc<RwLock<ProvisionState>>,
     pub receiver_state: Arc<RwLock<SharedReceiverState>>,
@@ -271,9 +274,34 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/presets", get(api_presets))
         .route("/api/auth/logout", post(api_auth_logout))
         .route("/api/auth/password", post(api_auth_password))
+        .route("/api/auth/username", post(api_auth_username))
         .route("/api/admin/users", get(api_admin_list_users).post(api_admin_create_user))
         .route("/api/admin/users/{username}", delete(api_admin_delete_user))
         .route("/api/admin/reconfigure", post(api_admin_reconfigure))
+        // Admin Predefined Channel Catalog & User Channel Groups / Favorites
+        .route("/api/presets/catalog", get(api_presets_catalog))
+        .route("/api/admin/presets", post(api_admin_upsert_preset))
+        .route("/api/admin/presets/{id}", delete(api_admin_delete_preset))
+        .route("/api/user/groups", get(api_user_list_groups).post(api_user_create_group))
+        .route("/api/user/groups/{id}", delete(api_user_delete_group))
+        .route("/api/user/groups/{id}/channels", post(api_user_add_group_channel))
+        .route("/api/user/groups/{gid}/channels/{cid}", delete(api_user_delete_group_channel))
+        .route("/api/user/channels/{cid}/favorite", post(api_user_toggle_channel_fav))
+        // Admin DMR Virtual Hotspot (BrandMeister / DMR+ / TGIF)
+        .route("/api/dmr-hotspot/status", get(api_dmr_hotspot_status))
+        .route("/api/admin/dmr-hotspot", post(api_admin_dmr_hotspot))
+        .route("/api/dmr-hotspot/lastheard", get(api_dmr_hotspot_lastheard))
+        // Scheduled Background Recorder & Replay (max 3 ch, 24h window, 30h quota, 7d retention)
+        .route("/api/recordings", get(api_recordings_overview))
+        .route("/api/recordings/schedules", post(api_recordings_add_schedule))
+        .route("/api/recordings/schedules/{id}", delete(api_recordings_del_schedule))
+        .route("/api/recordings/segments/{id}", delete(api_recordings_del_segment))
+        .route("/api/replay/audio/{id}", get(api_replay_audio))
+        .route("/api/replay/download/{id}", get(api_replay_download))
+        .route("/api/admin/recording/toggle", post(api_admin_recording_toggle))
+        // Admin Software Update Checker & Pi 4B APT Upgrader
+        .route("/api/admin/update/check", get(api_admin_update_check))
+        .route("/api/admin/update/apply", post(api_admin_update_apply))
         .route("/api/bookmarks", get(api_list_bookmarks).post(api_add_bookmark))
         .route("/api/bookmarks/{id}", delete(api_delete_bookmark))
         // FM & DAB+ Scanners, Ensembles & Real Station Logos
@@ -708,6 +736,12 @@ async fn api_oobe_devices(State(state): State<AppState>) -> Response {
 struct OobeStartReq {
     admin_username: String,
     admin_password: String,
+    #[serde(default)]
+    first_user_username: String,
+    #[serde(default)]
+    first_user_password: String,
+    #[serde(default)]
+    first_user_role: Option<UserRole>,
     qth_lat: f64,
     qth_lon: f64,
     #[serde(default)]
@@ -756,6 +790,19 @@ async fn api_oobe_start(
         }
     };
 
+    // Optional Step 3: create the first additional user if provided
+    let first_u = req.first_user_username.trim();
+    if !first_u.is_empty() {
+        let role = req.first_user_role.unwrap_or(UserRole::User);
+        if let Err(e) = state.auth.create_user(first_u, &req.first_user_password, role) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "message": format!("Błąd konta użytkownika: {}", e) })),
+            )
+                .into_response();
+        }
+    }
+
     let qth_name = if req.qth_name.trim().is_empty() {
         "RadioServer QTH".to_string()
     } else {
@@ -766,6 +813,12 @@ async fn api_oobe_start(
         let mut cfg = state.app_cfg.write();
         cfg.backend_mode = crate::config::BackendMode::Usb;
         cfg.usb_device_index = req.usb_device_index;
+        cfg.sample_rate = 2_400_000;
+        cfg.fft_size = 4096;
+        cfg.waterfall_fps = 30;
+        cfg.v4_notch_filter = true;
+        cfg.direct_sampling = DirectSamplingMode::AutoHf;
+        cfg.gain_auto = true;
         cfg.server_lat = Some(req.qth_lat);
         cfg.server_lon = Some(req.qth_lon);
         cfg.server_qth_name = qth_name.clone();
@@ -783,9 +836,9 @@ async fn api_oobe_start(
         running: true,
         done: false,
         error: None,
-        progress_pct: 8,
+        progress_pct: 12,
         stage: "saving".to_string(),
-        message: "Zapisywanie konta administratora i lokalizacji odbiornika...".to_string(),
+        message: "Zapisywanie kont i lokalizacji QTH...".to_string(),
         fm_count: 0,
         dab_channels: 0,
         dab_services: 0,
@@ -793,7 +846,7 @@ async fn api_oobe_start(
 
     let bg_state = state.clone();
     tokio::spawn(async move {
-        run_initial_server_provisioning(bg_state, req.qth_lat, req.qth_lon).await;
+        run_initial_server_provisioning(bg_state).await;
     });
 
     let cookie = format!(
@@ -816,15 +869,15 @@ async fn api_oobe_provision_status(State(state): State<AppState>) -> Json<Provis
     Json(state.provision_state.read().clone())
 }
 
-async fn run_initial_server_provisioning(state: AppState, qth_lat: f64, qth_lon: f64) {
-    // 1. Ensure RTL-SDR hardware backend is open if a USB dongle was plugged in during setup
+async fn run_initial_server_provisioning(state: AppState) {
+    // 1. Open / reconnect RTL-SDR USB dongle if needed
+    {
+        let mut p = state.provision_state.write();
+        p.progress_pct = 26;
+        p.stage = "hardware".to_string();
+        p.message = "Testowanie urządzenia odbioru radiowego RTL-SDR...".to_string();
+    }
     if !state.hw_state.read().connected && !list_rtlsdr_devices().is_empty() {
-        {
-            let mut p = state.provision_state.write();
-            p.progress_pct = 14;
-            p.stage = "hardware".to_string();
-            p.message = "Uruchamianie urządzenia odbioru radiowego RTL-SDR...".to_string();
-        }
         let cfg_snap = state.app_cfg.read().clone();
         let (tx, rx) = oneshot::channel();
         if state
@@ -837,144 +890,55 @@ async fn run_initial_server_provisioning(state: AppState, qth_lat: f64, qth_lon:
             .is_ok()
         {
             let _ = tokio::time::timeout(Duration::from_secs(6), rx).await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(450)).await;
+
+    // 2. Set sample rate to 2.400 MSPS and apply optimal RF/DSP defaults
+    {
+        let mut p = state.provision_state.write();
+        p.progress_pct = 55;
+        p.stage = "optimize_rate".to_string();
+        p.message = "Ustawianie próbkowania 2.400 MSPS i kalibracja toru RF...".to_string();
+    }
+    state.send_hw_cmd(HardwareCommand::SetSampleRate(2_400_000)).await;
+    state.send_hw_cmd(HardwareCommand::SetDirectSampling(DirectSamplingMode::AutoHf)).await;
+    state.send_hw_cmd(HardwareCommand::SetV4NotchFilter(true)).await;
+    state.send_hw_cmd(HardwareCommand::SetGainAuto(true)).await;
+
+    // Verify live IQ stream arrives cleanly (fast 900ms health check)
+    let mut iq_rx = state.iq_tx.subscribe();
+    let mut iq_blocks = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(950);
+    while iq_blocks < 4 && tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(blk)) = tokio::time::timeout(Duration::from_millis(250), iq_rx.recv()).await {
+            if !blk.samples.is_empty() {
+                iq_blocks += 1;
+            }
         }
     }
 
-    let hw_ready = state.hw_state.read().connected;
-
-    // 2. Scan full FM band (87.5 - 108.0 MHz) & verify/enrich stations online by frequency + QTH
-    if hw_ready {
-        {
-            let mut p = state.provision_state.write();
-            p.progress_pct = 24;
-            p.stage = "fm_scan".to_string();
-            p.message = "Skanowanie pasma FM (87.5–108.0 MHz)...".to_string();
-        }
-        let fm_res = scan_fm_band(
-            state.hw_state.clone(),
-            state.hw_cmd_tx.clone(),
-            state.iq_tx.clone(),
-            state.broadcast_store.clone(),
-        )
-        .await;
-        {
-            let mut p = state.provision_state.write();
-            p.progress_pct = 50;
-            p.stage = "fm_online".to_string();
-            p.fm_count = fm_res.stations.len();
-            p.message = format!(
-                "Weryfikacja {} wykrytych stacji FM w internecie dla Twojej lokalizacji...",
-                fm_res.stations.len()
-            );
-        }
-        let _ = enrich_fm_stations_online(&state.broadcast_store, Some(qth_lat), Some(qth_lon)).await;
-        {
-            let mut p = state.provision_state.write();
-            p.fm_count = state.broadcast_store.fm_stations.read().len();
-            p.progress_pct = 62;
-            p.stage = "dab_scan".to_string();
-            p.message = "Skanowanie wszystkich kanałów DAB / DAB+ (5A–13F)...".to_string();
-        }
-
-        // 3. Scan full DAB / DAB+ Band III (5A - 13F)
-        let dab_res = scan_dab_band(
-            state.hw_state.clone(),
-            state.hw_cmd_tx.clone(),
-            state.iq_tx.clone(),
-            state.broadcast_store.clone(),
-        )
-        .await;
-
-        let active_muxes = dab_res.ensembles;
-        let total_muxes = active_muxes.len();
-        {
-            let mut p = state.provision_state.write();
-            p.dab_channels = total_muxes;
-            p.progress_pct = 74;
-            p.stage = "dab_probe".to_string();
-            p.message = if total_muxes > 0 {
-                format!(
-                    "Wykryto {} aktywnych kanałów DAB/DAB+ — pobieranie listy stacji...",
-                    total_muxes
-                )
-            } else {
-                "Zakończono skanowanie pasma DAB / DAB+ — finalizacja...".to_string()
-            };
-        }
-
-        // 4. For every detected DAB/DAB+ channel (e.g. 12A), tune & decode all services via native FIC
-        if total_muxes > 0 {
-            let orig_freq = state.hw_state.read().center_freq_hz;
-            let orig_rate = state.hw_state.read().sample_rate;
-            if orig_rate < 2_048_000 {
-                state.send_hw_cmd(HardwareCommand::SetSampleRate(2_048_000)).await;
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            for (idx, mux) in active_muxes.iter().enumerate() {
-                {
-                    let mut p = state.provision_state.write();
-                    let pct = 74 + (((idx + 1) * 16) / total_muxes.max(1)) as u8;
-                    p.progress_pct = pct.min(91);
-                    p.message = format!(
-                        "Wyszukiwanie stacji DAB+ na kanale {} ({:.3} MHz)...",
-                        mux.channel,
-                        mux.freq_hz as f64 / 1e6
-                    );
-                }
-                state.send_hw_cmd(HardwareCommand::SetCenterFreq(mux.freq_hz)).await;
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                let probed = probe_dab_ensemble_metadata(
-                    &mux.channel,
-                    mux.freq_hz,
-                    state.iq_tx.clone(),
-                    state.broadcast_store.clone(),
-                )
-                .await;
-                let _ = probed;
-            }
-            state.send_hw_cmd(HardwareCommand::SetSampleRate(orig_rate)).await;
-            state.send_hw_cmd(HardwareCommand::SetCenterFreq(orig_freq)).await;
-
-            // Cross-check detected channels against online DAB+ listings & QTH coordinates
-            {
-                let mut p = state.provision_state.write();
-                p.progress_pct = 93;
-                p.message = "Weryfikacja stacji DAB / DAB+ z rozpiskami dla Twojej lokalizacji...".to_string();
-            }
-            let total_svcs =
-                enrich_dab_ensembles_online(&state.broadcast_store, Some(qth_lat), Some(qth_lon))
-                    .await;
-            state.provision_state.write().dab_services = total_svcs;
-        }
-    } else {
-        {
-            let mut p = state.provision_state.write();
-            p.progress_pct = 85;
-            p.message = "Finalizowanie konfiguracji serwera...".to_string();
-        }
-        tokio::time::sleep(Duration::from_millis(700)).await;
+    // 3. Finalize DSP & waterfall optimization
+    {
+        let mut p = state.provision_state.write();
+        p.progress_pct = 84;
+        p.stage = "optimize_dsp".to_string();
+        p.message = if iq_blocks > 0 {
+            "Test RTL-SDR OK (2.400 MSPS) — optymalizacja silnika FFT, Waterfall i Audio...".to_string()
+        } else {
+            "Optymalizacja silnika FFT (4096), Waterfall (30 FPS) i parametrów serwera...".to_string()
+        };
     }
+    tokio::time::sleep(Duration::from_millis(600)).await;
 
-    // 5. Mark setup completed & persist permanently to rustsdr.json
+    // 4. Persist setup_completed = true permanently to rustsdr.json
     {
         let mut cfg = state.app_cfg.write();
+        cfg.sample_rate = 2_400_000;
         cfg.setup_completed = true;
         cfg.show_startup_wizard = false;
         let _ = cfg.save();
     }
-    state.broadcast_store.save_fm_stations();
-    state.broadcast_store.save_dab_ensembles();
-
-    let fm_cnt = state.broadcast_store.fm_stations.read().len();
-    let dab_ch = state.broadcast_store.dab_ensembles.read().len();
-    let dab_svc: usize = state
-        .broadcast_store
-        .dab_ensembles
-        .read()
-        .values()
-        .map(|e| e.services.len())
-        .sum();
 
     *state.provision_state.write() = ProvisionState {
         running: false,
@@ -982,15 +946,12 @@ async fn run_initial_server_provisioning(state: AppState, qth_lat: f64, qth_lon:
         error: None,
         progress_pct: 100,
         stage: "done".to_string(),
-        message: "Konfiguracja serwera zakończona!".to_string(),
-        fm_count: fm_cnt,
-        dab_channels: dab_ch,
-        dab_services: dab_svc,
+        message: "Serwer zoptymalizowany (2.400 MSPS) — gotowy do pracy!".to_string(),
+        fm_count: 0,
+        dab_channels: 0,
+        dab_services: 0,
     };
-    info!(
-        "RadioServer initial provisioning completed: {} FM stations, {} DAB+ channels ({} services)",
-        fm_cnt, dab_ch, dab_svc
-    );
+    info!("RadioServer initial RTL-SDR test & 2.400 MSPS optimization completed (iq_blocks={})", iq_blocks);
 }
 
 /// Admin Danger Zone: permanently wipes ALL users, sessions, QTH location, FM/DAB+ lists,
@@ -1021,6 +982,8 @@ async fn api_admin_reconfigure(State(state): State<AppState>, headers: HeaderMap
     // Wipe users, sessions, bookmarks, FM stations, DAB+ ensembles, map QTH/stations, SSTV gallery, config
     state.auth.wipe_all();
     state.broadcast_store.clear_all();
+    state.preset_store.clear_all();
+    state.recorder.clear_all();
     state.map_store.reset_all(&state.broadcast_store.events_tx);
     state.sstv_gallery.write().clear();
     *state.provision_state.write() = ProvisionState::default();
@@ -2395,4 +2358,722 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
 
     let remaining = state.client_count.fetch_sub(1, Ordering::SeqCst) - 1;
     info!("WebSDR client disconnected (active: {})", remaining);
+}
+
+
+// ============================================================================
+// User Account (Username Change), Admin Predefined Channel Catalog,
+// User Channel Groups & Favorites, DMR Virtual Hotspot,
+// Background Recording / Replay Engine, and Software Update Checker
+// ============================================================================
+
+#[derive(Deserialize)]
+struct UsernameReq {
+    new_username: String,
+}
+
+async fn api_auth_username(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<UsernameReq>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    let old = user.username.clone();
+    match state.auth.change_username(&old, &req.new_username) {
+        Ok(new_u) => {
+            state.recorder.rename_user(&old, &new_u);
+            Json(serde_json::json!({
+                "ok": true,
+                "username": new_u,
+                "message": format!("Zmieniono nazwę użytkownika na '{}'.", new_u),
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---- Admin Predefined Channel Catalog ----
+
+async fn api_presets_catalog(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let qth = state.map_store.get_qth();
+    let list = state.preset_store.list_annotated(qth.lat, qth.lon);
+    Json(serde_json::json!({
+        "ok": true,
+        "qth": qth,
+        "presets": list,
+    }))
+}
+
+async fn api_admin_upsert_preset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(ch): Json<PredefinedChannel>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    match state.preset_store.upsert(ch) {
+        Ok(saved) => Json(serde_json::json!({
+            "ok": true,
+            "preset": saved,
+            "message": format!("Zapisano kanał '{}'.", saved.name),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_admin_delete_preset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    match state.preset_store.delete(&id) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---- User Channel Groups & Favorites ----
+
+async fn api_user_list_groups(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    Json(serde_json::json!({
+        "ok": true,
+        "groups": state.auth.list_groups(&user.username),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct CreateGroupReq {
+    name: String,
+}
+
+async fn api_user_create_group(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateGroupReq>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state.auth.create_group(&user.username, &req.name) {
+        Ok(g) => Json(serde_json::json!({ "ok": true, "group": g })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_user_delete_group(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state.auth.delete_group(&user.username, &id) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_user_add_group_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(group_id): Path<String>,
+    Json(mut ch): Json<UserChannel>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    // Auto-attach Admin logo matching this frequency if user didn't provide one
+    if ch.logo_url.trim().is_empty() {
+        if let Some(logo) = state.preset_store.find_logo_for_freq(ch.freq_hz) {
+            ch.logo_url = logo;
+        }
+    }
+    match state.auth.add_channel_to_group(&user.username, &group_id, ch) {
+        Ok(saved) => Json(serde_json::json!({ "ok": true, "channel": saved })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_user_delete_group_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((group_id, channel_id)): Path<(String, String)>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state
+        .auth
+        .delete_channel_from_group(&user.username, &group_id, &channel_id)
+    {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_user_toggle_channel_fav(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(channel_id): Path<String>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state.auth.toggle_channel_favorite(&user.username, &channel_id) {
+        Ok(fav) => Json(serde_json::json!({ "ok": true, "favorite": fav })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---- DMR Virtual Hotspot (BrandMeister / DMR+ / TGIF) ----
+
+async fn api_dmr_hotspot_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let cfg = state.app_cfg.read().clone();
+    let talkgroups: Vec<String> = cfg
+        .dmr_hotspot_talkgroups
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    Json(serde_json::json!({
+        "ok": true,
+        "enabled": cfg.dmr_hotspot_enabled,
+        "network": cfg.dmr_hotspot_network,
+        "host": cfg.dmr_hotspot_host,
+        "port": cfg.dmr_hotspot_port,
+        "dmr_id": cfg.dmr_hotspot_dmr_id,
+        "callsign": cfg.dmr_hotspot_callsign,
+        "has_password": !cfg.dmr_hotspot_password.is_empty(),
+        "talkgroups": talkgroups,
+        "talkgroups_raw": cfg.dmr_hotspot_talkgroups,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DmrHotspotReq {
+    enabled: bool,
+    network: String,
+    host: String,
+    port: u16,
+    dmr_id: String,
+    callsign: String,
+    #[serde(default)]
+    password: Option<String>,
+    talkgroups: String,
+}
+
+async fn api_admin_dmr_hotspot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<DmrHotspotReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    {
+        let mut cfg = state.app_cfg.write();
+        cfg.dmr_hotspot_enabled = req.enabled;
+        cfg.dmr_hotspot_network = req.network.trim().to_string();
+        cfg.dmr_hotspot_host = req.host.trim().to_string();
+        cfg.dmr_hotspot_port = req.port;
+        cfg.dmr_hotspot_dmr_id = req.dmr_id.trim().to_string();
+        cfg.dmr_hotspot_callsign = req.callsign.trim().to_uppercase();
+        if let Some(pw) = req.password {
+            if !pw.is_empty() {
+                cfg.dmr_hotspot_password = pw;
+            }
+        }
+        cfg.dmr_hotspot_talkgroups = req.talkgroups.trim().to_string();
+        let _ = cfg.save();
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "message": if req.enabled {
+            "Zapisano i włączono DMR Virtual Hotspot (BrandMeister / internetowe grupy TG)."
+        } else {
+            "DMR Virtual Hotspot wyłączony."
+        }
+    }))
+    .into_response()
+}
+
+async fn api_dmr_hotspot_lastheard(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let cfg = state.app_cfg.read().clone();
+    if !cfg.dmr_hotspot_enabled {
+        return Json(serde_json::json!({
+            "ok": false,
+            "enabled": false,
+            "items": [],
+            "message": "DMR Virtual Hotspot jest wyłączony przez administratora."
+        }));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .user_agent("RadioServer/0.3 (by Mandarin)")
+        .build();
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    if let Ok(c) = client {
+        if let Ok(resp) = c
+            .get("https://api.brandmeister.network/v2/lh?limit=25")
+            .send()
+            .await
+        {
+            if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
+                items = arr.into_iter().take(20).collect();
+            }
+        }
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "enabled": true,
+        "network": cfg.dmr_hotspot_network,
+        "talkgroups": cfg.dmr_hotspot_talkgroups,
+        "items": items,
+    }))
+}
+
+// ---- Background Recording & Replay API ----
+
+async fn api_recordings_overview(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    let enabled = state.app_cfg.read().recording_enabled;
+    Json(state.recorder.user_overview(&user.username, enabled)).into_response()
+}
+
+#[derive(Deserialize)]
+struct AddScheduleReq {
+    channel_name: String,
+    freq_hz: u64,
+    mode: DemodMode,
+    start_ts: u64,
+    end_ts: u64,
+    #[serde(default)]
+    squelch_db: Option<f32>,
+}
+
+async fn api_recordings_add_schedule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AddScheduleReq>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    if !state.app_cfg.read().recording_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": "Nagrywanie programu jest wyłączone przez administratora." })),
+        )
+            .into_response();
+    }
+    match state.recorder.add_schedule(
+        &user.username,
+        req.channel_name,
+        req.freq_hz,
+        req.mode,
+        req.start_ts,
+        req.end_ts,
+        req.squelch_db,
+    ) {
+        Ok(sched) => Json(serde_json::json!({ "ok": true, "schedule": sched })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_recordings_del_schedule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state
+        .recorder
+        .delete_schedule(&user.username, &id, user.role == UserRole::Admin)
+    {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_recordings_del_segment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state
+        .recorder
+        .delete_segment(&user.username, &id, user.role == UserRole::Admin)
+    {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_replay_audio(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some((_seg, path)) =
+        state
+            .recorder
+            .get_segment_for_user(&user.username, &id, user.role == UserRole::Admin)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "audio/wav"),
+                (header::ACCEPT_RANGES, "bytes"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct DownloadFragQuery {
+    start_s: Option<f64>,
+    end_s: Option<f64>,
+}
+
+async fn api_replay_download(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<DownloadFragQuery>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some((seg, path)) =
+        state
+            .recorder
+            .get_segment_for_user(&user.username, &id, user.role == UserRole::Admin)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match slice_wav_fragment(&path, q.start_s, q.end_s) {
+        Ok(wav) => {
+            let safe_name: String = seg
+                .channel_name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            let disp = format!(
+                "attachment; filename=\"radioserver_{}_{}.wav\"",
+                safe_name, seg.started_at
+            );
+            let mut resp = (StatusCode::OK, [(header::CONTENT_TYPE, "audio/wav")], wav).into_response();
+            if let Ok(hv) = HeaderValue::from_str(&disp) {
+                resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
+            }
+            resp
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RecToggleReq {
+    enabled: bool,
+}
+
+async fn api_admin_recording_toggle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RecToggleReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    {
+        let mut cfg = state.app_cfg.write();
+        cfg.recording_enabled = req.enabled;
+        let _ = cfg.save();
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "enabled": req.enabled,
+        "message": if req.enabled { "Nagrywanie w tle i zakładka Replay włączone." } else { "Nagrywanie w tle wyłączone." }
+    }))
+    .into_response()
+}
+
+// ---- Admin Software Update Checker & Raspberry Pi APT Upgrader ----
+
+async fn api_admin_update_check(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let is_linux = cfg!(target_os = "linux");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .user_agent("RadioServer/0.3 (by Mandarin)")
+        .build();
+    if let Ok(c) = client {
+        if let Ok(resp) = c
+            .get("https://api.github.com/repos/bartikele/MandarinRADIO/releases?per_page=5")
+            .send()
+            .await
+        {
+            if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
+                if let Some(latest) = arr.first() {
+                    let tag = latest["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+                    let html_url = latest["html_url"].as_str().unwrap_or("https://github.com/bartikele/MandarinRADIO/releases").to_string();
+                    let published_at = latest["published_at"].as_str().unwrap_or("").to_string();
+                    let update_available = !tag.is_empty() && tag != current;
+                    return Json(serde_json::json!({
+                        "ok": true,
+                        "current_version": current,
+                        "latest_version": tag,
+                        "update_available": update_available,
+                        "release_url": html_url,
+                        "published_at": published_at,
+                        "can_auto_update": is_linux,
+                    }))
+                    .into_response();
+                }
+            }
+        }
+    }
+    Json(serde_json::json!({
+        "ok": false,
+        "current_version": current,
+        "can_auto_update": is_linux,
+        "message": "Nie udało się połączyć z GitHub Releases (brak dostępu do internetu lub limit API)."
+    }))
+    .into_response()
+}
+
+async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let out = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg("sudo -n apt-get update && sudo -n apt-get install --only-upgrade -y mandarinsdr 2>&1 || apt-get update && apt-get install --only-upgrade -y mandarinsdr 2>&1")
+            .output()
+            .await;
+        match out {
+            Ok(o) => {
+                let log = String::from_utf8_lossy(&o.stdout).to_string()
+                    + &String::from_utf8_lossy(&o.stderr);
+                return Json(serde_json::json!({
+                    "ok": o.status.success(),
+                    "message": if o.status.success() {
+                        "Aktualizacja APT zakończona — serwer może się teraz automatycznie zrestartować."
+                    } else {
+                        "Błąd aktualizacji APT — sprawdź uprawnienia lub uruchom w terminalu: sudo apt update && sudo apt upgrade -y"
+                    },
+                    "log": log,
+                }))
+                .into_response();
+            }
+            Err(e) => {
+                return Json(serde_json::json!({
+                    "ok": false,
+                    "message": format!("Nie udało się uruchomić APT: {}", e),
+                }))
+                .into_response();
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Json(serde_json::json!({
+            "ok": false,
+            "message": "Automatyczna aktualizacja APT jest dostępna na Raspberry Pi (Linux). Na Windows pobierz nową wersję z GitHub Releases.",
+        }))
+        .into_response()
+    }
 }

@@ -4,6 +4,8 @@ mod driver_win;
 mod dsp;
 mod logos;
 mod map;
+mod presets;
+mod recorder;
 mod scanner;
 mod sdr;
 mod sysmon;
@@ -26,6 +28,8 @@ use crate::driver_win::{inspect_driver_status, install_winusb_driver_auto};
 use crate::dsp::waterfall::run_waterfall_engine;
 use crate::logos::StationLogoManager;
 use crate::map::MapStore;
+use crate::presets::PresetStore;
+use crate::recorder::{run_background_recorder, RecorderManager};
 use crate::scanner::{run_background_fm_rds_harvester, BroadcastStore};
 use crate::sdr::{
     rtl_tcp::RtlTcpBackend,
@@ -340,6 +344,8 @@ async fn main() -> Result<()> {
     let auth = Arc::new(AuthManager::load_or_init());
     let broadcast_store = Arc::new(BroadcastStore::new());
     let logos = Arc::new(StationLogoManager::new());
+    let preset_store = Arc::new(PresetStore::load_or_new());
+    let recorder_mgr = Arc::new(RecorderManager::load_or_new());
     let map_store = Arc::new(MapStore::load_or_new(
         cfg.server_lat,
         cfg.server_lon,
@@ -445,6 +451,13 @@ async fn main() -> Result<()> {
         rtltcp_server.active_flag(),
     ));
 
+    tokio::spawn(run_background_recorder(
+        recorder_mgr.clone(),
+        app_cfg.clone(),
+        iq_tx.subscribe(),
+        rtltcp_server.active_flag(),
+    ));
+
     // Debounced background config persistence (saves live operator changes to rustsdr.json every ~1.5s if dirty)
     {
         let cfg_save = app_cfg.clone();
@@ -472,6 +485,8 @@ async fn main() -> Result<()> {
         broadcast_store,
         logos,
         map_store,
+        preset_store,
+        recorder: recorder_mgr,
         sstv_gallery: Arc::new(RwLock::new(Vec::new())),
         provision_state: Arc::new(RwLock::new(web::ProvisionState::default())),
         receiver_state,

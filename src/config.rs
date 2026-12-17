@@ -80,6 +80,17 @@ pub struct AppConfig {
     pub rtltcp_sndbuf_kb: u32,        // 128..=4096 KB kernel TCP SO_SNDBUF
     pub rtltcp_coalesce_kb: u32,      // 64..=512 KB vectored write coalescing
     pub rtltcp_nodelay: bool,         // false = smoother Wi-Fi A-MPDU, true = min latency LAN
+    /// Admin-controlled background scheduled recording & Replay feature
+    pub recording_enabled: bool,
+    /// Admin-controlled DMR Virtual Hotspot (BrandMeister / DMR+ / TGIF internet bridge)
+    pub dmr_hotspot_enabled: bool,
+    pub dmr_hotspot_network: String,   // "brandmeister" | "dmrplus" | "tgif" | "custom"
+    pub dmr_hotspot_host: String,
+    pub dmr_hotspot_port: u16,
+    pub dmr_hotspot_dmr_id: String,
+    pub dmr_hotspot_callsign: String,
+    pub dmr_hotspot_password: String,
+    pub dmr_hotspot_talkgroups: String, // comma-separated TG list, e.g. "260, 2600, 2602, 26099"
 }
 
 impl Default for AppConfig {
@@ -137,6 +148,15 @@ impl Default for AppConfig {
             rtltcp_sndbuf_kb: 2048,
             rtltcp_coalesce_kb: 256,
             rtltcp_nodelay: false,
+            recording_enabled: true,
+            dmr_hotspot_enabled: false,
+            dmr_hotspot_network: "brandmeister".to_string(),
+            dmr_hotspot_host: "master.brandmeister.network".to_string(),
+            dmr_hotspot_port: 62031,
+            dmr_hotspot_dmr_id: String::new(),
+            dmr_hotspot_callsign: String::new(),
+            dmr_hotspot_password: String::new(),
+            dmr_hotspot_talkgroups: "260, 2600, 2602, 26099, 91".to_string(),
         }
     }
 }

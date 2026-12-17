@@ -43,6 +43,53 @@ pub struct SavedChannel {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserChannel {
+    pub id: String,
+    pub name: String,
+    pub freq_hz: u64,
+    pub mode: DemodMode,
+    #[serde(default)]
+    pub logo_url: String,
+    #[serde(default)]
+    pub favorite: bool,
+    /// Digital / DMR traffic type: "auto" | "voice" | "data"
+    #[serde(default = "default_dmr_traffic_auth")]
+    pub dmr_traffic: String,
+    /// Tone squelch: "off" | "ctcss" | "dcs"
+    #[serde(default = "default_tone_mode_auth")]
+    pub tone_mode: String,
+    #[serde(default = "default_ctcss_auth")]
+    pub ctcss_hz: f32,
+    #[serde(default = "default_dcs_auth")]
+    pub dcs_code: u16,
+    #[serde(default)]
+    pub dcs_inverted: bool,
+    #[serde(default)]
+    pub dab_channel: Option<String>,
+    #[serde(default)]
+    pub dab_sid: Option<String>,
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+fn default_dmr_traffic_auth() -> String { "auto".to_string() }
+fn default_tone_mode_auth() -> String { "off".to_string() }
+fn default_ctcss_auth() -> f32 { 88.5 }
+fn default_dcs_auth() -> u16 { 23 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub channels: Vec<UserChannel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredUser {
     username: String,
     role: UserRole,
@@ -50,6 +97,8 @@ struct StoredUser {
     password_hash: String,
     #[serde(default)]
     bookmarks: Vec<SavedChannel>,
+    #[serde(default)]
+    groups: Vec<ChannelGroup>,
     created_at: u64,
 }
 
@@ -66,6 +115,7 @@ pub struct SessionUser {
     pub username: String,
     pub role: UserRole,
     pub bookmarks: Vec<SavedChannel>,
+    pub groups: Vec<ChannelGroup>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +156,7 @@ impl AuthManager {
                 salt,
                 password_hash: hash,
                 bookmarks: vec![],
+                groups: vec![],
                 created_at: now_secs(),
             });
             let _ = save_db(&db);
@@ -163,6 +214,7 @@ impl AuthManager {
                 username: user.username.clone(),
                 role: user.role,
                 bookmarks: user.bookmarks.clone(),
+                groups: user.groups.clone(),
             },
         ))
     }
@@ -202,6 +254,7 @@ impl AuthManager {
                 salt,
                 password_hash,
                 bookmarks: vec![],
+                groups: vec![],
                 created_at: now,
             });
             save_db(&db)?;
@@ -228,6 +281,7 @@ impl AuthManager {
                 username: uname,
                 role: UserRole::Admin,
                 bookmarks: vec![],
+                groups: vec![],
             },
         ))
     }
@@ -270,6 +324,7 @@ impl AuthManager {
             username: u.username.clone(),
             role: u.role,
             bookmarks: u.bookmarks.clone(),
+            groups: u.groups.clone(),
         })
     }
 
@@ -320,6 +375,7 @@ impl AuthManager {
             salt,
             password_hash,
             bookmarks: vec![],
+            groups: vec![],
             created_at,
         });
         save_db(&db)?;
@@ -352,6 +408,172 @@ impl AuthManager {
         sess.retain(|_, s| s.username != removed_name);
         let _ = save_sessions(&sess);
         Ok(())
+    }
+
+    pub fn change_username(&self, old_username: &str, new_username: &str) -> Result<String> {
+        let new_u = new_username.trim().to_ascii_lowercase();
+        if new_u.len() < 2
+            || new_u.len() > 32
+            || !new_u
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            bail!("Login musi mieć 2–32 znaki (litery, cyfry, _ lub -).");
+        }
+        let mut db = self.db.write();
+        if db
+            .users
+            .iter()
+            .any(|u| u.username.eq_ignore_ascii_case(&new_u) && !u.username.eq_ignore_ascii_case(old_username))
+        {
+            bail!("Login '{}' jest już zajęty.", new_u);
+        }
+        let user = db
+            .users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(old_username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono konta."))?;
+        let prev = user.username.clone();
+        user.username = new_u.clone();
+        save_db(&db)?;
+
+        let mut sess = self.sessions.write();
+        for s in sess.values_mut() {
+            if s.username.eq_ignore_ascii_case(&prev) {
+                s.username = new_u.clone();
+            }
+        }
+        let _ = save_sessions(&sess);
+        Ok(new_u)
+    }
+
+    pub fn list_groups(&self, username: &str) -> Vec<ChannelGroup> {
+        self.db
+            .read()
+            .users
+            .iter()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .map(|u| u.groups.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn create_group(&self, username: &str, name: &str) -> Result<ChannelGroup> {
+        let clean = name.trim().to_string();
+        if clean.is_empty() || clean.len() > 48 {
+            bail!("Nazwa grupy musi mieć 1–48 znaków.");
+        }
+        let mut db = self.db.write();
+        let user = db
+            .users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono konta."))?;
+        if user.groups.iter().any(|g| g.name.eq_ignore_ascii_case(&clean)) {
+            bail!("Grupa '{}' już istnieje.", clean);
+        }
+        let grp = ChannelGroup {
+            id: format!("grp_{}", now_millis_auth()),
+            name: clean,
+            channels: vec![],
+        };
+        user.groups.push(grp.clone());
+        save_db(&db)?;
+        Ok(grp)
+    }
+
+    pub fn delete_group(&self, username: &str, group_id: &str) -> Result<()> {
+        let mut db = self.db.write();
+        let user = db
+            .users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono konta."))?;
+        let before = user.groups.len();
+        user.groups.retain(|g| g.id != group_id);
+        if user.groups.len() == before {
+            bail!("Nie znaleziono grupy.");
+        }
+        save_db(&db)?;
+        Ok(())
+    }
+
+    pub fn add_channel_to_group(
+        &self,
+        username: &str,
+        group_id: &str,
+        mut ch: UserChannel,
+    ) -> Result<UserChannel> {
+        ch.name = ch.name.trim().to_string();
+        if ch.name.is_empty() {
+            bail!("Podaj nazwę kanału.");
+        }
+        if ch.freq_hz < 100_000 || ch.freq_hz > 2_200_000_000 {
+            bail!("Częstotliwość poza zakresem RTL-SDR.");
+        }
+        if ch.id.trim().is_empty() {
+            ch.id = format!("ch_{}", now_millis_auth());
+        }
+        if ch.created_at == 0 {
+            ch.created_at = now_secs();
+        }
+        let mut db = self.db.write();
+        let user = db
+            .users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono konta."))?;
+        let grp = user
+            .groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono wybranej grupy."))?;
+        grp.channels.push(ch.clone());
+        save_db(&db)?;
+        Ok(ch)
+    }
+
+    pub fn delete_channel_from_group(
+        &self,
+        username: &str,
+        group_id: &str,
+        channel_id: &str,
+    ) -> Result<()> {
+        let mut db = self.db.write();
+        let user = db
+            .users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono konta."))?;
+        let grp = user
+            .groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono grupy."))?;
+        let before = grp.channels.len();
+        grp.channels.retain(|c| c.id != channel_id);
+        if grp.channels.len() == before {
+            bail!("Nie znaleziono kanału.");
+        }
+        save_db(&db)?;
+        Ok(())
+    }
+
+    pub fn toggle_channel_favorite(&self, username: &str, channel_id: &str) -> Result<bool> {
+        let mut db = self.db.write();
+        let user = db
+            .users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono konta."))?;
+        for g in &mut user.groups {
+            if let Some(ch) = g.channels.iter_mut().find(|c| c.id == channel_id) {
+                ch.favorite = !ch.favorite;
+                let fav = ch.favorite;
+                save_db(&db)?;
+                return Ok(fav);
+            }
+        }
+        bail!("Nie znaleziono kanału.");
     }
 
     pub fn change_password(&self, username: &str, new_password: &str) -> Result<()> {
@@ -561,4 +783,12 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         out[i * 4..i * 4 + 4].copy_from_slice(&h[i].to_be_bytes());
     }
     out
+}
+
+
+fn now_millis_auth() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
 }

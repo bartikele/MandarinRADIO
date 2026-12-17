@@ -243,7 +243,7 @@
 
   function goToOobeStep(step) {
     oobe.step = step;
-    for (const s of [1, 2, 3]) {
+    for (const s of [1, 2, 3, 4]) {
       const pane = $('oobe-step-' + s);
       if (pane) pane.classList.toggle('hidden', s !== step);
       const dot = document.querySelector(`.oobe-step-dot[data-step="${s}"]`);
@@ -266,6 +266,11 @@
         setTimeout(() => { const u = $('oobe-admin-user'); if (u) u.focus(); }, 180);
       }
     } else if (step === 3) {
+      if ($('oobe-user-msg')) $('oobe-user-msg').textContent = '';
+      if (window.matchMedia && !window.matchMedia('(pointer: coarse)').matches) {
+        setTimeout(() => { const u = $('oobe-first-user'); if (u) u.focus(); }, 180);
+      }
+    } else if (step === 4) {
       ensureOobeMapInit();
     }
   }
@@ -296,12 +301,7 @@
   function applyProvisionStatusUi(st) {
     if (!st) return;
     if ($('prov-step-msg') && st.message) $('prov-step-msg').textContent = st.message;
-    if ($('prov-progress-fill')) $('prov-progress-fill').style.width = `${Math.max(6, Math.min(100, st.progress_pct || 0))}%`;
-    if ($('prov-fm-cnt')) $('prov-fm-cnt').textContent = String(st.fm_count || 0);
-    if ($('prov-dab-cnt')) {
-      const dabText = st.dab_services > 0 ? `${st.dab_services} (${st.dab_channels} mux)` : String(st.dab_channels || 0);
-      $('prov-dab-cnt').textContent = dabText;
-    }
+    if ($('prov-progress-fill')) $('prov-progress-fill').style.width = `${Math.max(8, Math.min(100, st.progress_pct || 0))}%`;
   }
 
   function showProvisionScreen(initialUser = null) {
@@ -468,25 +468,104 @@
     }
   }
 
-  // ---- Navigation (Desktop Tabs + iOS Bottom Tab Bar) ----
-  function switchView(viewName) {
+  // ---- Navigation (Desktop Tabs + Mobile Bottom Bar + UniFi Right-Sidebar Settings) ----
+  state.activeSettingsPane = 'my-channels';
+  state.activeGroupId = '__fav__';
+  state.presetsCatalog = [];
+  state.userGroups = [];
+  state.recordingsData = null;
+  state.replayActiveSeg = null;
+  state.dmrHotspot = null;
+  state.adminDabSubs = [];
+
+  function openSettingsPane(paneName) {
+    const isAdmin = !!(state.user && state.user.role === 'admin');
+    const adminPanes = ['presets', 'dmr-hotspot', 'users', 'receiver', 'fft', 'opmode', 'resources', 'manage'];
+    if (!isAdmin && adminPanes.includes(paneName)) {
+      paneName = 'my-channels';
+    }
+    state.activeSettingsPane = paneName;
+
+    document.querySelectorAll('.unifi-set-pane').forEach((p) => {
+      p.classList.toggle('hidden', p.id !== 'set-pane-' + paneName);
+    });
+    document.querySelectorAll('.unifi-nav-item').forEach((b) => {
+      b.classList.toggle('active', b.dataset.pane === paneName);
+    });
+    if ($('unifi-set-mob-select')) $('unifi-set-mob-select').value = paneName;
+
+    if (paneName === 'presets' || paneName === 'my-channels') {
+      loadPresetsCatalog();
+      loadUserGroups();
+    } else if (paneName === 'dmr-hotspot') {
+      loadDmrHotspotStatus();
+    } else if (paneName === 'users' && isAdmin) {
+      loadAdminUsers();
+    } else if (paneName === 'receiver') {
+      refreshUsbDevices();
+    } else if (paneName === 'resources') {
+      requestAnimationFrame(drawMonitorHistory);
+    } else if (paneName === 'manage') {
+      refreshDriverStatus();
+      if (state.config && $('adm-rec-enabled')) {
+        $('adm-rec-enabled').checked = state.config.recording_enabled !== false;
+        if ($('adm-rec-pill')) {
+          $('adm-rec-pill').textContent = $('adm-rec-enabled').checked ? 'Włączone' : 'Wyłączone';
+          $('adm-rec-pill').className = $('adm-rec-enabled').checked ? 'ind on' : 'ind';
+        }
+      }
+    } else if (paneName === 'recording') {
+      loadRecordingsData();
+      initDefaultRecordingWindow();
+    }
+  }
+
+  function rebuildMobileSettingsSelect(isAdmin) {
+    const sel = $('unifi-set-mob-select');
+    if (!sel) return;
+    const opts = [];
+    if (isAdmin) {
+      opts.push(
+        ['presets', 'Admin: Predefiniowane kanały'],
+        ['dmr-hotspot', 'Admin: DMR Virtual Hotspot'],
+        ['users', 'Admin: Użytkownicy'],
+        ['receiver', 'Admin: Konfiguracja odbiornika'],
+        ['fft', 'Admin: Silnik FFT i Waterfall'],
+        ['opmode', 'Admin: Tryb pracy odbiornika'],
+        ['resources', 'Admin: Zasoby'],
+        ['manage', 'Admin: Zarządzanie'],
+      );
+    }
+    opts.push(
+      ['my-channels', 'Moje grupy i kanały'],
+      ['recording', 'Nagrywanie'],
+      ['account', 'Konto'],
+    );
+    sel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+    sel.value = state.activeSettingsPane;
+  }
+
+  function switchView(viewName, settingsPane = null) {
+    if (viewName === 'accounts') { viewName = 'settings'; settingsPane = settingsPane || 'account'; }
+    if (viewName === 'monitor') { viewName = 'settings'; settingsPane = settingsPane || 'resources'; }
     state.activeView = viewName;
     document.querySelectorAll('.nav-tab').forEach((b) => {
       b.classList.toggle('active', b.dataset.view === viewName);
     });
     document.querySelectorAll('.mnav-tab').forEach((b) => {
-      const v = b.dataset.view;
-      const isSys = (viewName === 'settings' || viewName === 'monitor') && v === 'settings';
-      b.classList.toggle('active', v === viewName || isSys);
+      b.classList.toggle('active', b.dataset.view === viewName);
     });
 
-    for (const id of ['sdr', 'stations', 'map', 'accounts', 'settings', 'monitor']) {
+    for (const id of ['sdr', 'replay', 'stations', 'map', 'settings']) {
       const el = $('view-' + id);
       if (el) el.classList.toggle('hidden', id !== viewName);
     }
 
     if (viewName === 'sdr') {
       requestAnimationFrame(resizeCanvases);
+      renderUserChannelsCard();
+    } else if (viewName === 'replay') {
+      loadRecordingsData();
     } else if (viewName === 'stations') {
       renderMobileStationsView();
     } else if (viewName === 'map') {
@@ -494,14 +573,10 @@
         ensureMapInit();
         renderMap();
       });
-    } else if (viewName === 'accounts') {
-      updateBookmarkPreview();
-      if (state.user && state.user.role === 'admin') loadAdminUsers();
     } else if (viewName === 'settings') {
-      refreshUsbDevices();
-      refreshDriverStatus();
-    } else if (viewName === 'monitor') {
-      drawMonitorHistory();
+      const isAdmin = !!(state.user && state.user.role === 'admin');
+      const targetPane = settingsPane || state.activeSettingsPane || (isAdmin ? 'presets' : 'my-channels');
+      openSettingsPane(targetPane);
     }
   }
 
@@ -1027,16 +1102,24 @@
     state.user = user;
     const pillLbl = $('user-pill-label');
     if (user) {
-      pillLbl.textContent = user.username;
-      $('acc-role-badge').textContent = user.role === 'admin' ? 'Administrator' : 'Użytkownik';
-      $('acc-logged-name').textContent = user.username;
-      $('acc-logged-role').textContent = `Rola: ${user.role === 'admin' ? 'Administrator' : 'Użytkownik'} • Sesja 90 dni`;
+      if (pillLbl) pillLbl.textContent = user.username;
+      if ($('acc-role-badge')) $('acc-role-badge').textContent = user.role === 'admin' ? 'Administrator' : 'Użytkownik';
+      if ($('acc-logged-name')) $('acc-logged-name').textContent = user.username;
+      if ($('acc-logged-role')) $('acc-logged-role').textContent = `Rola: ${user.role === 'admin' ? 'Administrator' : 'Użytkownik'} • Sesja 90 dni`;
       const isAdmin = user.role === 'admin';
-      $('admin-users-card').classList.toggle('hidden', !isAdmin);
-      $('map-admin-qth-card').classList.toggle('hidden', !isAdmin);
-      $('btn-map-clear').classList.toggle('hidden', !isAdmin);
+      if ($('unifi-nav-admin-group')) $('unifi-nav-admin-group').classList.toggle('hidden', !isAdmin);
+      if ($('admin-users-card')) $('admin-users-card').classList.toggle('hidden', !isAdmin);
+      if ($('map-admin-qth-card')) $('map-admin-qth-card').classList.toggle('hidden', !isAdmin);
+      if ($('btn-map-clear')) $('btn-map-clear').classList.toggle('hidden', !isAdmin);
       if ($('admin-danger-zone')) $('admin-danger-zone').classList.toggle('hidden', !isAdmin);
+      state.userGroups = Array.isArray(user.groups) ? user.groups : [];
+      state.activeSettingsPane = isAdmin ? 'presets' : 'my-channels';
+      rebuildMobileSettingsSelect(isAdmin);
+      renderUserChannelsCard();
       renderBookmarks(user.bookmarks || []);
+      loadPresetsCatalog();
+      loadDmrHotspotStatus();
+      loadRecordingsData();
       if (isAdmin) loadAdminUsers();
     }
     updateBookmarkPreview();
@@ -1052,8 +1135,12 @@
   }
 
   function renderBookmarks(list) {
-    $('bm-count-badge').textContent = `${list.length} kanałów`;
+    if ($('bm-count-badge')) $('bm-count-badge').textContent = `${list.length} kanałów`;
     const el = $('bm-list');
+    if (!el) {
+      if (state.activeView === 'stations') renderMobileFavPanel();
+      return;
+    }
     if (!list.length) {
       el.innerHTML = '<div class="mode-desc">Brak zapisanych kanałów. Kliknij gwiazdkę przy częstotliwości lub zapisz powyżej.</div>';
     } else {
@@ -2270,6 +2357,7 @@
   function appendDigitalLog(msg) {
     feedTextDecoderMessage(msg);
     const log = $('decoder-log');
+    if (!log) return;
     const ts = new Date(msg.timestamp_ms || Date.now()).toTimeString().slice(0, 8);
     const row = document.createElement('div');
     row.className = 'log-entry' + (msg.kind === 'status' ? ' log-status' : '');
@@ -2278,6 +2366,9 @@
     log.appendChild(row);
     while (log.children.length > 120) log.removeChild(log.firstChild);
     log.scrollTop = log.scrollHeight;
+    if ($('bottom-log-latest')) {
+      $('bottom-log-latest').textContent = `[${ts} ${msg.protocol}] ${msg.text}`;
+    }
   }
 
   function escapeHtml(s) {
@@ -2349,7 +2440,7 @@
     state.ramHist.push(m.ram_usage_pct);
     if (state.cpuHist.length > 60) state.cpuHist.shift();
     if (state.ramHist.length > 60) state.ramHist.shift();
-    if (state.activeView !== 'monitor') return;
+    if (state.activeView !== 'settings' || state.activeSettingsPane !== 'resources') return;
 
     $('mon-cpu-pct').textContent = `${m.cpu_usage_pct.toFixed(1)}%`;
     $('mon-cpu-brand').textContent = `${m.cpu_brand} (${m.cpu_cores})`;
@@ -2421,25 +2512,24 @@
     plot(state.cpuHist, '#0a84ff');
   }
 
-  // ---- Config, Wizard & WinUSB ----
+  // ---- Config & WinUSB ----
   function populateConfigForms(cfg) {
     state.config = cfg;
     const freqStr = formatFreqShort(cfg.center_freq_hz);
-    $('wiz-backend').value = cfg.backend_mode; $('wiz-model').value = cfg.hardware_model;
-    $('wiz-rtltcp').value = cfg.rtl_tcp_addr; $('wiz-freq').value = freqStr;
-    $('wiz-rate').value = String(cfg.sample_rate); $('wiz-fft').value = String(cfg.fft_size);
-    $('wiz-fps').value = String(cfg.waterfall_fps); $('wiz-ppm').value = cfg.ppm;
-    $('wiz-v4-notch').checked = cfg.v4_notch_filter; $('wiz-show-on-start').checked = cfg.show_startup_wizard;
-
-    $('set-backend').value = cfg.backend_mode; $('set-model').value = cfg.hardware_model;
-    $('set-rtltcp').value = cfg.rtl_tcp_addr; $('set-freq').value = freqStr;
-    $('set-rate').value = String(cfg.sample_rate); $('set-ppm').value = cfg.ppm;
-    $('set-v4-notch').checked = cfg.v4_notch_filter; $('set-show-wizard').checked = cfg.show_startup_wizard;
-    $('set-fft').value = String(cfg.fft_size); $('set-fps').value = String(cfg.waterfall_fps);
-    $('set-fps-val').textContent = `${cfg.waterfall_fps} FPS`;
-    $('set-smooth').value = String(cfg.waterfall_smoothing);
-    $('set-smooth-val').textContent = Number(cfg.waterfall_smoothing).toFixed(2);
-    $('set-default-mode').value = cfg.default_mode;
+    if ($('set-backend')) $('set-backend').value = cfg.backend_mode;
+    if ($('set-model')) $('set-model').value = cfg.hardware_model;
+    if ($('set-rtltcp')) $('set-rtltcp').value = cfg.rtl_tcp_addr;
+    if ($('set-freq')) $('set-freq').value = freqStr;
+    if ($('set-rate')) $('set-rate').value = String(cfg.sample_rate);
+    if ($('set-ppm')) $('set-ppm').value = cfg.ppm;
+    if ($('set-v4-notch')) $('set-v4-notch').checked = cfg.v4_notch_filter;
+    if ($('set-fft')) $('set-fft').value = String(cfg.fft_size);
+    if ($('set-fps')) $('set-fps').value = String(cfg.waterfall_fps);
+    if ($('set-fps-val')) $('set-fps-val').textContent = `${cfg.waterfall_fps} FPS`;
+    if ($('set-smooth')) $('set-smooth').value = String(cfg.waterfall_smoothing);
+    if ($('set-smooth-val')) $('set-smooth-val').textContent = Number(cfg.waterfall_smoothing).toFixed(2);
+    if ($('set-default-mode')) $('set-default-mode').value = cfg.default_mode;
+    if ($('adm-rec-enabled')) $('adm-rec-enabled').checked = cfg.recording_enabled !== false;
     if ($('set-rtltcp-srv-bind')) $('set-rtltcp-srv-bind').value = cfg.rtltcp_server_bind || '0.0.0.0';
     if ($('set-rtltcp-srv-port')) $('set-rtltcp-srv-port').value = String(cfg.rtltcp_server_port || 1234);
     if ($('set-rtltcp-profile')) $('set-rtltcp-profile').value = cfg.rtltcp_profile || 'wifi';
@@ -2560,34 +2650,31 @@
   async function refreshUsbDevices() {
     try {
       const devs = await apiFetch('/api/devices').then((r) => r.json());
-      for (const id of ['wiz-usb-device', 'set-usb-device']) {
-        const sel = $(id);
-        sel.innerHTML = '';
-        if (!devs.length) {
-          sel.innerHTML = '<option value="0">[0] Brak wykrytych RTL-SDR</option>';
-        } else {
-          for (const d of devs) {
-            const opt = document.createElement('option');
-            opt.value = String(d.index);
-            const m = d.detected_model === 'v4' ? ' [V4]' : d.detected_model === 'v3' ? ' [V3]' : '';
-            opt.textContent = `[${d.index}] ${d.manufacturer} ${d.name}${m} (SN:${d.serial})`;
-            sel.appendChild(opt);
-          }
+      const sel = $('set-usb-device');
+      if (!sel) return;
+      sel.innerHTML = '';
+      if (!devs.length) {
+        sel.innerHTML = '<option value="0">[0] Brak wykrytych RTL-SDR</option>';
+      } else {
+        for (const d of devs) {
+          const opt = document.createElement('option');
+          opt.value = String(d.index);
+          const m = d.detected_model === 'v4' ? ' [V4]' : d.detected_model === 'v3' ? ' [V3]' : '';
+          opt.textContent = `[${d.index}] ${d.manufacturer} ${d.name}${m} (SN:${d.serial})`;
+          sel.appendChild(opt);
         }
-        if (state.config) sel.value = String(state.config.usb_device_index);
       }
+      if (state.config) sel.value = String(state.config.usb_device_index);
     } catch (_) { }
   }
 
   async function refreshDriverStatus() {
     try {
       const st = await apiFetch('/api/driver/status').then((r) => r.json());
-      $('wiz-driver-summary').textContent = st.summary;
-      $('drv-status-banner').textContent = st.summary;
-      $('wiz-driver-box').classList.toggle('ready', st.winusb_ready);
-      $('btn-wiz-driver-install').disabled = !st.supported;
-      $('btn-drv-install').disabled = !st.supported;
+      if ($('drv-status-banner')) $('drv-status-banner').textContent = st.summary;
+      if ($('btn-drv-install')) $('btn-drv-install').disabled = !st.supported;
       const listEl = $('drv-devices-list');
+      if (!listEl) return;
       if (!st.devices.length) {
         listEl.innerHTML = `<div class="drv-item"><span>Brak urządzeń RTL2832U/RTL2838 (${st.platform}).</span></div>`;
       } else {
@@ -2616,9 +2703,9 @@
     finally { btn.disabled = false; btn.innerHTML = orig; }
   }
 
-  async function submitConfig(payload, statusElId, closeWizard) {
+  async function submitConfig(payload, statusElId) {
     const statusEl = $(statusElId);
-    statusEl.textContent = 'Zastosowywanie...';
+    if (statusEl) statusEl.textContent = 'Zastosowywanie...';
     try {
       const res = await apiFetch('/api/config', { method: 'POST', body: JSON.stringify(payload) }).then((r) => r.json());
       if (res.config) populateConfigForms(res.config);
@@ -2627,14 +2714,8 @@
         state.tuneFreqHz = res.hardware.center_freq_hz;
         renderFreqDigits();
       }
-      statusEl.textContent = res.message || '';
-      if (closeWizard) setTimeout(() => $('startup-modal').classList.add('hidden'), 350);
-    } catch (e) { statusEl.textContent = 'Błąd: ' + e; }
-  }
-
-  function openStartupWizard() {
-    $('startup-modal').classList.remove('hidden');
-    refreshUsbDevices(); refreshDriverStatus();
+      if (statusEl) statusEl.textContent = res.message || '';
+    } catch (e) { if (statusEl) statusEl.textContent = 'Błąd: ' + e; }
   }
 
   // Applies shared server-side receiver state without echoing WS commands back
@@ -2729,11 +2810,6 @@
           applyHardwareUi(msg.hardware);
           if (msg.config) {
             populateConfigForms(msg.config);
-            // Show initial configuration wizard ONLY on the very first admin login (!setup_completed)
-            if (!state.wizardShownOnce && state.user && state.user.role === 'admin' && !msg.config.setup_completed) {
-              state.wizardShownOnce = true;
-              openStartupWizard();
-            }
           }
           if (msg.sysmon) applySysmonUi(msg.sysmon);
           renderModes(msg.modes);
@@ -2743,13 +2819,12 @@
           if (msg.dab_channels) {
             state.dabChannels = msg.dab_channels;
             const opts = msg.dab_channels.map(([c, f]) => `<option value="${c}">${c} (${(f / 1e6).toFixed(3)} MHz)</option>`).join('');
-            $('dab-quick-ch').innerHTML = opts;
+            if ($('dab-quick-ch')) $('dab-quick-ch').innerHTML = opts;
             if ($('mob-dab-ch-sel')) $('mob-dab-ch-sel').innerHTML = opts;
+            if ($('pre-dab-ch')) $('pre-dab-ch').innerHTML = opts;
           }
           if (msg.fm_stations && msg.fm_stations.length) {
-            renderFmScanList(msg.fm_stations);
-            const named = msg.fm_stations.filter((s) => s.rds_ps).length;
-            $('fm-scan-status').textContent = `Wczytano ${msg.fm_stations.length} zapisanych stacji FM (${named} z RDS).`;
+            state.fmStations = msg.fm_stations;
           }
           if (msg.map_qth) state.mapQth = msg.map_qth;
           if (msg.map_stations) state.mapStations = msg.map_stations;
@@ -2777,9 +2852,10 @@
         } else if (msg.type === 'tone_detect') {
           applyToneDetectUi(msg);
         } else if (msg.type === 'fm_stations_update' && Array.isArray(msg.stations)) {
-          renderFmScanList(msg.stations);
+          state.fmStations = msg.stations;
+          if ($('fm-scan-list')) renderFmScanList(msg.stations);
           if (msg.status) {
-            $('fm-scan-status').textContent = msg.status;
+            if ($('fm-scan-status')) $('fm-scan-status').textContent = msg.status;
             if ($('mob-fm-status')) $('mob-fm-status').textContent = msg.status;
           }
         } else if (msg.type === 'dab_ensemble' && msg.ensemble) {
@@ -2906,6 +2982,15 @@
   if ($('btn-oobe-step1-next')) $('btn-oobe-step1-next').onclick = () => goToOobeStep(2);
   if ($('btn-oobe-step2-back')) $('btn-oobe-step2-back').onclick = () => goToOobeStep(1);
   if ($('btn-oobe-step3-back')) $('btn-oobe-step3-back').onclick = () => goToOobeStep(2);
+  if ($('btn-oobe-step4-back')) $('btn-oobe-step4-back').onclick = () => goToOobeStep(3);
+  if ($('btn-oobe-step3-skip')) {
+    $('btn-oobe-step3-skip').onclick = () => {
+      if ($('oobe-first-user')) $('oobe-first-user').value = '';
+      if ($('oobe-first-pass')) $('oobe-first-pass').value = '';
+      if ($('oobe-user-msg')) $('oobe-user-msg').textContent = '';
+      goToOobeStep(4);
+    };
+  }
 
   if ($('oobe-admin-form')) {
     $('oobe-admin-form').addEventListener('submit', (ev) => {
@@ -2922,6 +3007,30 @@
       }
       $('oobe-admin-msg').textContent = '';
       goToOobeStep(3);
+    });
+  }
+
+  if ($('oobe-user-form')) {
+    $('oobe-user-form').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const u = ($('oobe-first-user').value || '').trim();
+      const p = $('oobe-first-pass').value || '';
+      if (u.length > 0) {
+        if (u.length < 2 || u.length > 32 || !/^[a-zA-Z0-9_-]+$/.test(u)) {
+          $('oobe-user-msg').textContent = 'Login użytkownika musi mieć 2–32 znaki (litery, cyfry, _ lub -).';
+          return;
+        }
+        if (u.toLowerCase() === ($('oobe-admin-user').value || '').trim().toLowerCase()) {
+          $('oobe-user-msg').textContent = 'Login użytkownika musi być inny niż login administratora.';
+          return;
+        }
+        if (p.length < 4) {
+          $('oobe-user-msg').textContent = 'Hasło użytkownika musi mieć co najmniej 4 znaki.';
+          return;
+        }
+      }
+      $('oobe-user-msg').textContent = '';
+      goToOobeStep(4);
     });
   }
 
@@ -2957,6 +3066,9 @@
           body: JSON.stringify({
             admin_username: ($('oobe-admin-user').value || '').trim(),
             admin_password: $('oobe-admin-pass').value || '',
+            first_user_username: ($('oobe-first-user') && $('oobe-first-user').value || '').trim(),
+            first_user_password: ($('oobe-first-pass') && $('oobe-first-pass').value) || '',
+            first_user_role: ($('oobe-first-role') && $('oobe-first-role').value) || 'user',
             qth_lat: oobe.lat,
             qth_lon: oobe.lon,
             qth_name: ($('oobe-qth-name').value || '').trim(),
@@ -2967,6 +3079,7 @@
           state.authToken = res.token || '';
           if (state.authToken) localStorage.setItem('mandarinsdr_token', state.authToken);
           $('oobe-admin-pass').value = '';
+          if ($('oobe-first-pass')) $('oobe-first-pass').value = '';
           showProvisionScreen(res.user || null);
         } else {
           $('oobe-map-msg').textContent = (res && res.message) || 'Nie udało się rozpocząć konfiguracji.';
@@ -3366,21 +3479,20 @@
     submitRtlTcpServerConfig({ enabled: wantRtlTcp, ...readRtlTcpTuningForm() });
   };
 
-  function setConsoleTab(which) {
-    $('decoder-log').classList.toggle('hidden', which !== 'log');
-    $('panel-fmscan').classList.toggle('hidden', which !== 'fmscan');
-    $('panel-dabscan').classList.toggle('hidden', which !== 'dabscan');
-    $('decoder-tools').classList.toggle('hidden', which !== 'tools');
-    $('tab-log').classList.toggle('btn-seg-active', which === 'log');
-    $('tab-fmscan').classList.toggle('btn-seg-active', which === 'fmscan');
-    $('tab-dabscan').classList.toggle('btn-seg-active', which === 'dabscan');
-    $('tab-tools').classList.toggle('btn-seg-active', which === 'tools');
+  // ---- Collapsible Bottom Log Drawer ----
+  if ($('btn-toggle-bottom-log')) {
+    $('btn-toggle-bottom-log').onclick = (e) => {
+      if (e.target.closest('#btn-clear-log')) return;
+      const body = $('decoder-log');
+      if (!body) return;
+      const hidden = body.classList.toggle('hidden');
+      if ($('bottom-log-chev')) $('bottom-log-chev').style.transform = hidden ? '' : 'rotate(180deg)';
+    };
   }
-  $('tab-log').onclick = () => setConsoleTab('log');
-  $('tab-fmscan').onclick = () => setConsoleTab('fmscan');
-  $('tab-dabscan').onclick = () => setConsoleTab('dabscan');
-  $('tab-tools').onclick = () => setConsoleTab('tools');
-  $('btn-clear-log').onclick = () => { $('decoder-log').innerHTML = ''; };
+  if ($('btn-clear-log')) $('btn-clear-log').onclick = () => {
+    if ($('decoder-log')) $('decoder-log').innerHTML = '';
+    if ($('bottom-log-latest')) $('bottom-log-latest').textContent = '';
+  };
 
   $('ctl-td-autoscroll').onchange = (e) => {
     state.tdAutoScroll = e.target.checked;
@@ -3407,9 +3519,9 @@
   $('ctl-fm-bass').oninput = (e) => { const v = Number(e.target.value); $('val-fm-bass').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`; sendJson({ type: 'audio', fm_bass_db: v }); };
   $('ctl-fm-clarity').oninput = (e) => { const v = Number(e.target.value); $('val-fm-clarity').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`; sendJson({ type: 'audio', fm_clarity_db: v }); };
 
-  $('btn-scan-fm').onclick = runFmScan;
-  $('btn-save-all-fm').onclick = saveAllFmToBookmarks;
-  $('btn-scan-dab').onclick = runDabScan;
+  if ($('btn-scan-fm')) $('btn-scan-fm').onclick = runFmScan;
+  if ($('btn-save-all-fm')) $('btn-save-all-fm').onclick = saveAllFmToBookmarks;
+  if ($('btn-scan-dab')) $('btn-scan-dab').onclick = runDabScan;
   $('dab-quick-ch').onchange = (e) => {
     const match = state.dabChannels.find(([c]) => c === e.target.value);
     if (match) { selectMode('dab'); setTuneFreq(match[1], true); probeDabChannel(match[0], match[1]); }
@@ -3420,9 +3532,19 @@
     if (match) probeDabChannel(match[0], match[1]); else probeDabChannel('DAB', state.tuneFreqHz);
   };
 
-  $('btn-user-pill').onclick = () => switchView('accounts');
-  $('btn-quick-bookmark').onclick = () => quickSaveChannel(null, state.tuneFreqHz, state.mode, null);
+  $('btn-user-pill').onclick = () => switchView('settings', 'account');
+  if ($('btn-quick-bookmark')) $('btn-quick-bookmark').onclick = () => switchView('settings', 'my-channels');
+  if ($('btn-manage-my-channels')) $('btn-manage-my-channels').onclick = () => switchView('settings', 'my-channels');
 
+  // ---- UniFi Right-Sidebar Settings Navigation ----
+  document.querySelectorAll('.unifi-nav-item').forEach((btn) => {
+    btn.onclick = () => openSettingsPane(btn.dataset.pane);
+  });
+  if ($('unifi-set-mob-select')) {
+    $('unifi-set-mob-select').onchange = (e) => openSettingsPane(e.target.value);
+  }
+
+  // ---- Account: Change Username, Change Password & Logout ----
   $('btn-do-logout').onclick = async () => {
     await apiFetch('/api/auth/logout', { method: 'POST' });
     state.authToken = '';
@@ -3431,29 +3553,26 @@
     showAuthGate('Wylogowano.');
   };
 
+  if ($('btn-change-username')) {
+    $('btn-change-username').onclick = async () => {
+      const nu = ($('acc-new-username').value || '').trim();
+      const res = await apiFetch('/api/auth/username', {
+        method: 'POST',
+        body: JSON.stringify({ new_username: nu }),
+      }).then((r) => r.json());
+      $('acc-user-msg').textContent = res.message || '';
+      if (res.ok) {
+        $('acc-new-username').value = '';
+        await refreshUserMe();
+      }
+    };
+  }
+
   $('btn-change-pass').onclick = async () => {
     const np = $('acc-new-pass').value;
     const res = await apiFetch('/api/auth/password', { method: 'POST', body: JSON.stringify({ new_password: np }) }).then((r) => r.json());
     $('acc-pass-msg').textContent = res.message || '';
     if (res.ok) $('acc-new-pass').value = '';
-  };
-
-  $('btn-bm-save').onclick = async () => {
-    const name = $('bm-name-input').value.trim();
-    const notes = $('bm-notes-input').value.trim();
-    const res = await apiFetch('/api/bookmarks', {
-      method: 'POST',
-      body: JSON.stringify({
-        name, freq_hz: state.tuneFreqHz, mode: state.mode,
-        low_cut_hz: state.lowCutHz, high_cut_hz: state.highCutHz, notes,
-        station_tag: state.rds && state.rds.ps ? `RDS:${state.rds.ps}` : null,
-      }),
-    }).then((r) => r.json());
-    if (res.ok) {
-      $('bm-name-input').value = ''; $('bm-notes-input').value = '';
-      $('bm-msg').textContent = `Zapisano '${res.bookmark.name}'.`;
-      await refreshUserMe();
-    } else { $('bm-msg').textContent = res.message || 'Błąd zapisu'; }
   };
 
   $('btn-admin-refresh').onclick = loadAdminUsers;
@@ -3466,45 +3585,20 @@
     if (res.ok) { $('adm-new-user').value = ''; $('adm-new-pass').value = ''; loadAdminUsers(); }
   };
 
-  $('btn-hw-reconnect').onclick = () => { if (state.config) submitConfig({ ...state.config }, 'hw-error-text', false); };
-  $('btn-hw-goto-settings').onclick = () => switchView('settings');
-  $('btn-wizard-close').onclick = () => {
-    $('startup-modal').classList.add('hidden');
-    if (state.user && state.user.role === 'admin' && state.config && !state.config.setup_completed) {
-      state.config.setup_completed = true;
-      state.config.show_startup_wizard = false;
-      apiFetch('/api/setup/complete', { method: 'POST' }).catch(() => { });
-    }
-  };
-  $('btn-open-wizard').onclick = openStartupWizard;
-  $('btn-wiz-scan').onclick = refreshUsbDevices;
+  $('btn-hw-reconnect').onclick = () => { if (state.config) submitConfig({ ...state.config }, 'hw-error-text'); };
+  $('btn-hw-goto-settings').onclick = () => switchView('settings', 'receiver');
   $('btn-set-scan').onclick = refreshUsbDevices;
-  $('btn-wiz-driver-check').onclick = refreshDriverStatus;
   $('btn-drv-refresh').onclick = refreshDriverStatus;
-  $('btn-wiz-driver-install').onclick = () => runWinUsbInstaller('wiz-driver-log', 'btn-wiz-driver-install');
   $('btn-drv-install').onclick = () => runWinUsbInstaller('drv-install-log', 'btn-drv-install');
-
-  $('btn-wiz-apply').onclick = () => {
-    const base = state.config || {};
-    const parsedFreq = parseFreqInput($('wiz-freq').value) || base.center_freq_hz || 100_000_000;
-    submitConfig({
-      ...base, setup_completed: true, show_startup_wizard: $('wiz-show-on-start').checked,
-      backend_mode: $('wiz-backend').value, hardware_model: $('wiz-model').value,
-      usb_device_index: Number($('wiz-usb-device').value) || 0,
-      rtl_tcp_addr: $('wiz-rtltcp').value.trim() || '127.0.0.1:1234',
-      center_freq_hz: parsedFreq, sample_rate: Number($('wiz-rate').value) || 2_400_000,
-      fft_size: Number($('wiz-fft').value) || 4096, waterfall_fps: Number($('wiz-fps').value) || 30,
-      ppm: Number($('wiz-ppm').value) || 0, v4_notch_filter: $('wiz-v4-notch').checked,
-    }, 'wiz-status-msg', true);
-  };
 
   $('set-fps').oninput = (e) => { $('set-fps-val').textContent = `${e.target.value} FPS`; };
   $('set-smooth').oninput = (e) => { $('set-smooth-val').textContent = Number(e.target.value).toFixed(2); };
-  $('btn-set-save').onclick = () => {
+
+  const collectAndSaveSettings = (msgId) => {
     const base = state.config || {};
     const parsedFreq = parseFreqInput($('set-freq').value) || base.center_freq_hz || 100_000_000;
     submitConfig({
-      ...base, setup_completed: true, show_startup_wizard: $('set-show-wizard').checked,
+      ...base, setup_completed: true, show_startup_wizard: false,
       backend_mode: $('set-backend').value, hardware_model: $('set-model').value,
       usb_device_index: Number($('set-usb-device').value) || 0,
       rtl_tcp_addr: $('set-rtltcp').value.trim() || '127.0.0.1:1234',
@@ -3522,8 +3616,868 @@
       rtltcp_sndbuf_kb: Number($('set-rtltcp-sndbuf').value) || 2048,
       rtltcp_coalesce_kb: Number($('set-rtltcp-coalesce').value) || 256,
       rtltcp_nodelay: $('set-rtltcp-nodelay').checked,
-    }, 'set-save-msg', false);
+    }, msgId);
   };
+  $('btn-set-save').onclick = () => collectAndSaveSettings('set-save-msg');
+  if ($('btn-set-save-fft')) $('btn-set-save-fft').onclick = () => collectAndSaveSettings('set-fft-msg');
+
+  // =========================================================================
+  // ADMIN PREDEFINED CHANNEL CATALOG, USER CHANNEL GROUPS, DMR VIRTUAL HOTSPOT,
+  // RECORDING SCHEDULER, REPLAY TIMELINE & SOFTWARE UPDATE MANAGER
+  // =========================================================================
+  const CAT_LABELS = {
+    broadcast_fm: 'Broadcast FM',
+    broadcast_dab: 'Broadcast DAB / DAB+',
+    amateur: 'Amatorskie',
+    repeater: 'Przemiennik',
+    services: 'Służby',
+    aviation: 'Lotnictwo',
+    other: 'Inne',
+  };
+
+  function updatePresetFormFields() {
+    const cat = $('pre-cat') ? $('pre-cat').value : 'broadcast_fm';
+    const isFm = cat === 'broadcast_fm';
+    const isDab = cat === 'broadcast_dab';
+    const isTxLoc = isFm || isDab || cat === 'repeater';
+    if ($('pre-dab-ch-wrap')) $('pre-dab-ch-wrap').style.display = isDab ? '' : 'none';
+    if ($('pre-dab-subs-box')) $('pre-dab-subs-box').classList.toggle('hidden', !isDab);
+    if ($('pre-tx-loc-box')) $('pre-tx-loc-box').classList.toggle('hidden', !isTxLoc);
+    const modeSel = $('pre-mode');
+    if (modeSel) {
+      if (isFm && modeSel.value !== 'wfm' && modeSel.value !== 'fm') modeSel.value = 'wfm';
+      if (isDab) modeSel.value = 'dab';
+      const m = modeSel.value;
+      if ($('pre-dmr-wrap')) $('pre-dmr-wrap').style.display = (m === 'dmr' || m === 'dstar' || m === 'ysf' || m === 'nxdn' || m === 'm17' || m === 'p25') ? '' : 'none';
+      if ($('pre-tone-wrap')) $('pre-tone-wrap').style.display = (m === 'fm' || m === 'am') ? '' : 'none';
+    }
+    if ($('pre-tone-mode')) {
+      const tm = $('pre-tone-mode').value;
+      if ($('pre-ctcss-hz')) $('pre-ctcss-hz').style.display = tm === 'ctcss' ? '' : 'none';
+      if ($('pre-dcs-code')) $('pre-dcs-code').style.display = tm === 'dcs' ? '' : 'none';
+    }
+  }
+  if ($('pre-cat')) $('pre-cat').onchange = updatePresetFormFields;
+  if ($('pre-mode')) $('pre-mode').onchange = updatePresetFormFields;
+  if ($('pre-tone-mode')) $('pre-tone-mode').onchange = updatePresetFormFields;
+  if ($('pre-dab-ch')) {
+    $('pre-dab-ch').onchange = () => {
+      const match = state.dabChannels.find(([c]) => c === $('pre-dab-ch').value);
+      if (match && $('pre-freq')) $('pre-freq').value = (match[1] / 1e6).toFixed(3);
+    };
+  }
+  if ($('pre-logo-file')) {
+    $('pre-logo-file').onchange = (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      const r = new FileReader();
+      r.onload = () => { if ($('pre-logo-url')) $('pre-logo-url').value = String(r.result || ''); };
+      r.readAsDataURL(f);
+    };
+  }
+
+  function renderAdminDabSubs() {
+    const el = $('pre-dab-subs-list');
+    if (!el) return;
+    if (!state.adminDabSubs.length) {
+      el.innerHTML = '<div class="mode-desc">Brak dodanych stacji w tym multipleksie DAB+.</div>';
+      return;
+    }
+    el.innerHTML = state.adminDabSubs.map((s, idx) => `
+      <div class="drv-item">
+        <div style="display:flex;align-items:center;gap:8px">
+          ${s.logo_url ? `<img src="${escapeHtml(s.logo_url)}" class="ch-logo" alt="" />` : ''}
+          <div><strong>${escapeHtml(s.name)}</strong><div class="tool-hint">${escapeHtml(s.sid || 'Auto SID')}</div></div>
+        </div>
+        <button type="button" class="btn btn-icon btn-sm pre-dab-sub-del" data-i="${idx}">${ico('i-trash')}</button>
+      </div>
+    `).join('');
+    el.querySelectorAll('.pre-dab-sub-del').forEach((b) => {
+      b.onclick = () => { state.adminDabSubs.splice(Number(b.dataset.i), 1); renderAdminDabSubs(); };
+    });
+  }
+  if ($('btn-pre-add-dab-sub')) {
+    $('btn-pre-add-dab-sub').onclick = () => {
+      const name = ($('pre-dab-sub-name').value || '').trim();
+      if (!name) return;
+      state.adminDabSubs.push({
+        name,
+        sid: ($('pre-dab-sub-sid').value || '').trim(),
+        logo_url: ($('pre-dab-sub-logo').value || '').trim(),
+      });
+      $('pre-dab-sub-name').value = '';
+      $('pre-dab-sub-sid').value = '';
+      $('pre-dab-sub-logo').value = '';
+      renderAdminDabSubs();
+    };
+  }
+
+  async function loadPresetsCatalog() {
+    try {
+      const res = await apiFetch('/api/presets/catalog').then((r) => r.json());
+      if (res && Array.isArray(res.presets)) {
+        state.presetsCatalog = res.presets;
+        renderAdminPresetsList();
+        renderUserPresetPicker();
+      }
+    } catch (_) { }
+  }
+
+  function renderAdminPresetsList() {
+    const el = $('admin-presets-list');
+    if (!el) return;
+    const catF = $('pre-filter-cat') ? $('pre-filter-cat').value : 'all';
+    const list = state.presetsCatalog.filter((p) => catF === 'all' || p.category === catF);
+    if ($('pre-count')) $('pre-count').textContent = String(list.length);
+    if (!list.length) {
+      el.innerHTML = '<div class="mode-desc">Brak zdefiniowanych kanałów w tej kategorii.</div>';
+      return;
+    }
+    el.innerHTML = list.map((p) => {
+      const dist = p.distance_km != null ? ` • ${p.distance_km.toFixed(1)} km` : '';
+      const dabInfo = p.dab_stations && p.dab_stations.length ? ` • ${p.dab_stations.length} stacji DAB+` : '';
+      return `<div class="drv-item">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          ${p.logo_url ? `<img src="${escapeHtml(p.logo_url)}" class="ch-logo" alt="" />` : ''}
+          <div style="min-width:0">
+            <strong>${escapeHtml(p.name)}</strong> <span class="pill">${CAT_LABELS[p.category] || p.category}</span>
+            <div class="tool-hint tnum">${(p.freq_hz / 1e6).toFixed(3)} MHz • ${escapeHtml(p.mode).toUpperCase()}${p.tx_location_name ? ' • ' + escapeHtml(p.tx_location_name) : ''}${dist}${dabInfo}</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-danger adm-pre-del" data-id="${escapeHtml(p.id)}">${ico('i-trash')}</button>
+      </div>`;
+    }).join('');
+    el.querySelectorAll('.adm-pre-del').forEach((b) => {
+      b.onclick = async () => {
+        await apiFetch(`/api/admin/presets/${encodeURIComponent(b.dataset.id)}`, { method: 'DELETE' });
+        loadPresetsCatalog();
+      };
+    });
+  }
+  if ($('pre-filter-cat')) $('pre-filter-cat').onchange = renderAdminPresetsList;
+
+  if ($('btn-pre-save')) {
+    $('btn-pre-save').onclick = async () => {
+      const freq = parseFreqInput($('pre-freq').value);
+      if (!freq) { $('pre-save-msg').textContent = 'Podaj prawidłową częstotliwość (np. 96.4M lub 145.650M).'; return; }
+      const latRaw = $('pre-tx-lat').value.trim();
+      const lonRaw = $('pre-tx-lon').value.trim();
+      const payload = {
+        id: '',
+        category: $('pre-cat').value,
+        name: ($('pre-name').value || '').trim(),
+        freq_hz: freq,
+        mode: $('pre-mode').value,
+        logo_url: ($('pre-logo-url').value || '').trim(),
+        tx_lat: latRaw !== '' ? Number(latRaw) : null,
+        tx_lon: lonRaw !== '' ? Number(lonRaw) : null,
+        tx_location_name: ($('pre-tx-locname').value || '').trim(),
+        dab_channel: $('pre-cat').value === 'broadcast_dab' && $('pre-dab-ch') ? $('pre-dab-ch').value : null,
+        dab_stations: $('pre-cat').value === 'broadcast_dab' ? state.adminDabSubs : [],
+        dmr_traffic: $('pre-dmr-traffic') ? $('pre-dmr-traffic').value : 'auto',
+        tone_mode: $('pre-tone-mode') ? $('pre-tone-mode').value : 'off',
+        ctcss_hz: Number($('pre-ctcss-hz') && $('pre-ctcss-hz').value) || 88.5,
+        dcs_code: Number($('pre-dcs-code') && $('pre-dcs-code').value) || 23,
+        dcs_inverted: false,
+        notes: '',
+        created_at: 0,
+      };
+      const res = await apiFetch('/api/admin/presets', { method: 'POST', body: JSON.stringify(payload) }).then((r) => r.json());
+      $('pre-save-msg').textContent = res.message || '';
+      if (res.ok) {
+        $('pre-name').value = '';
+        $('pre-freq').value = '';
+        $('pre-logo-url').value = '';
+        state.adminDabSubs = [];
+        renderAdminDabSubs();
+        loadPresetsCatalog();
+      }
+    };
+  }
+  updatePresetFormFields();
+
+  // ---- User Channel Groups, Preset Picker & Main Deck "Moje Kanały" Card ----
+  async function loadUserGroups() {
+    try {
+      const res = await apiFetch('/api/user/groups').then((r) => r.json());
+      if (res && Array.isArray(res.groups)) {
+        state.userGroups = res.groups;
+        renderUserChannelsCard();
+        renderUserGroupsManage();
+        populateRecChannelPicker();
+      }
+    } catch (_) { }
+  }
+
+  function tuneUserChannel(ch) {
+    selectMode(ch.mode, { autoTune: false });
+    if (ch.tone_mode && ch.tone_mode !== 'off') {
+      state.toneMode = ch.tone_mode;
+      state.ctcssHz = ch.ctcss_hz || 88.5;
+      state.dcsCode = ch.dcs_code || 23;
+      state.dcsInverted = !!ch.dcs_inverted;
+      updateToneControlsVisibility();
+      sendToneSquelch();
+    }
+    tuneSmart(ch.freq_hz);
+    if (ch.mode === 'dab' && ch.dab_channel) {
+      probeDabChannel(ch.dab_channel, ch.freq_hz);
+    }
+    if (!state.audioActive) toggleAudio();
+  }
+
+  function renderUserChannelsCard() {
+    const tabsEl = $('user-group-tabs');
+    const mobSel = $('user-group-select-mob');
+    const listEl = $('user-channels-list');
+    if (!tabsEl || !listEl) return;
+
+    const groups = state.userGroups || [];
+    if (state.activeGroupId !== '__fav__' && !groups.some((g) => g.id === state.activeGroupId)) {
+      state.activeGroupId = '__fav__';
+    }
+
+    const tabsHtml = [
+      `<button class="ch-group-tab ${state.activeGroupId === '__fav__' ? 'active' : ''}" data-gid="__fav__">${ico('i-star')} Ulubione</button>`,
+      ...groups.map((g) => `<button class="ch-group-tab ${state.activeGroupId === g.id ? 'active' : ''}" data-gid="${escapeHtml(g.id)}">${escapeHtml(g.name)} (${(g.channels || []).length})</button>`),
+    ].join('');
+    tabsEl.innerHTML = tabsHtml;
+    tabsEl.querySelectorAll('.ch-group-tab').forEach((b) => {
+      b.onclick = () => { state.activeGroupId = b.dataset.gid; renderUserChannelsCard(); };
+    });
+
+    if (mobSel) {
+      mobSel.innerHTML = [
+        `<option value="__fav__">★ Ulubione</option>`,
+        ...groups.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)} (${(g.channels || []).length})</option>`),
+      ].join('');
+      mobSel.value = state.activeGroupId;
+      mobSel.onchange = (e) => { state.activeGroupId = e.target.value; renderUserChannelsCard(); };
+    }
+
+    let items = [];
+    if (state.activeGroupId === '__fav__') {
+      for (const g of groups) {
+        for (const c of (g.channels || [])) {
+          if (c.favorite) items.push({ ...c, _groupName: g.name });
+        }
+      }
+    } else {
+      const grp = groups.find((g) => g.id === state.activeGroupId);
+      items = (grp && grp.channels) ? grp.channels : [];
+    }
+
+    if (!items.length) {
+      listEl.innerHTML = state.activeGroupId === '__fav__'
+        ? '<div class="mode-desc" style="padding:12px">Brak ulubionych kanałów. Kliknij gwiazdkę przy wybranym kanale w grupie.</div>'
+        : '<div class="mode-desc" style="padding:12px">Brak kanałów w tej grupie — dodaj je w Ustawieniach → Moje grupy i kanały.</div>';
+      return;
+    }
+
+    listEl.innerHTML = items.map((c) => {
+      const tone = c.tone_mode === 'ctcss' ? ` • CTCSS ${Number(c.ctcss_hz || 88.5).toFixed(1)}` : c.tone_mode === 'dcs' ? ` • DCS ${c.dcs_code}` : '';
+      const dmr = c.mode === 'dmr' && c.dmr_traffic && c.dmr_traffic !== 'auto' ? ` • ${c.dmr_traffic.toUpperCase()}` : '';
+      return `<div class="ch-row">
+        <div class="ch-row-left">
+          ${c.logo_url ? `<img src="${escapeHtml(c.logo_url)}" class="ch-logo" alt="" />` : ''}
+          <div class="ch-meta">
+            <span class="ch-name">${escapeHtml(c.name)}</span>
+            <span class="ch-sub">${(c.freq_hz / 1e6).toFixed(3)} MHz • ${escapeHtml(c.mode).toUpperCase()}${dmr}${tone}</span>
+          </div>
+        </div>
+        <div class="tab-btns">
+          <button type="button" class="btn btn-icon btn-sm btn-primary ch-play-btn" data-cid="${escapeHtml(c.id)}" title="Słuchaj">${ico('i-play')}</button>
+          <button type="button" class="btn btn-icon btn-sm ch-fav-btn ${c.favorite ? 'is-fav' : ''}" data-cid="${escapeHtml(c.id)}" title="Ulubione">${ico('i-star')}</button>
+        </div>
+      </div>`;
+    }).join('');
+
+    listEl.querySelectorAll('.ch-play-btn').forEach((b) => {
+      b.onclick = () => {
+        const ch = items.find((x) => x.id === b.dataset.cid);
+        if (ch) tuneUserChannel(ch);
+      };
+    });
+    listEl.querySelectorAll('.ch-fav-btn').forEach((b) => {
+      b.onclick = async () => {
+        await apiFetch(`/api/user/channels/${encodeURIComponent(b.dataset.cid)}/favorite`, { method: 'POST' });
+        await loadUserGroups();
+      };
+    });
+  }
+
+  function renderUserGroupsManage() {
+    const groups = state.userGroups || [];
+    const listEl = $('usr-groups-manage-list');
+    const selHtml = groups.length
+      ? groups.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`).join('')
+      : '<option value="">Najpierw utwórz grupę powyżej</option>';
+    if ($('usr-preset-target-group')) $('usr-preset-target-group').innerHTML = selHtml;
+    if ($('usr-cust-group')) $('usr-cust-group').innerHTML = selHtml;
+    if (!listEl) return;
+    if (!groups.length) {
+      listEl.innerHTML = '<div class="mode-desc">Nie masz jeszcze żadnej grupy kanałów — utwórz pierwszą powyżej.</div>';
+      return;
+    }
+    listEl.innerHTML = groups.map((g) => `
+      <div class="drv-item" style="flex-direction:column;align-items:stretch;gap:6px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>${escapeHtml(g.name)} <span class="pill">${(g.channels || []).length} kanałów</span></strong>
+          <button type="button" class="btn btn-sm btn-danger usr-del-grp" data-gid="${escapeHtml(g.id)}">${ico('i-trash')} Usuń grupę</button>
+        </div>
+        ${(g.channels || []).map((c) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px;background:#111318;border-radius:6px">
+            <span class="tnum" style="font-size:12px">${escapeHtml(c.name)} — ${(c.freq_hz / 1e6).toFixed(3)} MHz (${escapeHtml(c.mode).toUpperCase()})</span>
+            <button type="button" class="btn btn-icon btn-sm usr-del-ch" data-gid="${escapeHtml(g.id)}" data-cid="${escapeHtml(c.id)}">${ico('i-x')}</button>
+          </div>
+        `).join('')}
+      </div>
+    `).join('');
+    listEl.querySelectorAll('.usr-del-grp').forEach((b) => {
+      b.onclick = async () => {
+        await apiFetch(`/api/user/groups/${encodeURIComponent(b.dataset.gid)}`, { method: 'DELETE' });
+        await loadUserGroups();
+      };
+    });
+    listEl.querySelectorAll('.usr-del-ch').forEach((b) => {
+      b.onclick = async () => {
+        await apiFetch(`/api/user/groups/${encodeURIComponent(b.dataset.gid)}/channels/${encodeURIComponent(b.dataset.cid)}`, { method: 'DELETE' });
+        await loadUserGroups();
+      };
+    });
+  }
+
+  function renderUserPresetPicker() {
+    const el = $('usr-presets-pick-list');
+    if (!el) return;
+    const cat = $('usr-preset-cat-filter') ? $('usr-preset-cat-filter').value : 'all';
+    const list = state.presetsCatalog.filter((p) => cat === 'all' || p.category === cat);
+    if (!list.length) {
+      el.innerHTML = '<div class="mode-desc">Administrator nie dodał jeszcze predefiniowanych kanałów w tej kategorii.</div>';
+      return;
+    }
+    el.innerHTML = list.map((p) => {
+      const nearBadge = p.recommended_nearest
+        ? `<span class="preset-nearest-badge">★ Najbliżej odbiornika (${p.distance_km.toFixed(1)} km)</span>`
+        : (p.distance_km != null ? `<span class="pill tnum">${p.distance_km.toFixed(1)} km</span>` : '');
+      return `<div class="drv-item">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          ${p.logo_url ? `<img src="${escapeHtml(p.logo_url)}" class="ch-logo" alt="" />` : ''}
+          <div style="min-width:0">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <strong>${escapeHtml(p.name)}</strong> ${nearBadge}
+            </div>
+            <div class="tool-hint tnum">${(p.freq_hz / 1e6).toFixed(3)} MHz • ${escapeHtml(p.mode).toUpperCase()} • ${CAT_LABELS[p.category] || p.category}${p.tx_location_name ? ' • ' + escapeHtml(p.tx_location_name) : ''}</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary usr-add-preset" data-id="${escapeHtml(p.id)}">${ico('i-plus')} Dodaj</button>
+      </div>`;
+    }).join('');
+    el.querySelectorAll('.usr-add-preset').forEach((b) => {
+      b.onclick = async () => {
+        const gid = $('usr-preset-target-group') ? $('usr-preset-target-group').value : '';
+        if (!gid) { $('usr-grp-msg').textContent = 'Najpierw utwórz grupę kanałów powyżej.'; return; }
+        const p = state.presetsCatalog.find((x) => x.id === b.dataset.id);
+        if (!p) return;
+        // If Broadcast DAB+ with sub-stations, add each sub-station or the multiplex!
+        if (p.category === 'broadcast_dab' && p.dab_stations && p.dab_stations.length) {
+          for (const sub of p.dab_stations) {
+            await apiFetch(`/api/user/groups/${encodeURIComponent(gid)}/channels`, {
+              method: 'POST',
+              body: JSON.stringify({
+                id: '', name: sub.name, freq_hz: p.freq_hz, mode: 'dab',
+                logo_url: sub.logo_url || p.logo_url || '', favorite: false,
+                dmr_traffic: 'auto', tone_mode: 'off', ctcss_hz: 88.5, dcs_code: 23, dcs_inverted: false,
+                dab_channel: p.dab_channel, dab_sid: sub.sid || null, preset_id: p.id, notes: '', created_at: 0,
+              }),
+            });
+          }
+        } else {
+          await apiFetch(`/api/user/groups/${encodeURIComponent(gid)}/channels`, {
+            method: 'POST',
+            body: JSON.stringify({
+              id: '', name: p.name, freq_hz: p.freq_hz, mode: p.mode,
+              logo_url: p.logo_url || '', favorite: false,
+              dmr_traffic: p.dmr_traffic || 'auto', tone_mode: p.tone_mode || 'off',
+              ctcss_hz: p.ctcss_hz || 88.5, dcs_code: p.dcs_code || 23, dcs_inverted: !!p.dcs_inverted,
+              dab_channel: p.dab_channel || null, dab_sid: null, preset_id: p.id, notes: '', created_at: 0,
+            }),
+          });
+        }
+        await loadUserGroups();
+        $('usr-grp-msg').textContent = `Dodano '${p.name}' do grupy.`;
+      };
+    });
+  }
+  if ($('usr-preset-cat-filter')) $('usr-preset-cat-filter').onchange = renderUserPresetPicker;
+
+  if ($('btn-usr-create-group')) {
+    $('btn-usr-create-group').onclick = async () => {
+      const name = ($('usr-new-group-name').value || '').trim();
+      const res = await apiFetch('/api/user/groups', { method: 'POST', body: JSON.stringify({ name }) }).then((r) => r.json());
+      if (res.ok) {
+        $('usr-new-group-name').value = '';
+        $('usr-grp-msg').textContent = `Utworzono grupę '${res.group.name}'.`;
+        await loadUserGroups();
+      } else {
+        $('usr-grp-msg').textContent = res.message || 'Błąd tworzenia grupy.';
+      }
+    };
+  }
+
+  function updateCustomChannelFields() {
+    const m = $('usr-cust-mode') ? $('usr-cust-mode').value : 'fm';
+    const isDigi = ['dmr', 'dstar', 'ysf', 'nxdn', 'm17', 'p25', 'tetra'].includes(m);
+    const hasTone = ['fm', 'am'].includes(m);
+    if ($('usr-cust-dmr-wrap')) $('usr-cust-dmr-wrap').style.display = isDigi ? '' : 'none';
+    if ($('usr-cust-tone-wrap')) $('usr-cust-tone-wrap').style.display = hasTone ? '' : 'none';
+    const tm = $('usr-cust-tone-mode') ? $('usr-cust-tone-mode').value : 'off';
+    if ($('usr-cust-ctcss-hz')) $('usr-cust-ctcss-hz').style.display = tm === 'ctcss' ? '' : 'none';
+    if ($('usr-cust-dcs-code')) $('usr-cust-dcs-code').style.display = tm === 'dcs' ? '' : 'none';
+  }
+  if ($('usr-cust-mode')) $('usr-cust-mode').onchange = updateCustomChannelFields;
+  if ($('usr-cust-tone-mode')) $('usr-cust-tone-mode').onchange = updateCustomChannelFields;
+  updateCustomChannelFields();
+
+  if ($('btn-usr-cust-add')) {
+    $('btn-usr-cust-add').onclick = async () => {
+      const gid = $('usr-cust-group') ? $('usr-cust-group').value : '';
+      if (!gid) { $('usr-cust-msg').textContent = 'Najpierw utwórz grupę kanałów powyżej.'; return; }
+      const freq = parseFreqInput($('usr-cust-freq').value);
+      if (!freq) { $('usr-cust-msg').textContent = 'Podaj prawidłową częstotliwość RX (np. 145.650M).'; return; }
+      const res = await apiFetch(`/api/user/groups/${encodeURIComponent(gid)}/channels`, {
+        method: 'POST',
+        body: JSON.stringify({
+          id: '', name: ($('usr-cust-name').value || '').trim(), freq_hz: freq,
+          mode: $('usr-cust-mode').value, logo_url: '', favorite: false,
+          dmr_traffic: $('usr-cust-dmr-traffic') ? $('usr-cust-dmr-traffic').value : 'auto',
+          tone_mode: $('usr-cust-tone-mode') ? $('usr-cust-tone-mode').value : 'off',
+          ctcss_hz: Number($('usr-cust-ctcss-hz') && $('usr-cust-ctcss-hz').value) || 88.5,
+          dcs_code: Number($('usr-cust-dcs-code') && $('usr-cust-dcs-code').value) || 23,
+          dcs_inverted: false, dab_channel: null, dab_sid: null, preset_id: null, notes: '', created_at: 0,
+        }),
+      }).then((r) => r.json());
+      if (res.ok) {
+        $('usr-cust-name').value = '';
+        $('usr-cust-freq').value = '';
+        $('usr-cust-msg').textContent = `Dodano kanał '${res.channel.name}'.`;
+        await loadUserGroups();
+      } else {
+        $('usr-cust-msg').textContent = res.message || 'Błąd dodawania kanału.';
+      }
+    };
+  }
+
+  // ---- DMR Virtual Hotspot (Admin Config + User Live Last-Heard) ----
+  async function loadDmrHotspotStatus() {
+    try {
+      const st = await apiFetch('/api/dmr-hotspot/status').then((r) => r.json());
+      state.dmrHotspot = st;
+      if ($('dmr-hs-enabled')) $('dmr-hs-enabled').checked = !!st.enabled;
+      if ($('dmr-hs-network')) $('dmr-hs-network').value = st.network || 'brandmeister';
+      if ($('dmr-hs-host')) $('dmr-hs-host').value = st.host || 'master.brandmeister.network';
+      if ($('dmr-hs-port')) $('dmr-hs-port').value = String(st.port || 62031);
+      if ($('dmr-hs-dmrid')) $('dmr-hs-dmrid').value = st.dmr_id || '';
+      if ($('dmr-hs-callsign')) $('dmr-hs-callsign').value = st.callsign || '';
+      if ($('dmr-hs-tgs')) $('dmr-hs-tgs').value = st.talkgroups_raw || '260, 2600, 2602, 26099';
+      if ($('dmr-hs-pill')) {
+        $('dmr-hs-pill').textContent = st.enabled ? `Aktywny (${st.network})` : 'Wyłączony';
+        $('dmr-hs-pill').className = st.enabled ? 'ind on' : 'ind';
+      }
+      if ($('btn-dmr-hs-quick')) $('btn-dmr-hs-quick').classList.toggle('hidden', !st.enabled);
+    } catch (_) { }
+  }
+  if ($('btn-dmr-hs-save')) {
+    $('btn-dmr-hs-save').onclick = async () => {
+      const res = await apiFetch('/api/admin/dmr-hotspot', {
+        method: 'POST',
+        body: JSON.stringify({
+          enabled: $('dmr-hs-enabled').checked,
+          network: $('dmr-hs-network').value,
+          host: $('dmr-hs-host').value.trim(),
+          port: Number($('dmr-hs-port').value) || 62031,
+          dmr_id: $('dmr-hs-dmrid').value.trim(),
+          callsign: $('dmr-hs-callsign').value.trim(),
+          password: $('dmr-hs-pass').value || null,
+          talkgroups: $('dmr-hs-tgs').value.trim(),
+        }),
+      }).then((r) => r.json());
+      $('dmr-hs-msg').textContent = res.message || '';
+      if ($('dmr-hs-pass')) $('dmr-hs-pass').value = '';
+      await loadDmrHotspotStatus();
+    };
+  }
+  async function refreshDmrLastHeard() {
+    const el = $('dmr-hs-lh-list');
+    if (!el) return;
+    el.innerHTML = '<div class="mode-desc">Pobieranie aktywności BrandMeister...</div>';
+    try {
+      const res = await apiFetch('/api/dmr-hotspot/lastheard').then((r) => r.json());
+      if (!res.items || !res.items.length) {
+        el.innerHTML = `<div class="mode-desc">${escapeHtml(res.message || 'Brak bieżącej aktywności (lub brak dostępu do internetu).')}</div>`;
+        return;
+      }
+      el.innerHTML = res.items.map((it) => `
+        <div style="display:flex;justify-content:space-between;padding:4px 6px;background:#121419;border-radius:6px">
+          <span><strong>${escapeHtml(it.SourceCall || it.SourceID || '?')}</strong> → TG <strong>${escapeHtml(it.DestinationID || '?')}</strong></span>
+          <span class="tnum" style="color:#9ba1ae">${escapeHtml(it.DestinationName || '')}</span>
+        </div>
+      `).join('');
+    } catch (_) { el.innerHTML = '<div class="mode-desc">Błąd połączenia z BrandMeister API.</div>'; }
+  }
+  if ($('btn-dmr-hs-quick')) {
+    $('btn-dmr-hs-quick').onclick = () => {
+      const box = $('dmr-hs-inline-box');
+      if (!box) return;
+      const hidden = box.classList.toggle('hidden');
+      if (!hidden) refreshDmrLastHeard();
+    };
+  }
+  if ($('btn-dmr-hs-refresh')) $('btn-dmr-hs-refresh').onclick = refreshDmrLastHeard;
+
+  // ---- Admin Management: App Updates & Global Recording Switch ----
+  if ($('btn-upd-check')) {
+    $('btn-upd-check').onclick = async () => {
+      $('upd-status-title').textContent = 'Sprawdzanie GitHub Releases...';
+      try {
+        const res = await apiFetch('/api/admin/update/check').then((r) => r.json());
+        if ($('upd-cur-ver') && res.current_version) $('upd-cur-ver').textContent = `v${res.current_version}`;
+        if (res.ok && res.update_available) {
+          $('upd-status-title').textContent = `Dostępna nowa wersja: v${res.latest_version}!`;
+          $('upd-status-desc').textContent = `Zainstalowana: v${res.current_version} • Najnowsza: v${res.latest_version}`;
+          if ($('btn-upd-apply')) {
+            $('btn-upd-apply').classList.remove('hidden');
+            $('btn-upd-apply').textContent = res.can_auto_update ? 'Zainstaluj aktualizację (APT)' : 'Otwórz GitHub Releases';
+            $('btn-upd-apply').dataset.url = res.release_url || '';
+            $('btn-upd-apply').dataset.apt = res.can_auto_update ? '1' : '0';
+          }
+        } else if (res.ok) {
+          $('upd-status-title').textContent = `Masz najnowszą wersję (v${res.current_version})`;
+          $('upd-status-desc').textContent = 'RadioServer jest aktualny.';
+          if ($('btn-upd-apply')) $('btn-upd-apply').classList.add('hidden');
+        } else {
+          $('upd-status-title').textContent = 'Nie udało się sprawdzić aktualizacji';
+          $('upd-status-desc').textContent = res.message || '';
+        }
+      } catch (e) { $('upd-status-title').textContent = 'Błąd sprawdzania aktualizacji: ' + e; }
+    };
+  }
+  if ($('btn-upd-apply')) {
+    $('btn-upd-apply').onclick = async () => {
+      if ($('btn-upd-apply').dataset.apt !== '1') {
+        window.open($('btn-upd-apply').dataset.url || 'https://github.com/bartikele/MandarinRADIO/releases', '_blank');
+        return;
+      }
+      $('btn-upd-apply').disabled = true;
+      $('upd-log').classList.remove('hidden');
+      $('upd-log').textContent = 'Uruchamianie sudo apt-get update && apt-get install --only-upgrade -y mandarinsdr...\n';
+      try {
+        const res = await apiFetch('/api/admin/update/apply', { method: 'POST' }).then((r) => r.json());
+        $('upd-log').textContent = (res.log || '') + '\n>>> ' + (res.message || '');
+      } catch (e) { $('upd-log').textContent += '\nBłąd: ' + e; }
+      finally { $('btn-upd-apply').disabled = false; }
+    };
+  }
+  if ($('adm-rec-enabled')) {
+    $('adm-rec-enabled').onchange = async (e) => {
+      const res = await apiFetch('/api/admin/recording/toggle', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: e.target.checked }),
+      }).then((r) => r.json());
+      if ($('adm-rec-msg')) $('adm-rec-msg').textContent = res.message || '';
+      if ($('adm-rec-pill')) {
+        $('adm-rec-pill').textContent = e.target.checked ? 'Włączone' : 'Wyłączone';
+        $('adm-rec-pill').className = e.target.checked ? 'ind on' : 'ind';
+      }
+      if (state.config) state.config.recording_enabled = e.target.checked;
+      loadRecordingsData();
+    };
+  }
+
+  // ---- Background Scheduled Recording (max 3 ch, 24h window) & Replay Timeline ----
+  function toLocalDatetimeValue(dateObj) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}T${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
+  }
+
+  function initDefaultRecordingWindow() {
+    if (!$('rec-start') || !$('rec-end')) return;
+    if (!$('rec-start').value) {
+      const now = new Date();
+      const end = new Date(now.getTime() + 2 * 3600 * 1000);
+      $('rec-start').value = toLocalDatetimeValue(now);
+      $('rec-end').value = toLocalDatetimeValue(end);
+    }
+    populateRecChannelPicker();
+  }
+
+  function populateRecChannelPicker() {
+    const sel = $('rec-pick-my-ch');
+    if (!sel) return;
+    const all = [];
+    for (const g of (state.userGroups || [])) {
+      for (const c of (g.channels || [])) all.push({ ...c, _g: g.name });
+    }
+    sel.innerHTML = '<option value="">— Wpisz ręcznie poniżej —</option>' + all.map((c) =>
+      `<option value="${escapeHtml(c.id)}">[${escapeHtml(c._g)}] ${escapeHtml(c.name)} (${(c.freq_hz / 1e6).toFixed(3)} MHz)</option>`
+    ).join('');
+    sel.onchange = () => {
+      const ch = all.find((x) => x.id === sel.value);
+      if (!ch) return;
+      $('rec-ch-name').value = ch.name;
+      $('rec-freq').value = (ch.freq_hz / 1e6).toFixed(3);
+      if ($('rec-mode').querySelector(`option[value="${ch.mode}"]`)) $('rec-mode').value = ch.mode;
+    };
+  }
+
+  async function loadRecordingsData() {
+    try {
+      const data = await apiFetch('/api/recordings').then((r) => r.json());
+      state.recordingsData = data;
+      const usedH = ((data.quota_used_secs || 0) / 3600).toFixed(2);
+      const limH = ((data.quota_limit_secs || 108000) / 3600).toFixed(0);
+      if ($('replay-quota-pill')) $('replay-quota-pill').textContent = `Limit: ${usedH} / ${limH} h • ${data.retention_days || 7} dni`;
+      if ($('rec-sched-quota-pill')) $('rec-sched-quota-pill').textContent = `${usedH} / ${limH} h • maks. ${data.max_channels || 3} kanały`;
+      if ($('replay-active-pill')) {
+        $('replay-active-pill').textContent = data.active_recording_channel ? `Nagrywa: ${data.active_recording_channel}` : 'Bezczynny';
+        $('replay-active-pill').className = data.active_recording_channel ? 'ind on' : 'ind';
+      }
+      if ($('replay-disabled-banner')) $('replay-disabled-banner').classList.toggle('hidden', !!data.enabled);
+      if ($('rec-disabled-notice')) $('rec-disabled-notice').classList.toggle('hidden', !!data.enabled);
+      if ($('unifi-nav-recording')) $('unifi-nav-recording').classList.toggle('hidden', !data.enabled && !(state.user && state.user.role === 'admin'));
+
+      renderRecordingSchedules(data.schedules || []);
+      renderReplayView(data.segments || []);
+    } catch (_) { }
+  }
+
+  function renderRecordingSchedules(scheds) {
+    if ($('rec-sched-cnt')) $('rec-sched-cnt').textContent = String(scheds.length);
+    const el = $('rec-schedules-list');
+    if (!el) return;
+    if (!scheds.length) {
+      el.innerHTML = '<div class="mode-desc">Brak aktywnych harmonogramów nagrywania.</div>';
+      return;
+    }
+    el.innerHTML = scheds.map((s) => {
+      const t0 = new Date(s.start_ts * 1000).toLocaleString('pl-PL', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+      const t1 = new Date(s.end_ts * 1000).toLocaleString('pl-PL', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+      return `<div class="drv-item">
+        <div>
+          <strong>${escapeHtml(s.channel_name)}</strong> <span class="pill">${s.continuous_fm ? 'FM Ciągłe' : 'VOX / Nośna'}</span>
+          <div class="tool-hint tnum">${(s.freq_hz / 1e6).toFixed(3)} MHz • ${escapeHtml(s.mode).toUpperCase()} • ${t0} → ${t1}</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-danger rec-del-sched" data-id="${escapeHtml(s.id)}">${ico('i-trash')}</button>
+      </div>`;
+    }).join('');
+    el.querySelectorAll('.rec-del-sched').forEach((b) => {
+      b.onclick = async () => {
+        await apiFetch(`/api/recordings/schedules/${encodeURIComponent(b.dataset.id)}`, { method: 'DELETE' });
+        loadRecordingsData();
+      };
+    });
+  }
+
+  if ($('btn-rec-add-sched')) {
+    $('btn-rec-add-sched').onclick = async () => {
+      const freq = parseFreqInput($('rec-freq').value);
+      if (!freq) { $('rec-sched-msg').textContent = 'Podaj częstotliwość RX (np. 145.650M).'; return; }
+      const sMs = Date.parse($('rec-start').value);
+      const eMs = Date.parse($('rec-end').value);
+      if (!sMs || !eMs) { $('rec-sched-msg').textContent = 'Wybierz początek i koniec nagrywania.'; return; }
+      const res = await apiFetch('/api/recordings/schedules', {
+        method: 'POST',
+        body: JSON.stringify({
+          channel_name: ($('rec-ch-name').value || '').trim(),
+          freq_hz: freq,
+          mode: $('rec-mode').value,
+          start_ts: Math.floor(sMs / 1000),
+          end_ts: Math.floor(eMs / 1000),
+        }),
+      }).then((r) => r.json());
+      if (res.ok) {
+        $('rec-sched-msg').textContent = `Zaplanowano nagrywanie '${res.schedule.channel_name}'.`;
+        loadRecordingsData();
+      } else {
+        $('rec-sched-msg').textContent = res.message || 'Błąd planowania.';
+      }
+    };
+  }
+
+  function formatSecClock(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(s / 60), r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+
+  function renderReplayView(segments) {
+    const chSel = $('replay-ch-filter');
+    const hrSel = $('replay-hour-filter');
+    const listEl = $('replay-hourly-list');
+    if (!listEl) return;
+
+    const channels = [...new Set(segments.map((s) => s.channel_name))];
+    const prevCh = chSel ? chSel.value : '__all__';
+    if (chSel) {
+      chSel.innerHTML = '<option value="__all__">Wszystkie kanały</option>' + channels.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+      if (channels.includes(prevCh)) chSel.value = prevCh;
+    }
+
+    const hourKey = (ts) => {
+      const d = new Date(ts * 1000);
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:00`;
+    };
+    const hours = [...new Set(segments.map((s) => hourKey(s.started_at)))];
+    const prevHr = hrSel ? hrSel.value : '__all__';
+    if (hrSel) {
+      hrSel.innerHTML = '<option value="__all__">Wszystkie godziny</option>' + hours.map((h) => `<option value="${escapeHtml(h)}">${escapeHtml(h)} – ${h.slice(11, 13)}:59</option>`).join('');
+      if (hours.includes(prevHr)) hrSel.value = prevHr;
+    }
+
+    const filt = segments.filter((s) =>
+      (!chSel || chSel.value === '__all__' || s.channel_name === chSel.value)
+      && (!hrSel || hrSel.value === '__all__' || hourKey(s.started_at) === hrSel.value)
+    );
+
+    if (!filt.length) {
+      listEl.innerHTML = '<div class="mode-desc" style="padding:14px">Brak zapisanych nagrań spełniających wybrane filtry.</div>';
+      return;
+    }
+
+    // Group by hour slot
+    const grouped = new Map();
+    for (const s of filt) {
+      const hk = hourKey(s.started_at);
+      if (!grouped.has(hk)) grouped.set(hk, []);
+      grouped.get(hk).push(s);
+    }
+
+    listEl.innerHTML = [...grouped.entries()].map(([hk, segs]) => {
+      // Mini hourly timeline showing exact minute blocks recorded within this hour!
+      const blocksHtml = segs.map((s) => {
+        const d = new Date(s.started_at * 1000);
+        const startMin = d.getMinutes() + d.getSeconds() / 60;
+        const leftPct = (startMin / 60) * 100;
+        const widthPct = Math.max(1.2, Math.min(100 - leftPct, (s.duration_secs / 3600) * 100));
+        return `<span class="replay-tl-seg ${s.continuous_fm ? 'is-fm' : ''}" style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%" title="${escapeHtml(s.channel_name)} (${formatSecClock(s.duration_secs)})"></span>`;
+      }).join('');
+      return `<div class="replay-hour-group">
+        <div class="replay-hour-head">
+          <span>${escapeHtml(hk)} – ${hk.slice(11, 13)}:59</span>
+          <span class="tnum">${segs.length} nagrań</span>
+        </div>
+        <div class="replay-timeline-track" style="height:18px;cursor:default">
+          <div class="replay-timeline-blocks">${blocksHtml}</div>
+        </div>
+        ${segs.map((s) => {
+          const tsStr = new Date(s.started_at * 1000).toLocaleTimeString('pl-PL');
+          return `<div class="ch-row">
+            <div class="ch-row-left">
+              <div class="ch-meta">
+                <span class="ch-name">${escapeHtml(s.channel_name)} <span class="pill">${s.continuous_fm ? 'FM Ciągłe' : 'VOX'}</span></span>
+                <span class="ch-sub">${tsStr} • czas: ${formatSecClock(s.duration_secs)} • ${(s.freq_hz / 1e6).toFixed(3)} MHz (${escapeHtml(s.mode).toUpperCase()})</span>
+              </div>
+            </div>
+            <div class="tab-btns">
+              <button type="button" class="btn btn-sm btn-primary replay-play-seg" data-id="${escapeHtml(s.id)}">${ico('i-play')} Odtwórz</button>
+              <button type="button" class="btn btn-icon btn-sm btn-danger replay-del-seg" data-id="${escapeHtml(s.id)}">${ico('i-trash')}</button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>`;
+    }).join('');
+
+    listEl.querySelectorAll('.replay-play-seg').forEach((b) => {
+      b.onclick = () => {
+        const seg = filt.find((x) => x.id === b.dataset.id);
+        if (seg) openReplaySegmentPlayer(seg);
+      };
+    });
+    listEl.querySelectorAll('.replay-del-seg').forEach((b) => {
+      b.onclick = async () => {
+        await apiFetch(`/api/recordings/segments/${encodeURIComponent(b.dataset.id)}`, { method: 'DELETE' });
+        if (state.replayActiveSeg && state.replayActiveSeg.id === b.dataset.id) {
+          state.replayActiveSeg = null;
+          if ($('replay-player-panel')) $('replay-player-panel').classList.add('hidden');
+        }
+        loadRecordingsData();
+      };
+    });
+  }
+
+  function openReplaySegmentPlayer(seg) {
+    state.replayActiveSeg = seg;
+    const panel = $('replay-player-panel');
+    if (!panel) return;
+    panel.classList.remove('hidden');
+    $('replay-cur-title').textContent = `${seg.channel_name} (${(seg.freq_hz / 1e6).toFixed(3)} MHz • ${String(seg.mode).toUpperCase()})`;
+    $('replay-cur-meta').textContent = `${new Date(seg.started_at * 1000).toLocaleString('pl-PL')} • Czas trwania: ${formatSecClock(seg.duration_secs)}`;
+    $('replay-tl-start').textContent = '00:00';
+    $('replay-tl-end').textContent = formatSecClock(seg.duration_secs);
+    $('replay-tl-type').textContent = seg.continuous_fm ? 'Ciągły zapis FM (kliknij oś, aby cofnąć)' : 'Zapis aktywacji sygnału (VOX)';
+    $('replay-timeline-blocks').innerHTML = `<span class="replay-tl-seg ${seg.continuous_fm ? 'is-fm' : ''}" style="left:0%;width:100%"></span>`;
+    $('replay-frag-start').value = '0';
+    $('replay-frag-end').value = String(Math.ceil(seg.duration_secs));
+
+    const audio = $('replay-audio-player');
+    const q = state.authToken ? `?token=${encodeURIComponent(state.authToken)}` : '';
+    audio.src = `/api/replay/audio/${encodeURIComponent(seg.id)}${q}`;
+    audio.play().catch(() => { });
+  }
+
+  if ($('replay-audio-player')) {
+    $('replay-audio-player').addEventListener('timeupdate', () => {
+      const audio = $('replay-audio-player');
+      const dur = audio.duration || (state.replayActiveSeg && state.replayActiveSeg.duration_secs) || 1;
+      const pct = Math.max(0, Math.min(100, (audio.currentTime / dur) * 100));
+      if ($('replay-timeline-playhead')) $('replay-timeline-playhead').style.left = `${pct.toFixed(2)}%`;
+    });
+  }
+  if ($('replay-timeline-track')) {
+    $('replay-timeline-track').onclick = (e) => {
+      const audio = $('replay-audio-player');
+      if (!audio || !state.replayActiveSeg) return;
+      const rect = $('replay-timeline-track').getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const dur = audio.duration || state.replayActiveSeg.duration_secs || 0;
+      if (dur > 0) audio.currentTime = frac * dur;
+    };
+  }
+  if ($('btn-frag-set-start')) {
+    $('btn-frag-set-start').onclick = () => {
+      const audio = $('replay-audio-player');
+      if (audio) $('replay-frag-start').value = audio.currentTime.toFixed(1);
+    };
+  }
+  if ($('btn-frag-set-end')) {
+    $('btn-frag-set-end').onclick = () => {
+      const audio = $('replay-audio-player');
+      if (audio) $('replay-frag-end').value = audio.currentTime.toFixed(1);
+    };
+  }
+  if ($('btn-replay-download-frag')) {
+    $('btn-replay-download-frag').onclick = () => {
+      if (!state.replayActiveSeg) return;
+      const s0 = Number($('replay-frag-start').value) || 0;
+      const s1 = Number($('replay-frag-end').value) || state.replayActiveSeg.duration_secs;
+      const q = state.authToken ? `&token=${encodeURIComponent(state.authToken)}` : '';
+      window.location.href = `/api/replay/download/${encodeURIComponent(state.replayActiveSeg.id)}?start_s=${s0}&end_s=${s1}${q}`;
+    };
+  }
+  if ($('btn-replay-del-cur')) {
+    $('btn-replay-del-cur').onclick = async () => {
+      if (!state.replayActiveSeg) return;
+      await apiFetch(`/api/recordings/segments/${encodeURIComponent(state.replayActiveSeg.id)}`, { method: 'DELETE' });
+      state.replayActiveSeg = null;
+      $('replay-player-panel').classList.add('hidden');
+      loadRecordingsData();
+    };
+  }
+  if ($('btn-replay-refresh')) $('btn-replay-refresh').onclick = loadRecordingsData;
+  if ($('btn-replay-goto-sched')) $('btn-replay-goto-sched').onclick = () => switchView('settings', 'recording');
+  if ($('replay-ch-filter')) $('replay-ch-filter').onchange = () => renderReplayView((state.recordingsData && state.recordingsData.segments) || []);
+  if ($('replay-hour-filter')) $('replay-hour-filter').onchange = () => renderReplayView((state.recordingsData && state.recordingsData.segments) || []);
 
   setInterval(() => {
     state.wfFps = state.wfFrameCount;

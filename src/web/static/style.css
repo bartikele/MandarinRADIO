@@ -2247,3 +2247,482 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; }
     animation: none !important;
   }
 }
+
+
+/* ============================================================================
+   UNIFI DARK MODE — RIGHT-SIDEBAR SETTINGS, USER CHANNEL GROUPS,
+   COLLAPSIBLE BOTTOM LOG BAR & REPLAY TIMELINE / FRAGMENT PLAYER
+   ============================================================================ */
+
+.oobe-select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 13px;
+  border-radius: 8px;
+  background: #131418;
+  border: 1px solid #2e3139;
+  color: #f7f8fa;
+  font-size: 14px;
+  outline: none;
+}
+.oobe-select:focus {
+  border-color: var(--mandarin);
+  box-shadow: 0 0 0 3px rgba(255, 140, 0, 0.18);
+}
+
+/* ---- UNIFI ROLE-SEPARATED SETTINGS (Content LEFT + Icon Menu RIGHT) ---- */
+.unifi-settings-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 268px;
+  gap: 18px;
+  align-items: start;
+}
+.unifi-set-content {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.unifi-set-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: rsFadeUp 0.25s var(--ease-spring) both;
+}
+.unifi-set-sidebar {
+  position: sticky;
+  top: 76px;
+  background: #17191d;
+  border: 1px solid #282b33;
+  border-radius: 14px;
+  padding: 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+}
+.unifi-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.unifi-nav-heading {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #7c8290;
+  padding: 4px 10px 6px;
+}
+.unifi-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #c5c9d3;
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.unifi-nav-item .ico {
+  width: 16px;
+  height: 16px;
+  color: #8c93a3;
+  transition: color 0.15s ease;
+}
+.unifi-nav-item:hover {
+  background: rgba(255, 255, 255, 0.045);
+  color: #ffffff;
+}
+.unifi-nav-item:hover .ico {
+  color: var(--polsat-gold);
+}
+.unifi-nav-item.active {
+  background: rgba(255, 140, 0, 0.13);
+  border-color: rgba(255, 140, 0, 0.34);
+  color: #ffffff;
+  font-weight: 600;
+}
+.unifi-nav-item.active .ico {
+  color: var(--mandarin);
+}
+
+.unifi-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  margin-top: 6px;
+}
+.unifi-subbox {
+  background: #131519;
+  border: 1px solid #262932;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.unifi-subbox-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #e4e7ee;
+}
+.unifi-subbox-title .ico {
+  color: var(--mandarin);
+}
+.acc-logged-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #131519;
+  border: 1px solid #272a33;
+}
+.unifi-set-mob-wrap {
+  margin-bottom: 10px;
+}
+
+/* ---- USER CHANNEL GROUPS CARD (Replaces Dekodery i Skanery!) ---- */
+.card-user-channels {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 290px;
+}
+.ch-group-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 4px;
+}
+.ch-group-tab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #2b2e37;
+  background: #15171c;
+  color: #c2c6d0;
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+.ch-group-tab:hover {
+  border-color: #3f4452;
+  color: #ffffff;
+}
+.ch-group-tab.active {
+  background: rgba(255, 140, 0, 0.16);
+  border-color: rgba(255, 140, 0, 0.45);
+  color: #ffffff;
+  font-weight: 600;
+}
+.ch-group-tab.active .ico {
+  color: var(--polsat-gold);
+}
+.ch-group-select-mob {
+  display: none;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: #15171c;
+  border: 1px solid #2e323c;
+  color: #ffffff;
+  font-size: 14px;
+}
+.ch-items-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.ch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #14161b;
+  border: 1px solid #242730;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.ch-row:hover {
+  border-color: rgba(255, 140, 0, 0.35);
+  background: #191c22;
+}
+.ch-row-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.ch-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  object-fit: contain;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid #2b2e37;
+  padding: 2px;
+  flex-shrink: 0;
+}
+.ch-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ch-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f5f6f9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-sub {
+  font-size: 11px;
+  color: #9ba1ae;
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-fav-btn.is-fav {
+  color: var(--polsat-gold);
+  border-color: rgba(255, 184, 0, 0.4);
+  background: rgba(255, 184, 0, 0.12);
+}
+.preset-nearest-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 140, 0, 0.18);
+  border: 1px solid rgba(255, 184, 0, 0.45);
+  color: var(--polsat-gold);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* Inline DMR Hotspot Last-Heard Box */
+.dmr-hs-inline {
+  border-top: 1px solid #262932;
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dmr-hs-inline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--polsat-gold);
+}
+.dmr-hs-lh-list {
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+/* ---- COLLAPSIBLE COMPACT BOTTOM LOG DRAWER ---- */
+.bottom-log-drawer {
+  background: #14161a;
+  border: 1px solid #252831;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.bottom-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  color: #c2c6d0;
+}
+.bottom-log-head:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+.bottom-log-latest {
+  color: #878d9c;
+  font-family: var(--mono);
+  font-size: 11px;
+  margin-left: 8px;
+  max-width: 52vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bottom-log-body {
+  border-top: 1px solid #23262f;
+  max-height: 170px;
+  padding: 8px 12px;
+}
+
+/* ---- REPLAY TIMELINE & WAV FRAGMENT PLAYER ---- */
+.replay-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 0 12px;
+}
+.replay-filters select {
+  min-width: 180px;
+}
+.replay-player-panel {
+  background: #13151a;
+  border: 1px solid #292d37;
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.replay-now-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.replay-timeline-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.replay-timeline-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #9ba1ae;
+}
+.replay-timeline-track {
+  position: relative;
+  height: 30px;
+  border-radius: 8px;
+  background: #0d0e12;
+  border: 1px solid #262933;
+  overflow: hidden;
+  cursor: pointer;
+}
+.replay-timeline-blocks {
+  position: absolute;
+  inset: 4px 0;
+}
+.replay-tl-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 4px;
+  background: linear-gradient(90deg, rgba(255, 140, 0, 0.72), rgba(255, 184, 0, 0.86));
+  border: 1px solid rgba(255, 210, 110, 0.45);
+}
+.replay-tl-seg.is-fm {
+  background: linear-gradient(90deg, rgba(48, 209, 88, 0.45), rgba(255, 140, 0, 0.75));
+}
+.replay-timeline-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+}
+.replay-audio {
+  width: 100%;
+  height: 38px;
+  border-radius: 8px;
+}
+.replay-fragment-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid #23262f;
+}
+.replay-frag-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 145px;
+}
+.replay-frag-field label {
+  font-size: 11.5px;
+  color: #9ba1ae;
+}
+.replay-hourly-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.replay-hour-group {
+  background: #14161b;
+  border: 1px solid #252831;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.replay-hour-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--polsat-gold);
+  border-bottom: 1px solid #23262f;
+  padding-bottom: 6px;
+}
+
+/* Mobile Responsive overrides for Settings Sidebar & Channel Groups */
+@media (max-width: 820px) {
+  .unifi-settings-layout {
+    grid-template-columns: 1fr;
+  }
+  .unifi-set-sidebar {
+    display: none;
+  }
+  .ch-group-tabs {
+    display: none;
+  }
+  .ch-group-select-mob {
+    display: block;
+  }
+  .bottom-log-latest {
+    display: none;
+  }
+}
