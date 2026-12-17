@@ -576,6 +576,37 @@ impl AuthManager {
         bail!("Nie znaleziono kanału.");
     }
 
+    pub fn reorder_group_channels(
+        &self,
+        username: &str,
+        group_id: &str,
+        ordered_ids: &[String],
+    ) -> Result<()> {
+        let mut db = self.db.write();
+        let user = db
+            .users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono konta."))?;
+        let grp = user
+            .groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono grupy."))?;
+
+        let mut reordered = Vec::with_capacity(grp.channels.len());
+        let mut remaining = std::mem::take(&mut grp.channels);
+        for id in ordered_ids {
+            if let Some(pos) = remaining.iter().position(|c| &c.id == id) {
+                reordered.push(remaining.remove(pos));
+            }
+        }
+        reordered.extend(remaining);
+        grp.channels = reordered;
+        save_db(&db)?;
+        Ok(())
+    }
+
     pub fn change_password(&self, username: &str, new_password: &str) -> Result<()> {
         if new_password.len() < 4 {
             bail!("Nowe hasło musi mieć co najmniej 4 znaki.");

@@ -183,12 +183,19 @@ impl RecorderManager {
         // Drop expired finished schedules for this user first
         db.schedules.retain(|s| s.end_ts > now);
 
-        let user_sched_cnt = db
+        let user_scheds: Vec<&RecordingSchedule> = db
             .schedules
             .iter()
             .filter(|s| s.username.eq_ignore_ascii_case(username))
-            .count();
-        if user_sched_cnt >= MAX_SCHEDULES_PER_USER {
+            .collect();
+        let want_continuous = matches!(mode, DemodMode::Wfm);
+        if user_scheds.iter().any(|s| s.continuous_fm) {
+            bail!("Masz już zaplanowane nagrywanie ciągłe (Broadcast FM) — nie można dodać kolejnych kanałów jednocześnie.");
+        }
+        if want_continuous && !user_scheds.is_empty() {
+            bail!("Nagrywanie ciągłe (Broadcast FM) wymaga wyłączności — usuń pozostałe harmonogramy, aby je ustawić.");
+        }
+        if user_scheds.len() >= MAX_SCHEDULES_PER_USER {
             bail!(
                 "Możesz ustawić nagrywanie na maksymalnie {} kanałach jednocześnie.",
                 MAX_SCHEDULES_PER_USER
@@ -514,6 +521,7 @@ pub async fn run_background_recorder(
     app_cfg: Arc<RwLock<AppConfig>>,
     mut iq_rx: broadcast::Receiver<IqBlock>,
     paused: Arc<std::sync::atomic::AtomicBool>,
+    events_tx: broadcast::Sender<serde_json::Value>,
 ) {
     let mut active: Option<ActiveRecSession> = None;
     let mut last_purge = tokio::time::Instant::now();
@@ -579,6 +587,16 @@ pub async fn run_background_recorder(
                 && (rec.samples_written >= (REC_SAMPLE_RATE as u64) * 3600);
 
             if !still_armed || offset.abs() > half_span || !quota_ok || hour_rollover {
+                if still_armed && offset.abs() > half_span {
+                    let _ = events_tx.send(serde_json::json!({
+                        "type": "recording_paused",
+                        "channel_name": rec.schedule.channel_name,
+                        "freq_hz": rec.schedule.freq_hz,
+                        "new_center_freq_hz": block.center_freq_hz,
+                        "username": rec.schedule.username,
+                        "continuous_fm": rec.schedule.continuous_fm,
+                    }));
+                }
                 rec.finalize(&mgr);
                 *mgr.active_channel.write() = None;
             } else {

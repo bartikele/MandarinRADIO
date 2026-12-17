@@ -20,6 +20,7 @@ use super::DigitalMessage;
 
 const FSW_SYMS: usize = 10; // 20-bit NXDN Frame Sync Word = 0xCDF59
 const NXDN_FSW: u32 = 0xCDF59;
+#[cfg(test)]
 const FRAME_SYMS: usize = 192; // 10 FSW + 8 LICH + 30 SACCH + 144 VCH (4 x 36 dibits)
 
 /// Official NXDN AMBE+2 36-dibit -> (c0[24], c1[23], c2[11], c3[14]) deinterleave tables

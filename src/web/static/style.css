@@ -2270,14 +2270,16 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; }
   box-shadow: 0 0 0 3px rgba(255, 140, 0, 0.18);
 }
 
-/* ---- UNIFI ROLE-SEPARATED SETTINGS (Content LEFT + Icon Menu RIGHT) ---- */
+/* ---- UNIFI ROLE-SEPARATED SETTINGS (Icon Menu LEFT + Content RIGHT) ---- */
 .unifi-settings-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 268px;
+  grid-template-columns: 268px minmax(0, 1fr);
   gap: 18px;
   align-items: start;
 }
 .unifi-set-content {
+  grid-column: 2;
+  grid-row: 1;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -2290,6 +2292,8 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; }
   animation: rsFadeUp 0.25s var(--ease-spring) both;
 }
 .unifi-set-sidebar {
+  grid-column: 1;
+  grid-row: 1;
   position: sticky;
   top: 76px;
   background: #17191d;
@@ -2300,6 +2304,10 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; }
   flex-direction: column;
   gap: 14px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+}
+.unifi-nav-group-admin {
+  padding-top: 12px;
+  border-top: 1px solid #252831;
 }
 .unifi-nav-group {
   display: flex;
@@ -2713,6 +2721,9 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; }
   .unifi-settings-layout {
     grid-template-columns: 1fr;
   }
+  .unifi-set-content {
+    grid-column: 1;
+  }
   .unifi-set-sidebar {
     display: none;
   }
@@ -2725,4 +2736,68 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; }
   .bottom-log-latest {
     display: none;
   }
+}
+
+
+/* ---- CHANNEL RECORD BUTTON & DRAG-AND-DROP REORDERING ---- */
+.ch-drag-handle {
+  color: #5e6472;
+  cursor: grab;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 2px;
+  flex-shrink: 0;
+  transition: color 0.14s ease;
+}
+.ch-drag-handle:hover {
+  color: var(--polsat-gold);
+}
+.ch-drag-handle:active {
+  cursor: grabbing;
+}
+.ch-row.is-dragging,
+.mgr-ch-row.is-dragging {
+  opacity: 0.42;
+  border-color: var(--mandarin);
+}
+.ch-row.drag-over-top,
+.mgr-ch-row.drag-over-top {
+  box-shadow: 0 -2px 0 0 var(--polsat-gold);
+  border-top-color: var(--polsat-gold);
+}
+.ch-row.drag-over-bottom,
+.mgr-ch-row.drag-over-bottom {
+  box-shadow: 0 2px 0 0 var(--polsat-gold);
+  border-bottom-color: var(--polsat-gold);
+}
+.ch-rec-btn {
+  color: #9ba1ae;
+}
+.ch-rec-btn:hover {
+  color: #ff6b63;
+  border-color: rgba(255, 69, 58, 0.35);
+}
+.ch-rec-btn.is-rec {
+  color: #ff453a;
+  border-color: rgba(255, 69, 58, 0.55);
+  background: rgba(255, 69, 58, 0.16);
+  animation: recDotPulse 1.5s ease-in-out infinite;
+}
+@keyframes recDotPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 69, 58, 0.36); }
+  50%      { box-shadow: 0 0 0 4px rgba(255, 69, 58, 0); }
+}
+.mgr-ch-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  background: #111318;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.mgr-ch-row:hover {
+  border-color: #2a2e38;
 }

@@ -285,6 +285,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/user/groups", get(api_user_list_groups).post(api_user_create_group))
         .route("/api/user/groups/{id}", delete(api_user_delete_group))
         .route("/api/user/groups/{id}/channels", post(api_user_add_group_channel))
+        .route("/api/user/groups/{id}/reorder", post(api_user_reorder_group_channels))
         .route("/api/user/groups/{gid}/channels/{cid}", delete(api_user_delete_group_channel))
         .route("/api/user/channels/{cid}/favorite", post(api_user_toggle_channel_fav))
         // Admin DMR Virtual Hotspot (BrandMeister / DMR+ / TGIF)
@@ -2612,6 +2613,37 @@ async fn api_user_toggle_channel_fav(
     };
     match state.auth.toggle_channel_favorite(&user.username, &channel_id) {
         Ok(fav) => Json(serde_json::json!({ "ok": true, "favorite": fav })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ReorderChannelsReq {
+    channel_ids: Vec<String>,
+}
+
+async fn api_user_reorder_group_channels(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(group_id): Path<String>,
+    Json(req): Json<ReorderChannelsReq>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state
+        .auth
+        .reorder_group_channels(&user.username, &group_id, &req.channel_ids)
+    {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),

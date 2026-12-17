@@ -25,6 +25,7 @@ use super::DigitalMessage;
 const SAMPLES_PER_SYM: usize = 10; // 48,000 / 4,800
 const SYNC_SYMS: usize = 20; // 40-bit YSF Frame Sync = 0xD471C9634D
 const YSF_FRAME_SYNC: u64 = 0xD4_71C9_634D;
+#[cfg(test)]
 const FRAME_SYMS: usize = 480; // 20 FS + 100 FICH + 360 payload = 960 bits = 100 ms
 
 /// YSF FICH / 5x20 dibit deinterleave table (100 dibit positions inside 200 bits).

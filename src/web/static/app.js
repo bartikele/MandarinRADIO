@@ -523,24 +523,23 @@
   function rebuildMobileSettingsSelect(isAdmin) {
     const sel = $('unifi-set-mob-select');
     if (!sel) return;
-    const opts = [];
-    if (isAdmin) {
-      opts.push(
-        ['presets', 'Admin: Predefiniowane kanały'],
-        ['dmr-hotspot', 'Admin: DMR Virtual Hotspot'],
-        ['users', 'Admin: Użytkownicy'],
-        ['receiver', 'Admin: Konfiguracja odbiornika'],
-        ['fft', 'Admin: Silnik FFT i Waterfall'],
-        ['opmode', 'Admin: Tryb pracy odbiornika'],
-        ['resources', 'Admin: Zasoby'],
-        ['manage', 'Admin: Zarządzanie'],
-      );
-    }
-    opts.push(
+    const opts = [
       ['my-channels', 'Moje grupy i kanały'],
       ['recording', 'Nagrywanie'],
       ['account', 'Konto'],
-    );
+    ];
+    if (isAdmin) {
+      opts.push(
+        ['presets', 'Administracja: Predefiniowane kanały'],
+        ['dmr-hotspot', 'Administracja: DMR Virtual Hotspot'],
+        ['users', 'Administracja: Użytkownicy'],
+        ['receiver', 'Administracja: Konfiguracja odbiornika'],
+        ['fft', 'Administracja: Silnik FFT i Waterfall'],
+        ['opmode', 'Administracja: Tryb pracy odbiornika'],
+        ['resources', 'Administracja: Zasoby'],
+        ['manage', 'Administracja: Zarządzanie'],
+      );
+    }
     sel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
     sel.value = state.activeSettingsPane;
   }
@@ -794,6 +793,8 @@
 
   function setTuneFreq(freqHz, alsoCenterHw = false) {
     freqHz = Math.max(500_000, Math.min(1_766_000_000, Math.round(freqHz)));
+    const prevCenter = state.centerFreqHz;
+    const nextCenter = alsoCenterHw ? freqHz : prevCenter;
     state.tuneFreqHz = freqHz;
     state.rds = null;
     state.lastRdsLogoKey = '';
@@ -815,6 +816,9 @@
     sendJson(payload);
     drawRuler();
     updateBroadcastBars();
+    if (alsoCenterHw && nextCenter !== prevCenter) {
+      checkRecordingPausedOnTune(nextCenter);
+    }
   }
 
   function tuneSmart(freqHz) {
@@ -1113,7 +1117,7 @@
       if ($('btn-map-clear')) $('btn-map-clear').classList.toggle('hidden', !isAdmin);
       if ($('admin-danger-zone')) $('admin-danger-zone').classList.toggle('hidden', !isAdmin);
       state.userGroups = Array.isArray(user.groups) ? user.groups : [];
-      state.activeSettingsPane = isAdmin ? 'presets' : 'my-channels';
+      state.activeSettingsPane = 'my-channels';
       rebuildMobileSettingsSelect(isAdmin);
       renderUserChannelsCard();
       renderBookmarks(user.bookmarks || []);
@@ -2892,6 +2896,13 @@
           state.sstvImages = [];
           state.sstvActiveId = null;
           renderSstvGallery();
+        } else if (msg.type === 'recording_paused') {
+          showRecordingPausedModal({
+            channel_name: msg.channel_name || 'Zaplanowany kanał',
+            freq_hz: msg.freq_hz || 0,
+            mode: msg.continuous_fm ? 'wfm' : 'fm',
+          });
+          loadRecordingsData();
         } else if (msg.type === 'digital') {
           appendDigitalLog(msg.message);
         }
@@ -3826,6 +3837,77 @@
     if (!state.audioActive) toggleAudio();
   }
 
+  function findScheduleForChannel(ch) {
+    const scheds = (state.recordingsData && state.recordingsData.schedules) || [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    return scheds.find((s) => s.end_ts > nowSec && Math.abs(s.freq_hz - ch.freq_hz) <= 15_000) || null;
+  }
+
+  function bindChannelDragDrop(container, groupId, selector) {
+    if (!container || !groupId || groupId === '__fav__') return;
+    let draggedId = null;
+    const rows = Array.from(container.querySelectorAll(selector));
+    const clearIndicators = () => rows.forEach((r) => r.classList.remove('drag-over-top', 'drag-over-bottom'));
+
+    rows.forEach((row) => {
+      row.addEventListener('dragstart', (e) => {
+        draggedId = row.dataset.cid;
+        row.classList.add('is-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', draggedId);
+        }
+      });
+      row.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        if (!draggedId || row.dataset.cid === draggedId) return;
+        clearIndicators();
+        const rect = row.getBoundingClientRect();
+        const after = (e.clientY - rect.top) > rect.height / 2;
+        row.classList.add(after ? 'drag-over-bottom' : 'drag-over-top');
+      });
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('drag-over-top', 'drag-over-bottom');
+      });
+      row.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        clearIndicators();
+        const targetId = row.dataset.cid;
+        if (!draggedId || !targetId || draggedId === targetId) return;
+        const grp = (state.userGroups || []).find((g) => g.id === groupId);
+        if (!grp || !Array.isArray(grp.channels)) return;
+        const ids = grp.channels.map((c) => c.id);
+        const fromIdx = ids.indexOf(draggedId);
+        if (fromIdx < 0) return;
+        ids.splice(fromIdx, 1);
+        const rect = row.getBoundingClientRect();
+        const after = (e.clientY - rect.top) > rect.height / 2;
+        const toIdx = ids.indexOf(targetId);
+        if (toIdx < 0) return;
+        ids.splice(after ? toIdx + 1 : toIdx, 0, draggedId);
+
+        // Optimistic UI reorder + persist to server
+        const byId = new Map(grp.channels.map((c) => [c.id, c]));
+        grp.channels = ids.map((id) => byId.get(id)).filter(Boolean);
+        renderUserChannelsCard();
+        renderUserGroupsManage();
+        try {
+          await apiFetch(`/api/user/groups/${encodeURIComponent(groupId)}/reorder`, {
+            method: 'POST',
+            body: JSON.stringify({ channel_ids: ids }),
+          });
+        } catch (_) {
+          await loadUserGroups();
+        }
+      });
+      row.addEventListener('dragend', () => {
+        row.classList.remove('is-dragging');
+        clearIndicators();
+        draggedId = null;
+      });
+    });
+  }
+
   function renderUserChannelsCard() {
     const tabsEl = $('user-group-tabs');
     const mobSel = $('user-group-select-mob');
@@ -3874,11 +3956,22 @@
       return;
     }
 
+    const canDrag = state.activeGroupId !== '__fav__';
+    const recEnabled = !(state.recordingsData && state.recordingsData.enabled === false);
+
     listEl.innerHTML = items.map((c) => {
       const tone = c.tone_mode === 'ctcss' ? ` • CTCSS ${Number(c.ctcss_hz || 88.5).toFixed(1)}` : c.tone_mode === 'dcs' ? ` • DCS ${c.dcs_code}` : '';
       const dmr = c.mode === 'dmr' && c.dmr_traffic && c.dmr_traffic !== 'auto' ? ` • ${c.dmr_traffic.toUpperCase()}` : '';
-      return `<div class="ch-row">
+      const activeSched = findScheduleForChannel(c);
+      const recBtnHtml = recEnabled
+        ? `<button type="button" class="btn btn-icon btn-sm ch-rec-btn ${activeSched ? 'is-rec' : ''}" data-cid="${escapeHtml(c.id)}" title="${activeSched ? 'Zaplanowane nagrywanie — kliknij, aby zarządzać' : 'Zaplanuj nagrywanie tego kanału'}">${ico('i-disc')}</button>`
+        : '';
+      const gripHtml = canDrag
+        ? `<span class="ch-drag-handle" title="Przeciągnij, aby zmienić kolejność">${ico('i-grip')}</span>`
+        : '';
+      return `<div class="ch-row" ${canDrag ? 'draggable="true"' : ''} data-cid="${escapeHtml(c.id)}">
         <div class="ch-row-left">
+          ${gripHtml}
           ${c.logo_url ? `<img src="${escapeHtml(c.logo_url)}" class="ch-logo" alt="" />` : ''}
           <div class="ch-meta">
             <span class="ch-name">${escapeHtml(c.name)}</span>
@@ -3887,6 +3980,7 @@
         </div>
         <div class="tab-btns">
           <button type="button" class="btn btn-icon btn-sm btn-primary ch-play-btn" data-cid="${escapeHtml(c.id)}" title="Słuchaj">${ico('i-play')}</button>
+          ${recBtnHtml}
           <button type="button" class="btn btn-icon btn-sm ch-fav-btn ${c.favorite ? 'is-fav' : ''}" data-cid="${escapeHtml(c.id)}" title="Ulubione">${ico('i-star')}</button>
         </div>
       </div>`;
@@ -3898,12 +3992,22 @@
         if (ch) tuneUserChannel(ch);
       };
     });
+    listEl.querySelectorAll('.ch-rec-btn').forEach((b) => {
+      b.onclick = () => {
+        const ch = items.find((x) => x.id === b.dataset.cid);
+        if (ch) openQuickRecModal(ch);
+      };
+    });
     listEl.querySelectorAll('.ch-fav-btn').forEach((b) => {
       b.onclick = async () => {
         await apiFetch(`/api/user/channels/${encodeURIComponent(b.dataset.cid)}/favorite`, { method: 'POST' });
         await loadUserGroups();
       };
     });
+
+    if (canDrag) {
+      bindChannelDragDrop(listEl, state.activeGroupId, '.ch-row');
+    }
   }
 
   function renderUserGroupsManage() {
@@ -3920,17 +4024,22 @@
       return;
     }
     listEl.innerHTML = groups.map((g) => `
-      <div class="drv-item" style="flex-direction:column;align-items:stretch;gap:6px">
+      <div class="drv-item" style="flex-direction:column;align-items:stretch;gap:6px" data-gid-wrap="${escapeHtml(g.id)}">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <strong>${escapeHtml(g.name)} <span class="pill">${(g.channels || []).length} kanałów</span></strong>
           <button type="button" class="btn btn-sm btn-danger usr-del-grp" data-gid="${escapeHtml(g.id)}">${ico('i-trash')} Usuń grupę</button>
         </div>
-        ${(g.channels || []).map((c) => `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px;background:#111318;border-radius:6px">
-            <span class="tnum" style="font-size:12px">${escapeHtml(c.name)} — ${(c.freq_hz / 1e6).toFixed(3)} MHz (${escapeHtml(c.mode).toUpperCase()})</span>
-            <button type="button" class="btn btn-icon btn-sm usr-del-ch" data-gid="${escapeHtml(g.id)}" data-cid="${escapeHtml(c.id)}">${ico('i-x')}</button>
-          </div>
-        `).join('')}
+        <div class="mgr-ch-list" data-gid="${escapeHtml(g.id)}" style="display:flex;flex-direction:column;gap:4px">
+          ${(g.channels || []).map((c) => `
+            <div class="mgr-ch-row" draggable="true" data-cid="${escapeHtml(c.id)}">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                <span class="ch-drag-handle" title="Przeciągnij, aby zmienić kolejność">${ico('i-grip')}</span>
+                <span class="tnum" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(c.name)} — ${(c.freq_hz / 1e6).toFixed(3)} MHz (${escapeHtml(c.mode).toUpperCase()})</span>
+              </div>
+              <button type="button" class="btn btn-icon btn-sm usr-del-ch" data-gid="${escapeHtml(g.id)}" data-cid="${escapeHtml(c.id)}">${ico('i-x')}</button>
+            </div>
+          `).join('')}
+        </div>
       </div>
     `).join('');
     listEl.querySelectorAll('.usr-del-grp').forEach((b) => {
@@ -3944,6 +4053,9 @@
         await apiFetch(`/api/user/groups/${encodeURIComponent(b.dataset.gid)}/channels/${encodeURIComponent(b.dataset.cid)}`, { method: 'DELETE' });
         await loadUserGroups();
       };
+    });
+    listEl.querySelectorAll('.mgr-ch-list').forEach((box) => {
+      bindChannelDragDrop(box, box.dataset.gid, '.mgr-ch-row');
     });
   }
 
@@ -4248,7 +4360,159 @@
 
       renderRecordingSchedules(data.schedules || []);
       renderReplayView(data.segments || []);
+      renderUserChannelsCard();
     } catch (_) { }
+  }
+
+  // ---- Quick Recording Modal (from Channel List) & Recording Paused Modal (on Frequency Change) ----
+  let quickRecChannel = null;
+  let quickRecExistingId = null;
+  let lastPausedModalTs = 0;
+  let pausedReturnSched = null;
+
+  function openQuickRecModal(ch) {
+    quickRecChannel = ch;
+    const modal = $('quick-rec-modal');
+    if (!modal) return;
+    const scheds = (state.recordingsData && state.recordingsData.schedules) || [];
+    const existing = findScheduleForChannel(ch);
+    const hasContinuousOther = scheds.some((s) => s.continuous_fm && (!existing || s.id !== existing.id));
+    const isFm = ch.mode === 'wfm';
+
+    $('qrec-ch-name').textContent = ch.name;
+    $('qrec-ch-meta').textContent = `${(ch.freq_hz / 1e6).toFixed(3)} MHz • ${String(ch.mode).toUpperCase()}`;
+    $('qrec-type-note').textContent = isFm
+      ? 'Broadcast FM (WFM): nagrywanie ciągłe z możliwością cofania w Replay. Wymaga wyłączności (nie można nagrywać innych kanałów równocześnie).'
+      : 'Nagrywanie wyzwalane sygnałem (VOX/nośna): do 3 kanałów na raz, pierwszy nadający nagrywa się bez przerywania.';
+
+    const exBox = $('qrec-existing-box');
+    if (existing) {
+      quickRecExistingId = existing.id;
+      const t0 = new Date(existing.start_ts * 1000).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
+      const t1 = new Date(existing.end_ts * 1000).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
+      $('qrec-existing-text').textContent = `Aktywny harmonogram: ${t0} → ${t1}`;
+      exBox.classList.remove('hidden');
+      exBox.style.display = 'flex';
+    } else {
+      quickRecExistingId = null;
+      exBox.classList.add('hidden');
+      exBox.style.display = 'none';
+    }
+
+    const now = new Date();
+    const end = new Date(now.getTime() + 2 * 3600 * 1000);
+    $('qrec-start').value = toLocalDatetimeValue(now);
+    $('qrec-end').value = toLocalDatetimeValue(end);
+
+    if (hasContinuousOther) {
+      $('qrec-msg').textContent = 'Masz już aktywne nagrywanie ciągłe (Broadcast FM) — usuń je, aby zaplanować kolejne nagrywanie.';
+      $('btn-qrec-save').disabled = true;
+    } else if (isFm && !existing && scheds.length > 0) {
+      $('qrec-msg').textContent = 'Nagrywanie ciągłe FM wymaga wyłączności — usuń inne aktywne harmonogramy.';
+      $('btn-qrec-save').disabled = true;
+    } else {
+      $('qrec-msg').textContent = '';
+      $('btn-qrec-save').disabled = false;
+    }
+    modal.classList.remove('hidden');
+  }
+
+  function closeQuickRecModal() {
+    if ($('quick-rec-modal')) $('quick-rec-modal').classList.add('hidden');
+    quickRecChannel = null;
+    quickRecExistingId = null;
+  }
+
+  if ($('btn-qrec-close')) $('btn-qrec-close').onclick = closeQuickRecModal;
+  if ($('btn-qrec-dismiss')) $('btn-qrec-dismiss').onclick = closeQuickRecModal;
+  if ($('quick-rec-modal')) {
+    $('quick-rec-modal').addEventListener('click', (e) => {
+      if (e.target === $('quick-rec-modal')) closeQuickRecModal();
+    });
+  }
+  if ($('btn-qrec-cancel-sched')) {
+    $('btn-qrec-cancel-sched').onclick = async () => {
+      if (!quickRecExistingId) return;
+      await apiFetch(`/api/recordings/schedules/${encodeURIComponent(quickRecExistingId)}`, { method: 'DELETE' });
+      await loadRecordingsData();
+      closeQuickRecModal();
+    };
+  }
+  if ($('btn-qrec-save')) {
+    $('btn-qrec-save').onclick = async () => {
+      if (!quickRecChannel) return;
+      const sMs = Date.parse($('qrec-start').value);
+      const eMs = Date.parse($('qrec-end').value);
+      if (!sMs || !eMs) { $('qrec-msg').textContent = 'Wybierz początek i koniec nagrywania.'; return; }
+      const res = await apiFetch('/api/recordings/schedules', {
+        method: 'POST',
+        body: JSON.stringify({
+          channel_name: quickRecChannel.name,
+          freq_hz: quickRecChannel.freq_hz,
+          mode: quickRecChannel.mode,
+          start_ts: Math.floor(sMs / 1000),
+          end_ts: Math.floor(eMs / 1000),
+        }),
+      }).then((r) => r.json());
+      if (res && res.ok) {
+        await loadRecordingsData();
+        closeQuickRecModal();
+      } else {
+        $('qrec-msg').textContent = (res && res.message) || 'Nie udało się zaplanować nagrywania.';
+      }
+    };
+  }
+
+  function showRecordingPausedModal(sched) {
+    const nowMs = Date.now();
+    if (nowMs - lastPausedModalTs < 2500) return;
+    lastPausedModalTs = nowMs;
+    pausedReturnSched = sched;
+    const modal = $('rec-paused-modal');
+    if (!modal) return;
+    const freqTxt = sched.freq_hz ? ` (${(sched.freq_hz / 1e6).toFixed(3)} MHz)` : '';
+    if ($('rec-paused-lead')) {
+      $('rec-paused-lead').textContent = `Zmiana częstotliwości odbiornika wstrzymała nagrywanie zaplanowanego programu: ${sched.channel_name}${freqTxt}.`;
+    }
+    if ($('btn-rec-paused-return')) {
+      $('btn-rec-paused-return').classList.toggle('hidden', !sched.freq_hz);
+    }
+    modal.classList.remove('hidden');
+  }
+
+  function checkRecordingPausedOnTune(newCenterHz) {
+    if (!state.recordingsData || !state.recordingsData.enabled) return;
+    const scheds = state.recordingsData.schedules || [];
+    if (!scheds.length) return;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const halfSpan = (state.sampleRate || 2_400_000) * 0.45;
+    const interrupted = scheds.find((s) =>
+      s.start_ts <= nowSec && s.end_ts > nowSec && Math.abs(s.freq_hz - newCenterHz) > halfSpan
+    );
+    if (interrupted) {
+      showRecordingPausedModal(interrupted);
+    }
+  }
+
+  function closeRecPausedModal() {
+    if ($('rec-paused-modal')) $('rec-paused-modal').classList.add('hidden');
+  }
+  if ($('btn-rec-paused-close')) $('btn-rec-paused-close').onclick = closeRecPausedModal;
+  if ($('btn-rec-paused-ok')) $('btn-rec-paused-ok').onclick = closeRecPausedModal;
+  if ($('rec-paused-modal')) {
+    $('rec-paused-modal').addEventListener('click', (e) => {
+      if (e.target === $('rec-paused-modal')) closeRecPausedModal();
+    });
+  }
+  if ($('btn-rec-paused-return')) {
+    $('btn-rec-paused-return').onclick = () => {
+      const target = pausedReturnSched;
+      closeRecPausedModal();
+      if (target && target.freq_hz) {
+        if (target.mode) selectMode(target.mode, { autoTune: false });
+        setTuneFreq(target.freq_hz, true);
+      }
+    };
   }
 
   function renderRecordingSchedules(scheds) {

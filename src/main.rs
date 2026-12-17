@@ -456,6 +456,7 @@ async fn main() -> Result<()> {
         app_cfg.clone(),
         iq_tx.subscribe(),
         rtltcp_server.active_flag(),
+        broadcast_store.events_tx.clone(),
     ));
 
     // Debounced background config persistence (saves live operator changes to rustsdr.json every ~1.5s if dirty)

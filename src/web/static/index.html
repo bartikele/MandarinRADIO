@@ -147,6 +147,11 @@
     <symbol id="i-wrench" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
     </symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/>
+      <circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/>
+      <circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/>
+    </symbol>
   </svg>
 
   <!-- FULL-SCREEN RADIOSERVER (UNIFI DARK MODE) INTRO & MINIMALIST LOGIN GATE -->
@@ -422,7 +427,7 @@
 
     <!-- Bottom Darker UniFi Console Footer Bar -->
     <footer class="rs-footer-bar">
-      <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.3 - by Mandarin&copy;</span>
+      <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.4 - by Mandarin&copy;</span>
     </footer>
   </div>
 
@@ -1544,7 +1549,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.3</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.4</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -1797,10 +1802,18 @@
 
         </div>
 
-        <!-- RIGHT: UNIFI DARK MODE ICON NAVIGATION SIDEBAR -->
+        <!-- LEFT: UNIFI DARK MODE ICON NAVIGATION SIDEBAR (User on top, Admin below) -->
         <aside class="unifi-set-sidebar" aria-label="Menu ustawień">
-          <!-- Admin Section -->
-          <div id="unifi-nav-admin-group" class="unifi-nav-group hidden">
+          <!-- Personal / User Section (Always on top) -->
+          <div class="unifi-nav-group">
+            <div class="unifi-nav-heading">Użytkownik</div>
+            <button type="button" class="unifi-nav-item" data-pane="my-channels"><svg class="ico"><use href="#i-star"/></svg><span>Moje grupy i kanały</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="recording" id="unifi-nav-recording"><svg class="ico"><use href="#i-disc"/></svg><span>Nagrywanie</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="account"><svg class="ico"><use href="#i-user"/></svg><span>Konto</span></button>
+          </div>
+
+          <!-- Admin Section (Below User) -->
+          <div id="unifi-nav-admin-group" class="unifi-nav-group unifi-nav-group-admin hidden">
             <div class="unifi-nav-heading">Administracja</div>
             <button type="button" class="unifi-nav-item" data-pane="presets"><svg class="ico"><use href="#i-layers"/></svg><span>Predefiniowane kanały</span></button>
             <button type="button" class="unifi-nav-item" data-pane="dmr-hotspot"><svg class="ico"><use href="#i-globe"/></svg><span>DMR Virtual Hotspot</span></button>
@@ -1811,17 +1824,60 @@
             <button type="button" class="unifi-nav-item" data-pane="resources"><svg class="ico"><use href="#i-activity"/></svg><span>Zasoby</span></button>
             <button type="button" class="unifi-nav-item" data-pane="manage"><svg class="ico"><use href="#i-wrench"/></svg><span>Zarządzanie</span></button>
           </div>
-
-          <!-- Personal / User Section -->
-          <div class="unifi-nav-group">
-            <div class="unifi-nav-heading">Użytkownik</div>
-            <button type="button" class="unifi-nav-item" data-pane="my-channels"><svg class="ico"><use href="#i-star"/></svg><span>Moje grupy i kanały</span></button>
-            <button type="button" class="unifi-nav-item" data-pane="recording" id="unifi-nav-recording"><svg class="ico"><use href="#i-disc"/></svg><span>Nagrywanie</span></button>
-            <button type="button" class="unifi-nav-item" data-pane="account"><svg class="ico"><use href="#i-user"/></svg><span>Konto</span></button>
-          </div>
         </aside>
       </div>
     </main>
+
+    <!-- QUICK CHANNEL RECORDING MODAL (Opened from Record icon on Channel List) -->
+    <div id="quick-rec-modal" class="oobe-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qrec-modal-title">
+      <div class="oobe-modal-frame">
+        <div class="oobe-modal-head">
+          <h3 id="qrec-modal-title" class="title-with-ico"><svg class="ico ico-danger"><use href="#i-disc"/></svg> Nagrywanie kanału</h3>
+          <button id="btn-qrec-close" type="button" class="oobe-icon-close" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="oobe-modal-body">
+          <div class="oobe-dev-card">
+            <svg class="ico ico-lg oobe-dev-ico"><use href="#i-radio"/></svg>
+            <div class="oobe-dev-meta">
+              <strong id="qrec-ch-name">—</strong>
+              <span id="qrec-ch-meta" class="tnum">—</span>
+            </div>
+          </div>
+          <div id="qrec-type-note" class="sup-dev-note"></div>
+          <div id="qrec-existing-box" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:8px;background:rgba(255,69,58,0.1);border:1px solid rgba(255,69,58,0.35)">
+            <span id="qrec-existing-text" class="tnum" style="font-size:12px;color:#ffd0cd">Harmonogram aktywny</span>
+            <button id="btn-qrec-cancel-sched" type="button" class="btn btn-sm btn-danger"><svg class="ico"><use href="#i-trash"/></svg> Usuń nagrywanie</button>
+          </div>
+          <div class="unifi-form-grid">
+            <div class="form-row"><label>Początek nagrywania</label><input id="qrec-start" type="datetime-local" /></div>
+            <div class="form-row"><label>Koniec (maks. +24 h)</label><input id="qrec-end" type="datetime-local" /></div>
+          </div>
+          <div id="qrec-msg" class="auth-msg"></div>
+        </div>
+        <div class="oobe-modal-foot">
+          <button id="btn-qrec-dismiss" type="button" class="oobe-sec-btn">Anuluj</button>
+          <button id="btn-qrec-save" type="button" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-disc"/></svg> <span class="rs-login-btn-label">Zaplanuj nagrywanie</span></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RECORDING PAUSED ON FREQUENCY CHANGE MODAL -->
+    <div id="rec-paused-modal" class="oobe-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rec-paused-title">
+      <div class="oobe-modal-frame oobe-modal-danger">
+        <div class="oobe-modal-head">
+          <h3 id="rec-paused-title" class="title-with-ico danger-zone-title"><svg class="ico ico-danger"><use href="#i-alert"/></svg> Wstrzymano nagrywanie zaplanowanego programu</h3>
+          <button id="btn-rec-paused-close" type="button" class="oobe-icon-close" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="oobe-modal-body">
+          <p class="reconf-warn-lead" id="rec-paused-lead">Zmiana częstotliwości odbiornika spowodowała wstrzymanie aktywnego nagrywania.</p>
+          <div class="sup-dev-note" id="rec-paused-detail">Gdy wrócisz do pasma zaplanowanego kanału, nagrywanie zostanie automatycznie wznowione (zapisany dotąd fragment jest już dostępny w zakładce Replay).</div>
+        </div>
+        <div class="oobe-modal-foot">
+          <button id="btn-rec-paused-return" type="button" class="oobe-sec-btn"><svg class="ico"><use href="#i-radio"/></svg> Wróć na nagrywany kanał</button>
+          <button id="btn-rec-paused-ok" type="button" class="rs-login-btn oobe-btn-inline"><span class="rs-login-btn-label">Rozumiem</span></button>
+        </div>
+      </div>
+    </div>
 
     <!-- DANGER ZONE RECONFIGURE CONFIRMATION MODAL -->
     <div id="reconfigure-modal" class="oobe-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reconf-modal-title">
