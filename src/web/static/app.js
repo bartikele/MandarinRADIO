@@ -123,6 +123,18 @@
   const authIntroStartedAt = performance.now();
   let authIntroTimer = null;
 
+  const oobe = {
+    step: 1,
+    pollTimer: null,
+    provTimer: null,
+    usbIndex: 0,
+    lat: null,
+    lon: null,
+    map: null,
+    marker: null,
+    pendingUser: null,
+  };
+
   function setFooterVersion(version) {
     const el = $('rs-footer-ver');
     if (el && version) {
@@ -130,14 +142,209 @@
     }
   }
 
-  function revealLoginCard(message = '') {
+  function setAuthStage(stageName) {
     const gate = $('auth-gate');
-    const card = $('auth-card');
-    if (gate) {
-      gate.classList.remove('hidden', 'auth-gate-leaving', 'auth-stage-splash');
-      gate.classList.add('auth-stage-login');
+    if (!gate) return;
+    gate.classList.remove('hidden', 'auth-gate-leaving', 'auth-stage-splash', 'auth-stage-login', 'auth-stage-oobe', 'auth-stage-provision');
+    gate.classList.add('auth-stage-' + stageName);
+    if ($('auth-card')) $('auth-card').setAttribute('aria-hidden', stageName !== 'login' ? 'true' : 'false');
+    if ($('oobe-card')) $('oobe-card').setAttribute('aria-hidden', stageName !== 'oobe' ? 'true' : 'false');
+    if ($('provision-screen')) $('provision-screen').setAttribute('aria-hidden', stageName !== 'provision' ? 'true' : 'false');
+  }
+
+  function stopOobeTimers() {
+    if (oobe.pollTimer) { clearInterval(oobe.pollTimer); oobe.pollTimer = null; }
+    if (oobe.provTimer) { clearInterval(oobe.provTimer); oobe.provTimer = null; }
+  }
+
+  function latLonToMaidenheadJs(lat, lon) {
+    const adjLon = lon + 180;
+    const adjLat = lat + 90;
+    const A = 'A'.charCodeAt(0);
+    const a = 'a'.charCodeAt(0);
+    const f1 = String.fromCharCode(A + Math.min(17, Math.max(0, Math.floor(adjLon / 20))));
+    const f2 = String.fromCharCode(A + Math.min(17, Math.max(0, Math.floor(adjLat / 10))));
+    const s1 = Math.min(9, Math.max(0, Math.floor((adjLon % 20) / 2)));
+    const s2 = Math.min(9, Math.max(0, Math.floor(adjLat % 10)));
+    const sub1 = String.fromCharCode(a + Math.min(23, Math.max(0, Math.floor(((adjLon % 2) / 2) * 24))));
+    const sub2 = String.fromCharCode(a + Math.min(23, Math.max(0, Math.floor((adjLat % 1) * 24))));
+    return `${f1}${f2}${s1}${s2}${sub1}${sub2}`;
+  }
+
+  function updateOobeCoordsDisplay(lat, lon) {
+    oobe.lat = lat;
+    oobe.lon = lon;
+    const grid = latLonToMaidenheadJs(lat, lon);
+    const pill = $('oobe-coords-pill');
+    if (pill) {
+      pill.innerHTML = `<svg class="ico"><use href="#i-pin"/></svg> ${lat.toFixed(4)}°, ${lon.toFixed(4)}° • QTH ${grid}`;
     }
-    if (card) card.setAttribute('aria-hidden', 'false');
+    if ($('oobe-map-msg')) $('oobe-map-msg').textContent = '';
+  }
+
+  function placeOobeMarker(lat, lon, pan = false) {
+    updateOobeCoordsDisplay(lat, lon);
+    if (!oobe.map || !window.L) return;
+    if (!oobe.marker) {
+      oobe.marker = L.circleMarker([lat, lon], {
+        radius: 9,
+        color: '#ffb800',
+        weight: 3,
+        fillColor: '#ff8c00',
+        fillOpacity: 0.9,
+      }).addTo(oobe.map);
+    } else {
+      oobe.marker.setLatLng([lat, lon]);
+    }
+    if (pan) oobe.map.setView([lat, lon], Math.max(oobe.map.getZoom(), 10));
+  }
+
+  function ensureOobeMapInit() {
+    const box = $('oobe-map');
+    if (!box || !window.L) return;
+    if (!oobe.map) {
+      const map = L.map(box, { zoomControl: true, attributionControl: true }).setView([52.069, 19.480], 6);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap',
+      }).addTo(map);
+      map.on('click', (e) => placeOobeMarker(e.latlng.lat, e.latlng.lng, false));
+      oobe.map = map;
+    }
+    setTimeout(() => { if (oobe.map) oobe.map.invalidateSize(); }, 180);
+  }
+
+  async function pollOobeDevicesOnce() {
+    try {
+      const res = await fetch('/api/oobe/devices', { credentials: 'same-origin' }).then((r) => r.json());
+      if (!res || !res.ok) return;
+      const searching = $('oobe-dev-searching');
+      const found = $('oobe-dev-found');
+      if (res.detected) {
+        const first = Array.isArray(res.devices) && res.devices.length ? res.devices[0] : null;
+        oobe.usbIndex = first ? first.index : 0;
+        const modelTag = first && first.detected_model === 'v4' ? ' (Blog V4)' : first && first.detected_model === 'v3' ? ' (Blog V3)' : '';
+        const name = first
+          ? `${first.manufacturer || ''} ${first.name || 'RTL-SDR'}${modelTag}`.trim()
+          : (res.hw_name || 'RTL-SDR USB');
+        const detail = first
+          ? `USB #${first.index} • SN: ${first.serial || '—'} • Gotowe do konfiguracji`
+          : 'Odbiornik podłączony i gotowy do konfiguracji';
+        if ($('oobe-dev-name')) $('oobe-dev-name').textContent = name;
+        if ($('oobe-dev-detail')) $('oobe-dev-detail').textContent = detail;
+        if (searching) searching.classList.add('hidden');
+        if (found) found.classList.remove('hidden');
+      } else {
+        if (searching) searching.classList.remove('hidden');
+        if (found) found.classList.add('hidden');
+      }
+    } catch (_) { }
+  }
+
+  function goToOobeStep(step) {
+    oobe.step = step;
+    for (const s of [1, 2, 3]) {
+      const pane = $('oobe-step-' + s);
+      if (pane) pane.classList.toggle('hidden', s !== step);
+      const dot = document.querySelector(`.oobe-step-dot[data-step="${s}"]`);
+      if (dot) {
+        dot.classList.toggle('active', s === step);
+        dot.classList.toggle('done', s < step);
+      }
+    }
+    if (step === 1) {
+      pollOobeDevicesOnce();
+      if (!oobe.pollTimer) {
+        oobe.pollTimer = setInterval(pollOobeDevicesOnce, 1600);
+      }
+    } else {
+      if (oobe.pollTimer) { clearInterval(oobe.pollTimer); oobe.pollTimer = null; }
+    }
+    if (step === 2) {
+      if ($('oobe-admin-msg')) $('oobe-admin-msg').textContent = '';
+      if (window.matchMedia && !window.matchMedia('(pointer: coarse)').matches) {
+        setTimeout(() => { const u = $('oobe-admin-user'); if (u) u.focus(); }, 180);
+      }
+    } else if (step === 3) {
+      ensureOobeMapInit();
+    }
+  }
+
+  function showOobeWizard(withIntro = false) {
+    state.user = null;
+    stopOobeTimers();
+    if (authIntroTimer) { clearTimeout(authIntroTimer); authIntroTimer = null; }
+    document.body.classList.add('locked-auth');
+    $('app-shell').classList.add('hidden');
+
+    const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (withIntro && !reducedMotion) {
+      setAuthStage('splash');
+      const elapsed = performance.now() - authIntroStartedAt;
+      const waitMs = Math.max(0, 1380 - elapsed);
+      authIntroTimer = setTimeout(() => {
+        authIntroTimer = null;
+        setAuthStage('oobe');
+        goToOobeStep(1);
+      }, waitMs);
+    } else {
+      setAuthStage('oobe');
+      goToOobeStep(1);
+    }
+  }
+
+  function applyProvisionStatusUi(st) {
+    if (!st) return;
+    if ($('prov-step-msg') && st.message) $('prov-step-msg').textContent = st.message;
+    if ($('prov-progress-fill')) $('prov-progress-fill').style.width = `${Math.max(6, Math.min(100, st.progress_pct || 0))}%`;
+    if ($('prov-fm-cnt')) $('prov-fm-cnt').textContent = String(st.fm_count || 0);
+    if ($('prov-dab-cnt')) {
+      const dabText = st.dab_services > 0 ? `${st.dab_services} (${st.dab_channels} mux)` : String(st.dab_channels || 0);
+      $('prov-dab-cnt').textContent = dabText;
+    }
+  }
+
+  function showProvisionScreen(initialUser = null) {
+    stopOobeTimers();
+    if (authIntroTimer) { clearTimeout(authIntroTimer); authIntroTimer = null; }
+    if (initialUser) oobe.pendingUser = initialUser;
+    document.body.classList.add('locked-auth');
+    $('app-shell').classList.add('hidden');
+    setAuthStage('provision');
+
+    const pollProv = async () => {
+      try {
+        const st = await fetch('/api/oobe/provision-status', { credentials: 'same-origin' }).then((r) => r.json());
+        applyProvisionStatusUi(st);
+        if (st && st.done) {
+          if (oobe.provTimer) { clearInterval(oobe.provTimer); oobe.provTimer = null; }
+          setTimeout(async () => {
+            let user = oobe.pendingUser;
+            if (!user) {
+              try {
+                const me = await fetch('/api/auth/me', {
+                  credentials: 'same-origin',
+                  headers: authHeaders(false),
+                }).then((r) => r.json());
+                if (me && me.user) user = me.user;
+              } catch (_) { }
+            }
+            if (user) {
+              unlockAppShell(user);
+            } else {
+              revealLoginCard('');
+            }
+          }, 650);
+        }
+      } catch (_) { }
+    };
+    pollProv();
+    oobe.provTimer = setInterval(pollProv, 650);
+  }
+
+  function revealLoginCard(message = '') {
+    stopOobeTimers();
+    setAuthStage('login');
     if ($('gate-msg')) $('gate-msg').textContent = message;
     if (window.matchMedia && !window.matchMedia('(pointer: coarse)').matches) {
       setTimeout(() => {
@@ -157,6 +364,7 @@
 
   function showAuthGate(message = '', opts = {}) {
     state.user = null;
+    stopOobeTimers();
     if (state.ws) {
       try { state.ws.close(); } catch (_) { }
       state.ws = null;
@@ -171,15 +379,10 @@
     }
     document.body.classList.add('locked-auth');
     $('app-shell').classList.add('hidden');
-    const gate = $('auth-gate');
-    gate.classList.remove('hidden', 'auth-gate-leaving');
 
     const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (opts.withIntro && !reducedMotion) {
-      gate.classList.add('auth-stage-splash');
-      gate.classList.remove('auth-stage-login');
-      const card = $('auth-card');
-      if (card) card.setAttribute('aria-hidden', 'true');
+      setAuthStage('splash');
       const elapsed = performance.now() - authIntroStartedAt;
       const waitMs = Math.max(0, 1380 - elapsed);
       authIntroTimer = setTimeout(() => {
@@ -191,7 +394,30 @@
     }
   }
 
+  async function loadSavedBroadcastLists() {
+    try {
+      const fm = await apiFetch('/api/scan/fm').then((r) => r.json());
+      if (fm && Array.isArray(fm.stations) && fm.stations.length) {
+        renderFmScanList(fm.stations);
+        const named = fm.stations.filter((s) => s.rds_ps).length;
+        if ($('fm-scan-status')) $('fm-scan-status').textContent = `Wczytano ${fm.stations.length} zapisanych stacji FM (${named} z nazwą).`;
+      }
+    } catch (_) { }
+    try {
+      const dab = await apiFetch('/api/scan/dab').then((r) => r.json());
+      if (dab && Array.isArray(dab.ensembles) && dab.ensembles.length) {
+        for (const e of dab.ensembles) {
+          state.dabEnsembles[e.channel] = e;
+        }
+        renderDabScanList(dab.ensembles);
+        const totalSvcs = dab.ensembles.reduce((acc, e) => acc + ((e.services && e.services.length) || 0), 0);
+        if ($('dab-scan-status')) $('dab-scan-status').textContent = `Wczytano ${dab.ensembles.length} zapisanych kanałów DAB/DAB+ (${totalSvcs} stacji).`;
+      }
+    } catch (_) { }
+  }
+
   function unlockAppShell(user) {
+    stopOobeTimers();
     if (authIntroTimer) {
       clearTimeout(authIntroTimer);
       authIntroTimer = null;
@@ -207,6 +433,7 @@
       if (!state.ws || state.ws.readyState > 1) {
         connectWs();
       }
+      loadSavedBroadcastLists();
     };
     const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!gate.classList.contains('hidden') && !reducedMotion) {
@@ -226,7 +453,12 @@
       if (res && res.version) {
         setFooterVersion(res.version);
       }
-      if (res && res.user) {
+      if (res && res.provisioning && res.provisioning.running) {
+        applyProvisionStatusUi(res.provisioning);
+        showProvisionScreen(res.user || null);
+      } else if (res && res.setup_completed === false) {
+        showOobeWizard(true);
+      } else if (res && res.user) {
         unlockAppShell(res.user);
       } else {
         showAuthGate('', { withIntro: true });
@@ -803,6 +1035,7 @@
       $('admin-users-card').classList.toggle('hidden', !isAdmin);
       $('map-admin-qth-card').classList.toggle('hidden', !isAdmin);
       $('btn-map-clear').classList.toggle('hidden', !isAdmin);
+      if ($('admin-danger-zone')) $('admin-danger-zone').classList.toggle('hidden', !isAdmin);
       renderBookmarks(user.bookmarks || []);
       if (isAdmin) loadAdminUsers();
     }
@@ -2485,7 +2718,7 @@
     ws.binaryType = 'arraybuffer';
     state.ws = ws;
 
-    ws.onopen = () => appendDigitalLog({ protocol: 'SYS', kind: 'status', text: 'Połączono z MandarinSDR.' });
+    ws.onopen = () => appendDigitalLog({ protocol: 'SYS', kind: 'status', text: 'Połączono z RadioServer.' });
 
     ws.onmessage = (ev) => {
       if (typeof ev.data === 'string') {
@@ -2652,6 +2885,161 @@
       $('gate-pass').focus();
     }
   });
+
+  // ---- Wire First-Boot Setup Wizard (OOBE) & Supported Devices Modal ----
+  function openSupportedDevicesModal() {
+    if ($('supported-devices-modal')) $('supported-devices-modal').classList.remove('hidden');
+  }
+  function closeSupportedDevicesModal() {
+    if ($('supported-devices-modal')) $('supported-devices-modal').classList.add('hidden');
+  }
+  if ($('btn-oobe-supported')) $('btn-oobe-supported').onclick = openSupportedDevicesModal;
+  if ($('btn-oobe-supported-2')) $('btn-oobe-supported-2').onclick = openSupportedDevicesModal;
+  if ($('btn-sup-dev-close')) $('btn-sup-dev-close').onclick = closeSupportedDevicesModal;
+  if ($('btn-sup-dev-ok')) $('btn-sup-dev-ok').onclick = closeSupportedDevicesModal;
+  if ($('supported-devices-modal')) {
+    $('supported-devices-modal').addEventListener('click', (e) => {
+      if (e.target === $('supported-devices-modal')) closeSupportedDevicesModal();
+    });
+  }
+
+  if ($('btn-oobe-step1-next')) $('btn-oobe-step1-next').onclick = () => goToOobeStep(2);
+  if ($('btn-oobe-step2-back')) $('btn-oobe-step2-back').onclick = () => goToOobeStep(1);
+  if ($('btn-oobe-step3-back')) $('btn-oobe-step3-back').onclick = () => goToOobeStep(2);
+
+  if ($('oobe-admin-form')) {
+    $('oobe-admin-form').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const u = ($('oobe-admin-user').value || '').trim();
+      const p = $('oobe-admin-pass').value || '';
+      if (u.length < 2 || u.length > 32 || !/^[a-zA-Z0-9_-]+$/.test(u)) {
+        $('oobe-admin-msg').textContent = 'Login musi mieć 2–32 znaki (litery, cyfry, _ lub -).';
+        return;
+      }
+      if (p.length < 4) {
+        $('oobe-admin-msg').textContent = 'Hasło musi mieć co najmniej 4 znaki.';
+        return;
+      }
+      $('oobe-admin-msg').textContent = '';
+      goToOobeStep(3);
+    });
+  }
+
+  if ($('btn-oobe-gps')) {
+    $('btn-oobe-gps').onclick = () => {
+      if (!navigator.geolocation) {
+        $('oobe-map-msg').textContent = 'Przeglądarka nie obsługuje geolokalizacji — kliknij punkt na mapie.';
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => placeOobeMarker(pos.coords.latitude, pos.coords.longitude, true),
+        () => { $('oobe-map-msg').textContent = 'Nie udało się pobrać lokalizacji GPS — kliknij punkt na mapie.'; },
+        { enableHighAccuracy: true, timeout: 8000 },
+      );
+    };
+  }
+
+  if ($('btn-oobe-finish')) {
+    $('btn-oobe-finish').onclick = async () => {
+      if (oobe.lat == null || oobe.lon == null) {
+        $('oobe-map-msg').textContent = 'Kliknij na mapie, aby ustawić lokalizację radioodbiornika.';
+        return;
+      }
+      const btn = $('btn-oobe-finish');
+      btn.disabled = true;
+      btn.classList.add('is-loading');
+      $('oobe-map-msg').textContent = '';
+      try {
+        const res = await fetch('/api/oobe/start', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            admin_username: ($('oobe-admin-user').value || '').trim(),
+            admin_password: $('oobe-admin-pass').value || '',
+            qth_lat: oobe.lat,
+            qth_lon: oobe.lon,
+            qth_name: ($('oobe-qth-name').value || '').trim(),
+            usb_device_index: oobe.usbIndex || 0,
+          }),
+        }).then((r) => r.json());
+        if (res && res.ok) {
+          state.authToken = res.token || '';
+          if (state.authToken) localStorage.setItem('mandarinsdr_token', state.authToken);
+          $('oobe-admin-pass').value = '';
+          showProvisionScreen(res.user || null);
+        } else {
+          $('oobe-map-msg').textContent = (res && res.message) || 'Nie udało się rozpocząć konfiguracji.';
+        }
+      } catch (_) {
+        $('oobe-map-msg').textContent = 'Błąd połączenia z serwerem.';
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove('is-loading');
+      }
+    };
+  }
+
+  // ---- Wire Admin Danger Zone: Reconfigure Server ----
+  function closeReconfigureModal() {
+    if ($('reconfigure-modal')) $('reconfigure-modal').classList.add('hidden');
+    if ($('reconf-msg')) $('reconf-msg').textContent = '';
+  }
+  if ($('btn-admin-reconfigure')) {
+    $('btn-admin-reconfigure').onclick = () => {
+      if ($('reconf-msg')) $('reconf-msg').textContent = '';
+      if ($('reconfigure-modal')) $('reconfigure-modal').classList.remove('hidden');
+    };
+  }
+  if ($('btn-reconf-close')) $('btn-reconf-close').onclick = closeReconfigureModal;
+  if ($('btn-reconf-cancel')) $('btn-reconf-cancel').onclick = closeReconfigureModal;
+  if ($('reconfigure-modal')) {
+    $('reconfigure-modal').addEventListener('click', (e) => {
+      if (e.target === $('reconfigure-modal')) closeReconfigureModal();
+    });
+  }
+  if ($('btn-reconf-confirm')) {
+    $('btn-reconf-confirm').onclick = async () => {
+      const btn = $('btn-reconf-confirm');
+      btn.disabled = true;
+      if ($('reconf-msg')) $('reconf-msg').textContent = '';
+      try {
+        const res = await apiFetch('/api/admin/reconfigure', { method: 'POST' }).then((r) => r.json());
+        if (res && res.ok) {
+          closeReconfigureModal();
+          if (state.ws) { try { state.ws.close(); } catch (_) { } state.ws = null; }
+          if (state.wsReconnectTimer) { clearTimeout(state.wsReconnectTimer); state.wsReconnectTimer = null; }
+          state.user = null;
+          state.authToken = '';
+          state.fmStations = [];
+          state.dabScanList = [];
+          state.dabEnsembles = {};
+          state.mapStations = [];
+          localStorage.removeItem('mandarinsdr_token');
+          localStorage.removeItem('rustsdr_token');
+          if ($('oobe-admin-user')) $('oobe-admin-user').value = '';
+          if ($('oobe-admin-pass')) $('oobe-admin-pass').value = '';
+          if ($('oobe-qth-name')) $('oobe-qth-name').value = '';
+          oobe.lat = null;
+          oobe.lon = null;
+          if (oobe.marker && oobe.map) {
+            try { oobe.map.removeLayer(oobe.marker); } catch (_) { }
+            oobe.marker = null;
+          }
+          if ($('oobe-coords-pill')) {
+            $('oobe-coords-pill').innerHTML = '<svg class="ico"><use href="#i-pin"/></svg> Kliknij na mapie, aby wskazać lokalizację';
+          }
+          showOobeWizard(false);
+        } else {
+          if ($('reconf-msg')) $('reconf-msg').textContent = (res && res.message) || 'Nie udało się wykonać rekonfiguracji.';
+        }
+      } catch (_) {
+        if ($('reconf-msg')) $('reconf-msg').textContent = 'Błąd połączenia z serwerem.';
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
 
   // ---- Wire Mobile App Controls ----
   $('btn-mob-play').onclick = toggleAudio;

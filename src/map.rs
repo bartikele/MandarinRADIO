@@ -89,6 +89,27 @@ impl MapStore {
         self.qth.read().clone()
     }
 
+    /// Erases all mapped stations and resets receiver QTH location (Danger Zone Reconfigure).
+    pub fn reset_all(&self, events_tx: &broadcast::Sender<serde_json::Value>) {
+        {
+            let mut map = self.stations.write();
+            map.clear();
+        }
+        let empty_qth = ServerQth {
+            lat: None,
+            lon: None,
+            name: "RadioServer QTH".to_string(),
+            grid: None,
+        };
+        *self.qth.write() = empty_qth.clone();
+        let _ = std::fs::remove_file(MAP_STATIONS_FILE);
+        let _ = events_tx.send(serde_json::json!({
+            "type": "map_state",
+            "qth": empty_qth,
+            "stations": [],
+        }));
+    }
+
     pub fn set_qth(
         &self,
         lat: Option<f64>,

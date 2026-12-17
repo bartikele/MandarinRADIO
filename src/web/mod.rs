@@ -43,8 +43,9 @@ use crate::dsp::{
 use crate::logos::StationLogoManager;
 use crate::map::MapStore;
 use crate::scanner::{
-    build_ensemble_from_dabradio, lookup_dab_channel, probe_dab_ensemble_metadata, scan_dab_band,
-    scan_fm_band, BroadcastStore, DAB_CHANNELS,
+    build_ensemble_from_dabradio, enrich_dab_ensembles_online, enrich_fm_stations_online,
+    lookup_dab_channel, probe_dab_ensemble_metadata, scan_dab_band, scan_fm_band, BroadcastStore,
+    DAB_CHANNELS,
 };
 use crate::sdr::{
     rtlsdr_usb::list_rtlsdr_devices,
@@ -189,6 +190,35 @@ impl SharedReceiverState {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ProvisionState {
+    pub running: bool,
+    pub done: bool,
+    pub error: Option<String>,
+    pub progress_pct: u8,
+    pub stage: String,
+    pub message: String,
+    pub fm_count: usize,
+    pub dab_channels: usize,
+    pub dab_services: usize,
+}
+
+impl Default for ProvisionState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            done: false,
+            error: None,
+            progress_pct: 0,
+            stage: "idle".to_string(),
+            message: String::new(),
+            fm_count: 0,
+            dab_channels: 0,
+            dab_services: 0,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub app_cfg: Arc<RwLock<AppConfig>>,
@@ -199,6 +229,7 @@ pub struct AppState {
     pub logos: Arc<StationLogoManager>,
     pub map_store: Arc<MapStore>,
     pub sstv_gallery: Arc<RwLock<Vec<SstvDecodedImage>>>,
+    pub provision_state: Arc<RwLock<ProvisionState>>,
     pub receiver_state: Arc<RwLock<SharedReceiverState>>,
     pub receiver_dirty: Arc<std::sync::atomic::AtomicBool>,
     pub next_client_id: Arc<std::sync::atomic::AtomicU64>,
@@ -242,6 +273,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/auth/password", post(api_auth_password))
         .route("/api/admin/users", get(api_admin_list_users).post(api_admin_create_user))
         .route("/api/admin/users/{username}", delete(api_admin_delete_user))
+        .route("/api/admin/reconfigure", post(api_admin_reconfigure))
         .route("/api/bookmarks", get(api_list_bookmarks).post(api_add_bookmark))
         .route("/api/bookmarks/{id}", delete(api_delete_bookmark))
         // FM & DAB+ Scanners, Ensembles & Real Station Logos
@@ -275,6 +307,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/icon.png", get(serve_logo_png))
         .route("/api/auth/login", post(api_auth_login))
         .route("/api/auth/me", get(api_auth_me))
+        // First-Boot Setup Wizard (OOBE) endpoints — strictly guarded by !setup_completed
+        .route("/api/oobe/devices", get(api_oobe_devices))
+        .route("/api/oobe/start", post(api_oobe_start))
+        .route("/api/oobe/provision-status", get(api_oobe_provision_status))
         .merge(protected)
         .with_state(state)
 }
@@ -633,11 +669,377 @@ async fn api_auth_logout(State(state): State<AppState>, headers: HeaderMap) -> R
 
 async fn api_auth_me(State(state): State<AppState>, headers: HeaderMap) -> Json<serde_json::Value> {
     let user = extract_token(&headers).and_then(|t| state.auth.session_user(&t));
+    let setup_completed = state.app_cfg.read().setup_completed;
+    let provisioning = state.provision_state.read().clone();
     Json(serde_json::json!({
         "user": user,
         "version": env!("CARGO_PKG_VERSION"),
         "app_name": "RadioServer",
+        "setup_completed": setup_completed,
+        "provisioning": provisioning,
     }))
+}
+
+// ---- First-Boot Setup Wizard (OOBE) & Server Provisioning Pipeline ----
+
+async fn api_oobe_devices(State(state): State<AppState>) -> Response {
+    if state.app_cfg.read().setup_completed && !state.provision_state.read().running {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": "Serwer jest już skonfigurowany." })),
+        )
+            .into_response();
+    }
+    let devices = list_rtlsdr_devices();
+    let hw = state.hw_state.read().clone();
+    let detected = hw.connected || !devices.is_empty();
+    Json(serde_json::json!({
+        "ok": true,
+        "detected": detected,
+        "hw_connected": hw.connected,
+        "hw_name": hw.device_name,
+        "hw_error": hw.error_message,
+        "devices": devices,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct OobeStartReq {
+    admin_username: String,
+    admin_password: String,
+    qth_lat: f64,
+    qth_lon: f64,
+    #[serde(default)]
+    qth_name: String,
+    #[serde(default)]
+    usb_device_index: usize,
+}
+
+async fn api_oobe_start(
+    State(state): State<AppState>,
+    Json(req): Json<OobeStartReq>,
+) -> Response {
+    if state.app_cfg.read().setup_completed {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": "Serwer jest już skonfigurowany." })),
+        )
+            .into_response();
+    }
+    if state.provision_state.read().running {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "ok": false, "message": "Konfiguracja serwera już trwa." })),
+        )
+            .into_response();
+    }
+    if !(-90.0..=90.0).contains(&req.qth_lat) || !(-180.0..=180.0).contains(&req.qth_lon) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": "Wybierz prawidłową lokalizację radioodbiornika na mapie." })),
+        )
+            .into_response();
+    }
+
+    let (token, user) = match state
+        .auth
+        .setup_initial_admin(&req.admin_username, &req.admin_password)
+    {
+        Ok(res) => res,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let qth_name = if req.qth_name.trim().is_empty() {
+        "RadioServer QTH".to_string()
+    } else {
+        req.qth_name.trim().to_string()
+    };
+
+    {
+        let mut cfg = state.app_cfg.write();
+        cfg.backend_mode = crate::config::BackendMode::Usb;
+        cfg.usb_device_index = req.usb_device_index;
+        cfg.server_lat = Some(req.qth_lat);
+        cfg.server_lon = Some(req.qth_lon);
+        cfg.server_qth_name = qth_name.clone();
+        cfg.show_startup_wizard = false;
+        let _ = cfg.save();
+    }
+    state.map_store.set_qth(
+        Some(req.qth_lat),
+        Some(req.qth_lon),
+        qth_name,
+        &state.broadcast_store.events_tx,
+    );
+
+    *state.provision_state.write() = ProvisionState {
+        running: true,
+        done: false,
+        error: None,
+        progress_pct: 8,
+        stage: "saving".to_string(),
+        message: "Zapisywanie konta administratora i lokalizacji odbiornika...".to_string(),
+        fm_count: 0,
+        dab_channels: 0,
+        dab_services: 0,
+    };
+
+    let bg_state = state.clone();
+    tokio::spawn(async move {
+        run_initial_server_provisioning(bg_state, req.qth_lat, req.qth_lon).await;
+    });
+
+    let cookie = format!(
+        "mandarinsdr_session={}; Path=/; Max-Age={}; SameSite=Lax",
+        token, SESSION_TTL_SECS
+    );
+    let mut resp = Json(serde_json::json!({
+        "ok": true,
+        "token": token,
+        "user": user,
+    }))
+    .into_response();
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, hv);
+    }
+    resp
+}
+
+async fn api_oobe_provision_status(State(state): State<AppState>) -> Json<ProvisionState> {
+    Json(state.provision_state.read().clone())
+}
+
+async fn run_initial_server_provisioning(state: AppState, qth_lat: f64, qth_lon: f64) {
+    // 1. Ensure RTL-SDR hardware backend is open if a USB dongle was plugged in during setup
+    if !state.hw_state.read().connected && !list_rtlsdr_devices().is_empty() {
+        {
+            let mut p = state.provision_state.write();
+            p.progress_pct = 14;
+            p.stage = "hardware".to_string();
+            p.message = "Uruchamianie urządzenia odbioru radiowego RTL-SDR...".to_string();
+        }
+        let cfg_snap = state.app_cfg.read().clone();
+        let (tx, rx) = oneshot::channel();
+        if state
+            .switch_tx
+            .send(BackendSwitchRequest {
+                config: cfg_snap,
+                reply: tx,
+            })
+            .await
+            .is_ok()
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(6), rx).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+
+    let hw_ready = state.hw_state.read().connected;
+
+    // 2. Scan full FM band (87.5 - 108.0 MHz) & verify/enrich stations online by frequency + QTH
+    if hw_ready {
+        {
+            let mut p = state.provision_state.write();
+            p.progress_pct = 24;
+            p.stage = "fm_scan".to_string();
+            p.message = "Skanowanie pasma FM (87.5–108.0 MHz)...".to_string();
+        }
+        let fm_res = scan_fm_band(
+            state.hw_state.clone(),
+            state.hw_cmd_tx.clone(),
+            state.iq_tx.clone(),
+            state.broadcast_store.clone(),
+        )
+        .await;
+        {
+            let mut p = state.provision_state.write();
+            p.progress_pct = 50;
+            p.stage = "fm_online".to_string();
+            p.fm_count = fm_res.stations.len();
+            p.message = format!(
+                "Weryfikacja {} wykrytych stacji FM w internecie dla Twojej lokalizacji...",
+                fm_res.stations.len()
+            );
+        }
+        let _ = enrich_fm_stations_online(&state.broadcast_store, Some(qth_lat), Some(qth_lon)).await;
+        {
+            let mut p = state.provision_state.write();
+            p.fm_count = state.broadcast_store.fm_stations.read().len();
+            p.progress_pct = 62;
+            p.stage = "dab_scan".to_string();
+            p.message = "Skanowanie wszystkich kanałów DAB / DAB+ (5A–13F)...".to_string();
+        }
+
+        // 3. Scan full DAB / DAB+ Band III (5A - 13F)
+        let dab_res = scan_dab_band(
+            state.hw_state.clone(),
+            state.hw_cmd_tx.clone(),
+            state.iq_tx.clone(),
+            state.broadcast_store.clone(),
+        )
+        .await;
+
+        let active_muxes = dab_res.ensembles;
+        let total_muxes = active_muxes.len();
+        {
+            let mut p = state.provision_state.write();
+            p.dab_channels = total_muxes;
+            p.progress_pct = 74;
+            p.stage = "dab_probe".to_string();
+            p.message = if total_muxes > 0 {
+                format!(
+                    "Wykryto {} aktywnych kanałów DAB/DAB+ — pobieranie listy stacji...",
+                    total_muxes
+                )
+            } else {
+                "Zakończono skanowanie pasma DAB / DAB+ — finalizacja...".to_string()
+            };
+        }
+
+        // 4. For every detected DAB/DAB+ channel (e.g. 12A), tune & decode all services via native FIC
+        if total_muxes > 0 {
+            let orig_freq = state.hw_state.read().center_freq_hz;
+            let orig_rate = state.hw_state.read().sample_rate;
+            if orig_rate < 2_048_000 {
+                state.send_hw_cmd(HardwareCommand::SetSampleRate(2_048_000)).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            for (idx, mux) in active_muxes.iter().enumerate() {
+                {
+                    let mut p = state.provision_state.write();
+                    let pct = 74 + (((idx + 1) * 16) / total_muxes.max(1)) as u8;
+                    p.progress_pct = pct.min(91);
+                    p.message = format!(
+                        "Wyszukiwanie stacji DAB+ na kanale {} ({:.3} MHz)...",
+                        mux.channel,
+                        mux.freq_hz as f64 / 1e6
+                    );
+                }
+                state.send_hw_cmd(HardwareCommand::SetCenterFreq(mux.freq_hz)).await;
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                let probed = probe_dab_ensemble_metadata(
+                    &mux.channel,
+                    mux.freq_hz,
+                    state.iq_tx.clone(),
+                    state.broadcast_store.clone(),
+                )
+                .await;
+                let _ = probed;
+            }
+            state.send_hw_cmd(HardwareCommand::SetSampleRate(orig_rate)).await;
+            state.send_hw_cmd(HardwareCommand::SetCenterFreq(orig_freq)).await;
+
+            // Cross-check detected channels against online DAB+ listings & QTH coordinates
+            {
+                let mut p = state.provision_state.write();
+                p.progress_pct = 93;
+                p.message = "Weryfikacja stacji DAB / DAB+ z rozpiskami dla Twojej lokalizacji...".to_string();
+            }
+            let total_svcs =
+                enrich_dab_ensembles_online(&state.broadcast_store, Some(qth_lat), Some(qth_lon))
+                    .await;
+            state.provision_state.write().dab_services = total_svcs;
+        }
+    } else {
+        {
+            let mut p = state.provision_state.write();
+            p.progress_pct = 85;
+            p.message = "Finalizowanie konfiguracji serwera...".to_string();
+        }
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+
+    // 5. Mark setup completed & persist permanently to rustsdr.json
+    {
+        let mut cfg = state.app_cfg.write();
+        cfg.setup_completed = true;
+        cfg.show_startup_wizard = false;
+        let _ = cfg.save();
+    }
+    state.broadcast_store.save_fm_stations();
+    state.broadcast_store.save_dab_ensembles();
+
+    let fm_cnt = state.broadcast_store.fm_stations.read().len();
+    let dab_ch = state.broadcast_store.dab_ensembles.read().len();
+    let dab_svc: usize = state
+        .broadcast_store
+        .dab_ensembles
+        .read()
+        .values()
+        .map(|e| e.services.len())
+        .sum();
+
+    *state.provision_state.write() = ProvisionState {
+        running: false,
+        done: true,
+        error: None,
+        progress_pct: 100,
+        stage: "done".to_string(),
+        message: "Konfiguracja serwera zakończona!".to_string(),
+        fm_count: fm_cnt,
+        dab_channels: dab_ch,
+        dab_services: dab_svc,
+    };
+    info!(
+        "RadioServer initial provisioning completed: {} FM stations, {} DAB+ channels ({} services)",
+        fm_cnt, dab_ch, dab_svc
+    );
+}
+
+/// Admin Danger Zone: permanently wipes ALL users, sessions, QTH location, FM/DAB+ lists,
+/// SSTV gallery, and server configuration, returning RadioServer to First-Boot OOBE!
+async fn api_admin_reconfigure(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    info!("ADMIN DANGER ZONE: Full RadioServer factory reconfigure initiated!");
+    // Stop rtl_tcp relay if active
+    let _ = state
+        .rtltcp_server
+        .reconfigure(false, "0.0.0.0", 1234, true, RtlTcpTuning::default())
+        .await;
+
+    // Wipe users, sessions, bookmarks, FM stations, DAB+ ensembles, map QTH/stations, SSTV gallery, config
+    state.auth.wipe_all();
+    state.broadcast_store.clear_all();
+    state.map_store.reset_all(&state.broadcast_store.events_tx);
+    state.sstv_gallery.write().clear();
+    *state.provision_state.write() = ProvisionState::default();
+
+    let fresh_cfg = AppConfig::default();
+    *state.app_cfg.write() = fresh_cfg.clone();
+    *state.receiver_state.write() = SharedReceiverState::from_config(&fresh_cfg);
+    state.receiver_dirty.store(false, Ordering::Release);
+    let _ = std::fs::remove_file(AppConfig::FILE_NAME);
+
+    let mut resp = Json(serde_json::json!({
+        "ok": true,
+        "message": "Wszystkie dane serwera zostały wyczyszczone. Uruchamianie kreatora konfiguracji...",
+    }))
+    .into_response();
+    if let Ok(hv) = HeaderValue::from_str("mandarinsdr_session=; Path=/; Max-Age=0; SameSite=Lax") {
+        resp.headers_mut().insert(header::SET_COOKIE, hv);
+    }
+    resp
 }
 
 #[derive(Deserialize)]

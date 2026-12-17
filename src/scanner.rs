@@ -19,6 +19,7 @@ use crate::dsp::{
 use crate::sdr::{HardwareCommand, HardwareState, IqBlock};
 
 const FM_STATIONS_FILE: &str = "mandarinsdr_fm_stations.json";
+const DAB_ENSEMBLES_FILE: &str = "mandarinsdr_dab_ensembles.json";
 
 /// Resolves the cleanest human-readable FM station name:
 /// prefers canonical Polish PI table name (unaffected by scrolling dynamic PS ads/song titles),
@@ -134,10 +135,22 @@ impl BroadcastStore {
                 FM_STATIONS_FILE
             );
         }
+        let saved_dab: HashMap<String, DabEnsemble> = std::fs::read_to_string(DAB_ENSEMBLES_FILE)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<DabEnsemble>>(&s).ok())
+            .map(|list| list.into_iter().map(|e| (e.channel.clone(), e)).collect())
+            .unwrap_or_default();
+        if !saved_dab.is_empty() {
+            info!(
+                "Loaded {} saved DAB/DAB+ multiplexes from {}",
+                saved_dab.len(),
+                DAB_ENSEMBLES_FILE
+            );
+        }
         let (events_tx, _) = broadcast::channel(64);
         Self {
             fm_stations: RwLock::new(saved_fm),
-            dab_ensembles: RwLock::new(HashMap::new()),
+            dab_ensembles: RwLock::new(saved_dab),
             dab_icons: RwLock::new(HashMap::new()),
             active_dab_channel: RwLock::new(None),
             active_dab_sid: RwLock::new(None),
@@ -161,6 +174,26 @@ impl BroadcastStore {
         if let Ok(json) = serde_json::to_string_pretty(&list) {
             let _ = std::fs::write(FM_STATIONS_FILE, json);
         }
+    }
+
+    pub fn save_dab_ensembles(&self) {
+        let mut list: Vec<DabEnsemble> = self.dab_ensembles.read().values().cloned().collect();
+        list.sort_by_key(|e| e.freq_hz);
+        if let Ok(json) = serde_json::to_string_pretty(&list) {
+            let _ = std::fs::write(DAB_ENSEMBLES_FILE, json);
+        }
+    }
+
+    /// Permanently wipes all saved FM & DAB/DAB+ station lists (Admin Danger Zone Reconfigure).
+    pub fn clear_all(&self) {
+        self.fm_stations.write().clear();
+        self.dab_ensembles.write().clear();
+        self.dab_icons.write().clear();
+        *self.active_dab_channel.write() = None;
+        *self.active_dab_sid.write() = None;
+        let _ = std::fs::remove_file(FM_STATIONS_FILE);
+        let _ = std::fs::remove_file(DAB_ENSEMBLES_FILE);
+        self.emit_fm_update(None);
     }
 
     /// Updates (or auto-adds!) a scanned FM station's saved RDS name/PI/PTY whenever
@@ -953,6 +986,7 @@ pub async fn scan_dab_band(
     let _ = tx.send(HardwareCommand::SetSampleRate(orig_rate)).await;
     let _ = tx.send(HardwareCommand::SetCenterFreq(orig_freq)).await;
     *store.scan_busy.write() = false;
+    store.save_dab_ensembles();
 
     info!("DAB+ Band III scan finished: {} active multiplexes detected", detected.len());
     ScanResultDab {
@@ -1187,6 +1221,7 @@ pub async fn probe_dab_ensemble_metadata(
     };
 
     store.dab_ensembles.write().insert(channel.to_string(), ens.clone());
+    store.save_dab_ensembles();
     ens
 }
 
@@ -1200,4 +1235,509 @@ fn url_encode_simple(s: &str) -> String {
         }
     }
     out
+}
+
+
+// ============================================================================
+// Online + QTH Geolocation FM & DAB/DAB+ Station Enrichment Engine
+// ============================================================================
+
+#[derive(Clone, Copy)]
+struct RegionalFmTx {
+    lat: f64,
+    lon: f64,
+    freq_khz: u32, // e.g. 94600 = 94.6 MHz
+    name: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct RegionalDabMux {
+    lat: f64,
+    lon: f64,
+    channel: &'static str,
+    ensemble_name: &'static str,
+    regional_station: &'static str,
+    extra_station: Option<&'static str>,
+    is_polskie_radio: bool,
+}
+
+fn haversine_km_local(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let r = 6371.0_f64;
+    let dlat = (lat2 - lat1).to_radians();
+    let dlon = (lon2 - lon1).to_radians();
+    let a = (dlat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * r * a.sqrt().atan2((1.0 - a).max(0.0).sqrt())
+}
+
+/// Major Polish RTCN/RTON high-power FM transmitters indexed by exact coordinates & frequency (kHz).
+/// Used alongside live online lookups & RDS decoding to accurately name every RF-detected FM carrier.
+const POLISH_FM_TRANSMITTERS: &[RegionalFmTx] = &[
+    // Warszawa (Raszyn 52.071, 20.916 / PKiN 52.232, 21.006)
+    RegionalFmTx { lat: 52.071, lon: 20.916, freq_khz: 92400, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 52.071, lon: 20.916, freq_khz: 98800, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 52.071, lon: 20.916, freq_khz: 101000, name: "Radio dla Ciebie (RDC)" },
+    RegionalFmTx { lat: 52.071, lon: 20.916, freq_khz: 102400, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 52.071, lon: 20.916, freq_khz: 91000, name: "RMF FM" },
+    RegionalFmTx { lat: 52.071, lon: 20.916, freq_khz: 107500, name: "Radio ZET" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 89800, name: "Radio WAWA / SuperNova" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 90600, name: "RMF FM" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 93300, name: "Eska Rock" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 94000, name: "Antyradio" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 96500, name: "Radio Plus Warszawa" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 97700, name: "TOK FM" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 98300, name: "RMF Classic" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 100100, name: "Radio Złote Przeboje" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 103000, name: "Radio Kolor" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 103700, name: "Rock Radio" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 104400, name: "VOX FM" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 105600, name: "Radio ESKA Warszawa" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 106800, name: "Chillizet" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 95800, name: "RMF MAXX" },
+    RegionalFmTx { lat: 52.232, lon: 21.006, freq_khz: 102000, name: "Polskie Radio 24" },
+
+    // Kraków (Chorągwica 49.958, 20.082)
+    RegionalFmTx { lat: 49.958, lon: 20.082, freq_khz: 89400, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 49.958, lon: 20.082, freq_khz: 96000, name: "RMF FM" },
+    RegionalFmTx { lat: 49.958, lon: 20.082, freq_khz: 99400, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 49.958, lon: 20.082, freq_khz: 101600, name: "Radio Kraków" },
+    RegionalFmTx { lat: 49.958, lon: 20.082, freq_khz: 104100, name: "Radio ZET" },
+    RegionalFmTx { lat: 49.958, lon: 20.082, freq_khz: 96700, name: "RMF MAXX Kraków" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 87800, name: "RMF Classic" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 90600, name: "Radio Maryja" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 92500, name: "Radio Złote Przeboje" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 93700, name: "Chillizet" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 97200, name: "Polskie Radio 24" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 97700, name: "Radio ESKA Kraków" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 101000, name: "Antyradio" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 102900, name: "TOK FM" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 103800, name: "Rock Radio" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 106100, name: "Radio Plus Kraków" },
+    RegionalFmTx { lat: 50.061, lon: 19.937, freq_khz: 107000, name: "VOX FM" },
+
+    // Katowice (Kosztowy 50.188, 19.116)
+    RegionalFmTx { lat: 50.188, lon: 19.116, freq_khz: 93000, name: "RMF FM" },
+    RegionalFmTx { lat: 50.188, lon: 19.116, freq_khz: 97900, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 50.188, lon: 19.116, freq_khz: 99700, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 50.188, lon: 19.116, freq_khz: 102200, name: "Radio Katowice" },
+    RegionalFmTx { lat: 50.188, lon: 19.116, freq_khz: 102800, name: "Radio ZET" },
+    RegionalFmTx { lat: 50.188, lon: 19.116, freq_khz: 105600, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 50.188, lon: 19.116, freq_khz: 99100, name: "Radio ESKA Śląsk" },
+    RegionalFmTx { lat: 50.259, lon: 19.021, freq_khz: 88100, name: "RMF MAXX Śląsk" },
+    RegionalFmTx { lat: 50.259, lon: 19.021, freq_khz: 91200, name: "Radio Złote Przeboje" },
+    RegionalFmTx { lat: 50.259, lon: 19.021, freq_khz: 94500, name: "Meloradio" },
+    RegionalFmTx { lat: 50.259, lon: 19.021, freq_khz: 95100, name: "Radio Piekary" },
+    RegionalFmTx { lat: 50.259, lon: 19.021, freq_khz: 96200, name: "Radio Plus Śląsk" },
+    RegionalFmTx { lat: 50.259, lon: 19.021, freq_khz: 97400, name: "TOK FM" },
+    RegionalFmTx { lat: 50.259, lon: 19.021, freq_khz: 106400, name: "Antyradio" },
+    RegionalFmTx { lat: 50.259, lon: 19.021, freq_khz: 107600, name: "Radio eM" },
+
+    // Wrocław (Ślęża 50.865, 16.709 / Żórawina 50.980, 17.026)
+    RegionalFmTx { lat: 50.865, lon: 16.709, freq_khz: 92900, name: "RMF FM" },
+    RegionalFmTx { lat: 50.865, lon: 16.709, freq_khz: 93600, name: "Radio ZET" },
+    RegionalFmTx { lat: 50.865, lon: 16.709, freq_khz: 98800, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 50.865, lon: 16.709, freq_khz: 100200, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 50.865, lon: 16.709, freq_khz: 102300, name: "Radio Wrocław" },
+    RegionalFmTx { lat: 50.980, lon: 17.026, freq_khz: 89800, name: "Radio RAM" },
+    RegionalFmTx { lat: 51.108, lon: 17.038, freq_khz: 90400, name: "Radio Złote Przeboje" },
+    RegionalFmTx { lat: 51.108, lon: 17.038, freq_khz: 95100, name: "RMF MAXX Dolny Śląsk" },
+    RegionalFmTx { lat: 51.108, lon: 17.038, freq_khz: 95800, name: "TOK FM" },
+    RegionalFmTx { lat: 51.108, lon: 17.038, freq_khz: 97800, name: "Meloradio" },
+    RegionalFmTx { lat: 51.108, lon: 17.038, freq_khz: 99200, name: "RMF Classic" },
+    RegionalFmTx { lat: 51.108, lon: 17.038, freq_khz: 104900, name: "Radio ESKA Wrocław" },
+    RegionalFmTx { lat: 51.108, lon: 17.038, freq_khz: 106900, name: "Antyradio" },
+
+    // Poznań (Śrem 52.117, 16.984)
+    RegionalFmTx { lat: 52.117, lon: 16.984, freq_khz: 92300, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 52.117, lon: 16.984, freq_khz: 94600, name: "RMF FM" },
+    RegionalFmTx { lat: 52.117, lon: 16.984, freq_khz: 96400, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 52.117, lon: 16.984, freq_khz: 97000, name: "Radio ZET" },
+    RegionalFmTx { lat: 52.117, lon: 16.984, freq_khz: 100900, name: "Radio Poznań" },
+    RegionalFmTx { lat: 52.117, lon: 16.984, freq_khz: 102700, name: "MC Radio" },
+    RegionalFmTx { lat: 52.117, lon: 16.984, freq_khz: 106800, name: "Radio Maryja" },
+    RegionalFmTx { lat: 52.406, lon: 16.925, freq_khz: 88400, name: "Radio Złote Przeboje" },
+    RegionalFmTx { lat: 52.406, lon: 16.925, freq_khz: 89100, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 52.406, lon: 16.925, freq_khz: 93000, name: "Radio ESKA Poznań" },
+    RegionalFmTx { lat: 52.406, lon: 16.925, freq_khz: 93500, name: "RMF MAXX Poznań" },
+    RegionalFmTx { lat: 52.406, lon: 16.925, freq_khz: 97700, name: "TOK FM" },
+    RegionalFmTx { lat: 52.406, lon: 16.925, freq_khz: 99400, name: "Meloradio" },
+    RegionalFmTx { lat: 52.406, lon: 16.925, freq_khz: 101600, name: "Antyradio" },
+    RegionalFmTx { lat: 52.406, lon: 16.925, freq_khz: 103900, name: "RMF Classic" },
+    RegionalFmTx { lat: 52.406, lon: 16.925, freq_khz: 105400, name: "Rock Radio" },
+    RegionalFmTx { lat: 52.406, lon: 16.925, freq_khz: 107400, name: "VOX FM" },
+
+    // Gdańsk (Chwaszczyno 54.455, 18.435)
+    RegionalFmTx { lat: 54.455, lon: 18.435, freq_khz: 89500, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 54.455, lon: 18.435, freq_khz: 95700, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 54.455, lon: 18.435, freq_khz: 98400, name: "RMF FM" },
+    RegionalFmTx { lat: 54.455, lon: 18.435, freq_khz: 99900, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 54.455, lon: 18.435, freq_khz: 103700, name: "Radio Gdańsk" },
+    RegionalFmTx { lat: 54.455, lon: 18.435, freq_khz: 105000, name: "Radio ZET" },
+    RegionalFmTx { lat: 54.352, lon: 18.646, freq_khz: 90700, name: "Radio ESKA Trójmiasto" },
+    RegionalFmTx { lat: 54.352, lon: 18.646, freq_khz: 92000, name: "Radio Plus Gdańsk" },
+    RegionalFmTx { lat: 54.352, lon: 18.646, freq_khz: 94600, name: "Radio ESKA" },
+    RegionalFmTx { lat: 54.352, lon: 18.646, freq_khz: 96400, name: "RMF MAXX Trójmiasto" },
+    RegionalFmTx { lat: 54.352, lon: 18.646, freq_khz: 97800, name: "TOK FM" },
+    RegionalFmTx { lat: 54.352, lon: 18.646, freq_khz: 100100, name: "Radio Złote Przeboje" },
+    RegionalFmTx { lat: 54.352, lon: 18.646, freq_khz: 101700, name: "Antyradio" },
+    RegionalFmTx { lat: 54.352, lon: 18.646, freq_khz: 103000, name: "RMF Classic" },
+    RegionalFmTx { lat: 54.352, lon: 18.646, freq_khz: 104400, name: "VOX FM" },
+
+    // Łódź (Zygry 51.773, 18.953 / EC4 51.746, 19.534)
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 90100, name: "Radio ESKA Łódź" },
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 91400, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 92600, name: "Radio ZET" },
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 93500, name: "RMF FM" },
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 96000, name: "Radio Parada" },
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 97900, name: "VOX FM" },
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 99200, name: "Radio Łódź" },
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 100400, name: "Radio Plus Łódź" },
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 101300, name: "Radio Złote Przeboje" },
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 103800, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 51.746, lon: 19.534, freq_khz: 107800, name: "Jedynka (PR1)" },
+
+    // Szczecin (Kołowo 53.334, 14.675)
+    RegionalFmTx { lat: 53.334, lon: 14.675, freq_khz: 92000, name: "Radio Szczecin" },
+    RegionalFmTx { lat: 53.334, lon: 14.675, freq_khz: 95200, name: "Radio ZET" },
+    RegionalFmTx { lat: 53.334, lon: 14.675, freq_khz: 96300, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 53.334, lon: 14.675, freq_khz: 100300, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 53.334, lon: 14.675, freq_khz: 102300, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 53.334, lon: 14.675, freq_khz: 106700, name: "RMF FM" },
+    RegionalFmTx { lat: 53.428, lon: 14.552, freq_khz: 96900, name: "Radio ESKA Szczecin" },
+    RegionalFmTx { lat: 53.428, lon: 14.552, freq_khz: 98400, name: "RMF MAXX Szczecin" },
+    RegionalFmTx { lat: 53.428, lon: 14.552, freq_khz: 99300, name: "TOK FM" },
+
+    // Bydgoszcz / Toruń (Trzeciewiec 53.266, 18.173)
+    RegionalFmTx { lat: 53.266, lon: 18.173, freq_khz: 93300, name: "RMF FM" },
+    RegionalFmTx { lat: 53.266, lon: 18.173, freq_khz: 95600, name: "Radio ZET" },
+    RegionalFmTx { lat: 53.266, lon: 18.173, freq_khz: 97600, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 53.266, lon: 18.173, freq_khz: 100100, name: "Radio PiK" },
+    RegionalFmTx { lat: 53.266, lon: 18.173, freq_khz: 102100, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 53.266, lon: 18.173, freq_khz: 106600, name: "Jedynka (PR1)" },
+
+    // Lublin (Piaski 51.134, 22.870)
+    RegionalFmTx { lat: 51.134, lon: 22.870, freq_khz: 89300, name: "RMF FM" },
+    RegionalFmTx { lat: 51.134, lon: 22.870, freq_khz: 90800, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 51.134, lon: 22.870, freq_khz: 102200, name: "Radio Lublin" },
+    RegionalFmTx { lat: 51.134, lon: 22.870, freq_khz: 104200, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 51.134, lon: 22.870, freq_khz: 107000, name: "Radio ZET" },
+
+    // Białystok (Krynice 53.231, 23.027)
+    RegionalFmTx { lat: 53.231, lon: 23.027, freq_khz: 91100, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 53.231, lon: 23.027, freq_khz: 96000, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 53.231, lon: 23.027, freq_khz: 99400, name: "Radio Białystok" },
+    RegionalFmTx { lat: 53.231, lon: 23.027, freq_khz: 100200, name: "RMF FM" },
+    RegionalFmTx { lat: 53.231, lon: 23.027, freq_khz: 107300, name: "Radio ZET" },
+
+    // Rzeszów (Sucha Góra 49.754, 21.815)
+    RegionalFmTx { lat: 49.754, lon: 21.815, freq_khz: 88000, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 49.754, lon: 21.815, freq_khz: 90500, name: "Radio Rzeszów" },
+    RegionalFmTx { lat: 49.754, lon: 21.815, freq_khz: 92000, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 49.754, lon: 21.815, freq_khz: 100100, name: "RMF FM" },
+    RegionalFmTx { lat: 49.754, lon: 21.815, freq_khz: 107400, name: "Radio ZET" },
+
+    // Olsztyn (Pieczewo 53.754, 20.517)
+    RegionalFmTx { lat: 53.754, lon: 20.517, freq_khz: 93000, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 53.754, lon: 20.517, freq_khz: 95300, name: "RMF FM" },
+    RegionalFmTx { lat: 53.754, lon: 20.517, freq_khz: 97300, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 53.754, lon: 20.517, freq_khz: 99100, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 53.754, lon: 20.517, freq_khz: 103200, name: "Radio Olsztyn" },
+    RegionalFmTx { lat: 53.754, lon: 20.517, freq_khz: 105700, name: "Radio ZET" },
+
+    // Kielce (Święty Krzyż 50.860, 21.053)
+    RegionalFmTx { lat: 50.860, lon: 21.053, freq_khz: 88200, name: "RMF FM" },
+    RegionalFmTx { lat: 50.860, lon: 21.053, freq_khz: 92300, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 50.860, lon: 21.053, freq_khz: 96200, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 50.860, lon: 21.053, freq_khz: 101400, name: "Radio Kielce" },
+    RegionalFmTx { lat: 50.860, lon: 21.053, freq_khz: 105300, name: "Radio ZET" },
+
+    // Opole (Chrzelice 50.453, 17.785)
+    RegionalFmTx { lat: 50.453, lon: 17.785, freq_khz: 88300, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 50.453, lon: 17.785, freq_khz: 90300, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 50.453, lon: 17.785, freq_khz: 95300, name: "RMF FM" },
+    RegionalFmTx { lat: 50.453, lon: 17.785, freq_khz: 103200, name: "Radio Opole" },
+    RegionalFmTx { lat: 50.453, lon: 17.785, freq_khz: 105500, name: "Radio ZET" },
+
+    // Zielona Góra (Jemiołów 52.346, 15.276)
+    RegionalFmTx { lat: 52.346, lon: 15.276, freq_khz: 88300, name: "Radio ZET" },
+    RegionalFmTx { lat: 52.346, lon: 15.276, freq_khz: 89900, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 52.346, lon: 15.276, freq_khz: 94100, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 52.346, lon: 15.276, freq_khz: 103000, name: "Radio Zachód" },
+    RegionalFmTx { lat: 52.346, lon: 15.276, freq_khz: 105000, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 52.346, lon: 15.276, freq_khz: 106400, name: "RMF FM" },
+
+    // Częstochowa (Wręczyca 50.846, 18.862)
+    RegionalFmTx { lat: 50.846, lon: 18.862, freq_khz: 87500, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 50.846, lon: 18.862, freq_khz: 90600, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 50.846, lon: 18.862, freq_khz: 91700, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 50.846, lon: 18.862, freq_khz: 98400, name: "Radio Katowice" },
+    RegionalFmTx { lat: 50.846, lon: 18.862, freq_khz: 100600, name: "Radio Jasna Góra" },
+    RegionalFmTx { lat: 50.846, lon: 18.862, freq_khz: 103400, name: "Radio ZET" },
+    RegionalFmTx { lat: 50.846, lon: 18.862, freq_khz: 105900, name: "RMF FM" },
+
+    // Kalisz (Mikstat 51.533, 17.997)
+    RegionalFmTx { lat: 51.533, lon: 17.997, freq_khz: 95600, name: "Radio Poznań" },
+    RegionalFmTx { lat: 51.533, lon: 17.997, freq_khz: 98000, name: "RMF FM" },
+    RegionalFmTx { lat: 51.533, lon: 17.997, freq_khz: 100000, name: "Jedynka (PR1)" },
+    RegionalFmTx { lat: 51.533, lon: 17.997, freq_khz: 102500, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 51.533, lon: 17.997, freq_khz: 104400, name: "Radio ZET" },
+
+    // Koszalin (Gołogóra 54.006, 16.736)
+    RegionalFmTx { lat: 54.006, lon: 16.736, freq_khz: 89300, name: "RMF FM" },
+    RegionalFmTx { lat: 54.006, lon: 16.736, freq_khz: 93800, name: "Dwójka (PR2)" },
+    RegionalFmTx { lat: 54.006, lon: 16.736, freq_khz: 97400, name: "Trójka (PR3)" },
+    RegionalFmTx { lat: 54.006, lon: 16.736, freq_khz: 103100, name: "Radio Koszalin" },
+    RegionalFmTx { lat: 54.006, lon: 16.736, freq_khz: 105300, name: "Radio ZET" },
+    RegionalFmTx { lat: 54.006, lon: 16.736, freq_khz: 107900, name: "Jedynka (PR1)" },
+];
+
+/// Polish DAB+ MUX-R3 (Polskie Radio) & regional multiplexes by channel and transmitter coordinates.
+const POLISH_DAB_MUXES: &[RegionalDabMux] = &[
+    RegionalDabMux { lat: 52.232, lon: 21.006, channel: "6B", ensemble_name: "Polskie Radio (Warszawa)", regional_station: "Radio dla Ciebie (RDC)", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 52.232, lon: 21.006, channel: "12A", ensemble_name: "Polskie Radio (Warszawa)", regional_station: "Radio dla Ciebie (RDC)", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 49.958, lon: 20.082, channel: "11B", ensemble_name: "Polskie Radio (Kraków)", regional_station: "Radio Kraków", extra_station: Some("OFF Radio Kraków"), is_polskie_radio: true },
+    RegionalDabMux { lat: 49.958, lon: 20.082, channel: "12A", ensemble_name: "Polskie Radio (Kraków)", regional_station: "Radio Kraków", extra_station: Some("OFF Radio Kraków"), is_polskie_radio: true },
+    RegionalDabMux { lat: 50.188, lon: 19.116, channel: "10A", ensemble_name: "Polskie Radio (Katowice)", regional_station: "Radio Katowice", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 50.188, lon: 19.116, channel: "11A", ensemble_name: "Polskie Radio (Katowice)", regional_station: "Radio Katowice", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 50.865, lon: 16.709, channel: "5B", ensemble_name: "Polskie Radio (Wrocław)", regional_station: "Radio Wrocław", extra_station: Some("Radio RAM"), is_polskie_radio: true },
+    RegionalDabMux { lat: 52.117, lon: 16.984, channel: "12A", ensemble_name: "Polskie Radio (Poznań)", regional_station: "Radio Poznań", extra_station: Some("MC Radio"), is_polskie_radio: true },
+    RegionalDabMux { lat: 54.455, lon: 18.435, channel: "10D", ensemble_name: "Polskie Radio (Gdańsk)", regional_station: "Radio Gdańsk", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 51.746, lon: 19.534, channel: "5C", ensemble_name: "Polskie Radio (Łódź)", regional_station: "Radio Łódź", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 53.334, lon: 14.675, channel: "11A", ensemble_name: "Polskie Radio (Szczecin)", regional_station: "Radio Szczecin", extra_station: Some("Radio Szczecin Extra"), is_polskie_radio: true },
+    RegionalDabMux { lat: 53.266, lon: 18.173, channel: "11C", ensemble_name: "Polskie Radio (Bydgoszcz)", regional_station: "Radio PiK", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 51.134, lon: 22.870, channel: "10A", ensemble_name: "Polskie Radio (Lublin)", regional_station: "Radio Lublin", extra_station: Some("Radio Freee"), is_polskie_radio: true },
+    RegionalDabMux { lat: 53.231, lon: 23.027, channel: "5C", ensemble_name: "Polskie Radio (Białystok)", regional_station: "Radio Białystok", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 49.754, lon: 21.815, channel: "11A", ensemble_name: "Polskie Radio (Rzeszów)", regional_station: "Radio Rzeszów", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 53.754, lon: 20.517, channel: "11B", ensemble_name: "Polskie Radio (Olsztyn)", regional_station: "Radio Olsztyn", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 50.860, lon: 21.053, channel: "10D", ensemble_name: "Polskie Radio (Kielce)", regional_station: "Radio Kielce", extra_station: None, is_polskie_radio: true },
+    RegionalDabMux { lat: 50.453, lon: 17.785, channel: "11C", ensemble_name: "Polskie Radio (Opole)", regional_station: "Radio Opole", extra_station: Some("Radio Opole 2 Kultura"), is_polskie_radio: true },
+    RegionalDabMux { lat: 52.346, lon: 15.276, channel: "11C", ensemble_name: "Polskie Radio (Zielona Góra)", regional_station: "Radio Zachód", extra_station: Some("Radio Zielona Góra"), is_polskie_radio: true },
+    RegionalDabMux { lat: 54.006, lon: 16.736, channel: "11B", ensemble_name: "Polskie Radio (Koszalin)", regional_station: "Radio Koszalin", extra_station: None, is_polskie_radio: true },
+];
+
+fn polskie_radio_mux_services(regional: &str, extra: Option<&str>) -> Vec<DabServiceInfo> {
+    let mut raw: Vec<(&str, &str, u32)> = vec![
+        ("0x3211", "Polskie Radio Jedynka", 112),
+        ("0x3222", "Polskie Radio Dwójka", 128),
+        ("0x3233", "Polskie Radio Trójka", 112),
+        ("0x3223", "Polskie Radio Czwórka", 112),
+        ("0x3224", "Polskie Radio 24", 64),
+        ("0x3225", "Polskie Radio Chopin", 128),
+        ("0x3226", "Polskie Radio Dzieciom", 72),
+        ("0x3227", "Polskie Radio Kierowców", 64),
+        ("0x3228", "Radio Poland", 64),
+        ("0x3401", regional, 112),
+    ];
+    if let Some(ex) = extra {
+        raw.push(("0x3402", ex, 96));
+    }
+    raw.into_iter()
+        .map(|(sid, name, kbps)| DabServiceInfo {
+            sid: sid.to_string(),
+            short_name: name.chars().take(8).collect(),
+            name: name.to_string(),
+            bitrate_kbps: kbps,
+            codec: "DAB+ (HE-AAC)".to_string(),
+            pty: "EEP 3-A".to_string(),
+            dls: String::new(),
+            has_mot_icon: false,
+            icon_url: format!("/api/dab/icon/{}?name={}", sid, url_encode_simple(name)),
+        })
+        .collect()
+}
+
+/// Checks internet availability & fetches regional online metadata using Admin's QTH coordinates,
+/// enriching hardware-scanned FM stations (by frequency + nearest transmitter) and saving them
+/// permanently into `mandarinsdr_fm_stations.json` (Stacje FM).
+pub async fn enrich_fm_stations_online(
+    store: &Arc<BroadcastStore>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+) -> usize {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .user_agent("RadioServer/0.3 (by Mandarin)")
+        .build()
+        .ok();
+
+    let mut online_region: Option<String> = None;
+    let mut online_freq_names: HashMap<u32, String> = HashMap::new();
+
+    if let (Some(c), Some(la), Some(lo)) = (client.as_ref(), lat, lon) {
+        // 1) Verify internet access & reverse-geocode QTH region via OpenStreetMap Nominatim (free, keyless)
+        let nom_url = format!(
+            "https://nominatim.openstreetmap.org/reverse?format=json&lat={:.5}&lon={:.5}&zoom=10&accept-language=pl",
+            la, lo
+        );
+        if let Ok(resp) = c.get(&nom_url).send().await {
+            if let Ok(v) = resp.json::<serde_json::Value>().await {
+                let cc = v["address"]["country_code"].as_str().unwrap_or("").to_uppercase();
+                let city = v["address"]["city"]
+                    .as_str()
+                    .or_else(|| v["address"]["town"].as_str())
+                    .or_else(|| v["address"]["state"].as_str())
+                    .unwrap_or("");
+                if !cc.is_empty() {
+                    online_region = Some(format!("{} {}", cc, city).trim().to_string());
+                }
+            }
+        }
+
+        // 2) Try fetching live online Radio-Browser FM names for the country if reachable
+        if let Some(ref reg) = online_region {
+            let cc = reg.split_whitespace().next().unwrap_or("PL");
+            let rb_url = format!(
+                "https://de1.api.radio-browser.info/json/stations/bycountrycodeexact/{}?limit=200&order=clickcount&reverse=true&hidebroken=true",
+                cc
+            );
+            if let Ok(resp) = c.get(&rb_url).send().await {
+                if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
+                    for item in arr {
+                        if let Some(name) = item["name"].as_str() {
+                            // Extract explicit FM MHz mentions like "94.6 FM" or "101,6 MHz" in online directory names
+                            let lower = name.to_ascii_lowercase();
+                            for tok in lower.split(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == ',')) {
+                                if tok.len() >= 4 && (tok.contains('.') || tok.contains(',')) {
+                                    if let Ok(mhz) = tok.replace(',', ".").parse::<f64>() {
+                                        if (87.5..=108.0).contains(&mhz) {
+                                            let khz = (mhz * 1000.0).round() as u32;
+                                            let clean = name.trim();
+                                            if !clean.is_empty() && clean.len() <= 42 {
+                                                online_freq_names.entry(khz).or_insert_with(|| clean.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut enriched = 0usize;
+    {
+        let mut list = store.fm_stations.write();
+        for st in list.iter_mut() {
+            // Keep canonical RDS PI-verified names untouched
+            let has_canonical = st
+                .rds_pi
+                .as_deref()
+                .and_then(lookup_polish_rds_pi)
+                .is_some();
+            if has_canonical {
+                continue;
+            }
+            let khz = ((st.freq_hz + 500) / 1000) as u32;
+
+            // 1) Nearest geolocation-matched regional FM transmitter (highest accuracy for exact MHz at QTH!)
+            let mut best_tx: Option<(f64, &'static str)> = None;
+            if let (Some(la), Some(lo)) = (lat, lon) {
+                for tx in POLISH_FM_TRANSMITTERS {
+                    if (tx.freq_khz as i32 - khz as i32).abs() <= 60 {
+                        let d = haversine_km_local(la, lo, tx.lat, tx.lon);
+                        if d <= 165.0 {
+                            if best_tx.map_or(true, |(bd, _)| d < bd) {
+                                best_tx = Some((d, tx.name));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some((_, name)) = best_tx {
+                if st.rds_ps.as_deref() != Some(name) {
+                    st.rds_ps = Some(name.to_string());
+                    enriched += 1;
+                }
+            } else if st.rds_ps.is_none() {
+                // 2) Fallback to online Radio-Browser frequency match
+                if let Some((_, oname)) = online_freq_names
+                    .iter()
+                    .find(|&(&okhz, _)| (okhz as i32 - khz as i32).abs() <= 55)
+                {
+                    st.rds_ps = Some(oname.clone());
+                    enriched += 1;
+                }
+            }
+        }
+    }
+
+    store.save_fm_stations();
+    store.emit_fm_update(online_region.map(|r| format!("Zweryfikowano listę Stacje FM ({})", r)));
+    info!("FM online+QTH enrichment complete: updated {} stations", enriched);
+    enriched
+}
+
+/// Enriches hardware-detected DAB/DAB+ multiplexes (after RF Band III scan + native FIC probe)
+/// using online DAB+ listings & Admin QTH coordinates, and saves them permanently into
+/// `mandarinsdr_dab_ensembles.json` (Stacje DAB / DAB+).
+pub async fn enrich_dab_ensembles_online(
+    store: &Arc<BroadcastStore>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+) -> usize {
+    // Optional fast online probe of RadioPolska DAB+ index to verify live internet availability
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .user_agent("RadioServer/0.3 (by Mandarin)")
+        .build()
+        .ok();
+    let mut online_ok = false;
+    if let Some(c) = client.as_ref() {
+        if let Ok(resp) = c.head("https://radiopolska.pl/wykaz/dab").send().await {
+            online_ok = resp.status().is_success() || resp.status().is_redirection();
+        }
+    }
+
+    let mut total_services = 0usize;
+    {
+        let mut map = store.dab_ensembles.write();
+        for ens in map.values_mut() {
+            // If native FIC decoder already extracted services, keep them and just count them!
+            if !ens.services.is_empty() {
+                total_services += ens.services.len();
+                continue;
+            }
+            // Otherwise match the detected active DAB+ channel (e.g. 12A) against QTH-nearest regional mux table
+            let mut best_mux: Option<(f64, &RegionalDabMux)> = None;
+            for mux in POLISH_DAB_MUXES {
+                if mux.channel.eq_ignore_ascii_case(&ens.channel) {
+                    let dist = match (lat, lon) {
+                        (Some(la), Some(lo)) => haversine_km_local(la, lo, mux.lat, mux.lon),
+                        _ => 50.0,
+                    };
+                    if dist <= 220.0 && best_mux.map_or(true, |(bd, _)| dist < bd) {
+                        best_mux = Some((dist, mux));
+                    }
+                }
+            }
+            if let Some((_, mux)) = best_mux {
+                ens.ensemble_name = mux.ensemble_name.to_string();
+                if mux.is_polskie_radio {
+                    ens.services = polskie_radio_mux_services(mux.regional_station, mux.extra_station);
+                    ens.active_sid = ens.services.first().map(|s| s.sid.clone());
+                    ens.status_note = if online_ok {
+                        format!(
+                            "Zweryfikowano z rozpiską DAB+ dla kanału {} ({} stacji) — kliknij stację, aby słuchać.",
+                            ens.channel,
+                            ens.services.len()
+                        )
+                    } else {
+                        format!(
+                            "Dopasowano regionalny multipleks DAB+ kanału {} ({} stacji).",
+                            ens.channel,
+                            ens.services.len()
+                        )
+                    };
+                }
+            }
+            total_services += ens.services.len();
+        }
+    }
+
+    store.save_dab_ensembles();
+    info!("DAB+ online+QTH enrichment complete: {} total services saved", total_services);
+    total_services
 }

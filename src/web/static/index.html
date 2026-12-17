@@ -131,20 +131,31 @@
     </symbol>
   </svg>
 
-  <!-- FULL-SCREEN RADIOSERVER INTRO & MINIMALIST LOGIN GATE -->
+  <!-- FULL-SCREEN RADIOSERVER (UNIFI DARK MODE) INTRO & MINIMALIST LOGIN GATE -->
   <div id="auth-gate" class="auth-gate auth-stage-splash" role="dialog" aria-modal="true" aria-label="RadioServer — Logowanie">
     <div class="auth-ambient" aria-hidden="true">
-      <span class="auth-orb auth-orb-1"></span>
-      <span class="auth-orb auth-orb-2"></span>
+      <div class="unifi-grid"></div>
+      <div class="unifi-halo"></div>
     </div>
 
     <main class="auth-stage">
-      <!-- Short GPU-accelerated Loading Intro -->
+      <!-- Short UniFi-style GPU-accelerated Loading Intro -->
       <section id="auth-splash" class="auth-splash" aria-live="polite">
         <div class="splash-logo-wrap">
-          <span class="splash-ring splash-ring-outer" aria-hidden="true"></span>
-          <span class="splash-ring splash-ring-inner" aria-hidden="true"></span>
-          <img src="/logo.png" alt="RadioServer" class="splash-logo" decoding="async" fetchpriority="high" />
+          <svg class="unifi-arc-svg" viewBox="0 0 120 120" aria-hidden="true">
+            <defs>
+              <linearGradient id="unifiMandarinGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#ffb800" />
+                <stop offset="55%" stop-color="#ff8c00" />
+                <stop offset="100%" stop-color="#ff5a00" />
+              </linearGradient>
+            </defs>
+            <circle class="unifi-arc-track" cx="60" cy="60" r="54" />
+            <circle class="unifi-arc-spin" cx="60" cy="60" r="54" stroke="url(#unifiMandarinGrad)" />
+          </svg>
+          <div class="unifi-medallion">
+            <img src="/logo.png" alt="RadioServer" class="splash-logo" decoding="async" fetchpriority="high" />
+          </div>
         </div>
         <div class="splash-brand">
           <div class="splash-title">RadioServer</div>
@@ -155,7 +166,7 @@
         </div>
       </section>
 
-      <!-- Minimalist Login Card -->
+      <!-- Minimalist UniFi Dark Mode Login Card -->
       <section id="auth-card" class="auth-card" aria-hidden="true">
         <h1 class="auth-title">Zaloguj się</h1>
 
@@ -183,11 +194,174 @@
           <div id="gate-msg" class="auth-msg" role="alert" aria-live="assertive"></div>
         </form>
       </section>
+
+      <!-- First-Boot UniFi Dark Mode Setup Wizard (OOBE) -->
+      <section id="oobe-card" class="oobe-card" aria-hidden="true">
+        <div class="oobe-head">
+          <div class="oobe-brand-row">
+            <img src="/logo.png" alt="RadioServer" class="oobe-mini-logo" />
+            <span class="oobe-head-title">Konfiguracja RadioServer</span>
+          </div>
+          <div class="oobe-stepper" aria-label="Etapy konfiguracji">
+            <div class="oobe-step-dot active" data-step="1"><span class="oobe-step-num">1</span><span class="oobe-step-lbl">Odbiornik</span></div>
+            <span class="oobe-step-line"></span>
+            <div class="oobe-step-dot" data-step="2"><span class="oobe-step-num">2</span><span class="oobe-step-lbl">Administrator</span></div>
+            <span class="oobe-step-line"></span>
+            <div class="oobe-step-dot" data-step="3"><span class="oobe-step-num">3</span><span class="oobe-step-lbl">Lokalizacja</span></div>
+          </div>
+        </div>
+
+        <!-- STEP 1: RTL-SDR Hardware Detection -->
+        <div id="oobe-step-1" class="oobe-pane">
+          <div id="oobe-dev-searching" class="oobe-search-box">
+            <div class="oobe-loader-ring">
+              <svg class="unifi-arc-svg" viewBox="0 0 120 120" aria-hidden="true">
+                <circle class="unifi-arc-track" cx="60" cy="60" r="52" />
+                <circle class="unifi-arc-spin" cx="60" cy="60" r="52" stroke="url(#unifiMandarinGrad)" />
+              </svg>
+              <div class="oobe-loader-ico">
+                <svg class="ico ico-xl"><use href="#i-antenna"/></svg>
+              </div>
+            </div>
+            <h2 class="oobe-search-title">Wyszukiwanie urządzenia odbioru Radiowego</h2>
+            <button id="btn-oobe-supported" type="button" class="oobe-link-btn">
+              Sprawdź listę wspieranych urządzeń
+            </button>
+          </div>
+
+          <div id="oobe-dev-found" class="oobe-found-box hidden">
+            <div class="oobe-found-badge">
+              <svg class="ico"><use href="#i-check"/></svg>
+            </div>
+            <h2 class="oobe-found-title">Wykryto urządzenie radiowe</h2>
+            <div class="oobe-dev-card">
+              <svg class="ico ico-lg oobe-dev-ico"><use href="#i-usb"/></svg>
+              <div class="oobe-dev-meta">
+                <strong id="oobe-dev-name">RTL-SDR Blog V4</strong>
+                <span id="oobe-dev-detail" class="tnum">Gotowe do pracy</span>
+              </div>
+            </div>
+            <div class="oobe-actions oobe-actions-end">
+              <button id="btn-oobe-supported-2" type="button" class="oobe-link-btn">Lista wspieranych urządzeń</button>
+              <button id="btn-oobe-step1-next" type="button" class="rs-login-btn oobe-btn-inline">
+                <span class="rs-login-btn-label">Dalej</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 2: Create Admin Account -->
+        <div id="oobe-step-2" class="oobe-pane hidden">
+          <h2 class="oobe-pane-title">Utwórz konto administratora</h2>
+          <form id="oobe-admin-form" class="auth-form" autocomplete="off" novalidate>
+            <div class="rs-field">
+              <label for="oobe-admin-user" class="rs-label">
+                <svg class="ico rs-field-ico" aria-hidden="true"><use href="#i-user"/></svg>
+                <span>Login:</span>
+              </label>
+              <input id="oobe-admin-user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="np. admin" />
+            </div>
+            <div class="rs-field">
+              <label for="oobe-admin-pass" class="rs-label">
+                <svg class="ico rs-field-ico" aria-hidden="true"><use href="#i-lock"/></svg>
+                <span>Hasło:</span>
+              </label>
+              <input id="oobe-admin-pass" type="password" autocomplete="new-password" placeholder="Min. 4 znaki" />
+            </div>
+            <div id="oobe-admin-msg" class="auth-msg" role="alert"></div>
+            <div class="oobe-actions">
+              <button id="btn-oobe-step2-back" type="button" class="oobe-sec-btn">Wstecz</button>
+              <button id="btn-oobe-step2-next" type="submit" class="rs-login-btn oobe-btn-inline">
+                <span class="rs-login-btn-label">Dalej</span>
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- STEP 3: Receiver Location on Map -->
+        <div id="oobe-step-3" class="oobe-pane hidden">
+          <div class="oobe-map-top">
+            <h2 class="oobe-pane-title" style="margin:0;text-align:left">Lokalizacja radioodbiornika</h2>
+            <button id="btn-oobe-gps" type="button" class="oobe-sec-btn oobe-btn-xs" title="Użyj lokalizacji przeglądarki">
+              <svg class="ico"><use href="#i-crosshair"/></svg> Moja lokalizacja
+            </button>
+          </div>
+          <div id="oobe-map" class="oobe-map-box"></div>
+          <div class="oobe-qth-bar">
+            <span id="oobe-coords-pill" class="oobe-coords-pill tnum"><svg class="ico"><use href="#i-pin"/></svg> Kliknij na mapie, aby wskazać lokalizację</span>
+            <input id="oobe-qth-name" type="text" class="oobe-qth-input" placeholder="Nazwa stacji (np. Warszawa)" />
+          </div>
+          <div id="oobe-map-msg" class="auth-msg" role="alert"></div>
+          <div class="oobe-actions">
+            <button id="btn-oobe-step3-back" type="button" class="oobe-sec-btn">Wstecz</button>
+            <button id="btn-oobe-finish" type="button" class="rs-login-btn oobe-btn-inline">
+              <span class="rs-login-btn-label">Zapisz i skonfiguruj</span>
+            </button>
+          </div>
+        </div>
+      </section>
     </main>
 
-    <!-- Bottom Darker Footer Bar -->
+    <!-- FULL-SCREEN FROSTED MILKY-GLASS GLOWING BUBBLES PROVISIONING SCREEN -->
+    <section id="provision-screen" class="provision-screen" aria-hidden="true" aria-live="polite">
+      <div class="prov-bubbles" aria-hidden="true">
+        <span class="prov-bubble pb-1"></span>
+        <span class="prov-bubble pb-2"></span>
+        <span class="prov-bubble pb-3"></span>
+        <span class="prov-bubble pb-4"></span>
+        <span class="prov-bubble pb-5"></span>
+        <span class="prov-bubble pb-6"></span>
+      </div>
+      <div class="prov-frosted-glass" aria-hidden="true"></div>
+      <div class="prov-center">
+        <div class="splash-logo-wrap prov-loader-wrap">
+          <svg class="unifi-arc-svg" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="unifi-arc-track" cx="60" cy="60" r="54" />
+            <circle class="unifi-arc-spin" cx="60" cy="60" r="54" stroke="url(#unifiMandarinGrad)" />
+          </svg>
+          <div class="unifi-medallion">
+            <img src="/logo.png" alt="RadioServer" class="splash-logo" />
+          </div>
+        </div>
+        <h2 class="prov-title">Konfigurowanie serwera</h2>
+        <div id="prov-step-msg" class="prov-step-msg">Zapisywanie konfiguracji i uruchamianie skanowania...</div>
+        <div class="prov-progress-track">
+          <div id="prov-progress-fill" class="prov-progress-fill" style="width:8%"></div>
+        </div>
+        <div class="prov-counters">
+          <span class="prov-pill tnum">Stacje FM: <strong id="prov-fm-cnt">0</strong></span>
+          <span class="prov-pill tnum">Stacje DAB / DAB+: <strong id="prov-dab-cnt">0</strong></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SUPPORTED DEVICES MODAL FRAME (UniFi Dark Mode) -->
+    <div id="supported-devices-modal" class="oobe-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sup-dev-title">
+      <div class="oobe-modal-frame">
+        <div class="oobe-modal-head">
+          <h3 id="sup-dev-title" class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-usb"/></svg> Wspierane urządzenia odbioru radiowego</h3>
+          <button id="btn-sup-dev-close" type="button" class="oobe-icon-close" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="oobe-modal-body">
+          <ul class="sup-dev-list">
+            <li><strong>RTL-SDR Blog V4</strong><span>Tuner R828D + wbudowany konwerter HF (500 kHz – 1.76 GHz)</span></li>
+            <li><strong>RTL-SDR Blog V3</strong><span>Tuner R820T2 + Direct Sampling HF (500 kHz – 1.76 GHz)</span></li>
+            <li><strong>Nooelec NESDR SMArt / SMArtEE / Mini 2+</strong><span>RTL2832U + R820T2 / R828D (USB)</span></li>
+            <li><strong>Odbiorniki USB RTL2832U</strong><span>Tuner Rafael Micro R820T / R820T2 / R828D, Elonics E4000, Fitipower FC0012 / FC0013</span></li>
+          </ul>
+          <div class="sup-dev-note">
+            Podłącz odbiornik bezpośrednio do portu USB serwera (na systemie Windows wymagany jest sterownik WinUSB).
+          </div>
+        </div>
+        <div class="oobe-modal-foot">
+          <button id="btn-sup-dev-ok" type="button" class="rs-login-btn oobe-btn-inline"><span class="rs-login-btn-label">Zamknij</span></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Darker UniFi Console Footer Bar -->
     <footer class="rs-footer-bar">
-      <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.1 - by Mandarin&copy;</span>
+      <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.2 - by Mandarin&copy;</span>
     </footer>
   </div>
 
@@ -743,8 +917,8 @@
             <h3 class="title-with-ico"><svg class="ico"><use href="#i-terminal"/></svg> Dekodery i Skanery</h3>
             <div class="tab-btns">
               <button id="tab-log" class="btn btn-sm btn-seg-active">Log</button>
-              <button id="tab-fmscan" class="btn btn-sm">FM</button>
-              <button id="tab-dabscan" class="btn btn-sm">DAB+</button>
+              <button id="tab-fmscan" class="btn btn-sm">Stacje FM</button>
+              <button id="tab-dabscan" class="btn btn-sm">Stacje DAB / DAB+</button>
               <button id="tab-tools" class="btn btn-sm">Status</button>
               <button id="btn-clear-log" class="btn btn-icon btn-sm" title="Wyczyść"><svg class="ico"><use href="#i-x"/></svg></button>
             </div>
@@ -773,8 +947,8 @@
     <!-- DEDICATED MOBILE STATIONS VIEW (FM + DAB+ + SAVED in iOS Segmented App Layout!) -->
     <main id="view-stations" class="main-stage hidden">
       <div class="ios-segmented" id="mob-stations-seg">
-        <button class="ios-seg-btn active" data-sub="fm">FM Radio</button>
-        <button class="ios-seg-btn" data-sub="dab">DAB+</button>
+        <button class="ios-seg-btn active" data-sub="fm">Stacje FM</button>
+        <button class="ios-seg-btn" data-sub="dab">Stacje DAB / DAB+</button>
         <button class="ios-seg-btn" data-sub="fav">Zapisane</button>
       </div>
 
@@ -1129,8 +1303,50 @@
           <div id="drv-devices-list" class="drv-table"></div>
           <pre id="drv-install-log" class="driver-log hidden"></pre>
         </div>
+
+        <!-- ADMIN DANGER ZONE (Visible only to Administrator) -->
+        <div id="admin-danger-zone" class="card settings-wide danger-zone-card hidden">
+          <div class="card-header">
+            <h3 class="title-with-ico danger-zone-title"><svg class="ico ico-danger"><use href="#i-alert"/></svg> Danger Zone — Reset i rekonfiguracja serwera</h3>
+            <span class="pill pill-danger">Administrator</span>
+          </div>
+          <div class="danger-zone-body">
+            <div class="danger-zone-desc">
+              <strong>Rekonfiguracja fabryczna RadioServer</strong>
+              <p>Trwale wymazuje wszystkie konta użytkowników, sesje, zapisane kanały, lokalizację QTH, zapisane listy <strong>Stacje FM</strong> oraz <strong>Stacje DAB / DAB+</strong> i wszystkie ustawienia serwera, a następnie uruchamia kreator pierwszego uruchomienia od zera.</p>
+            </div>
+            <button id="btn-admin-reconfigure" type="button" class="btn-danger-solid">
+              <svg class="ico"><use href="#i-alert"/></svg> Rekonfiguruj
+            </button>
+          </div>
+        </div>
       </div>
     </main>
+
+    <!-- DANGER ZONE RECONFIGURE CONFIRMATION MODAL -->
+    <div id="reconfigure-modal" class="oobe-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reconf-modal-title">
+      <div class="oobe-modal-frame oobe-modal-danger">
+        <div class="oobe-modal-head">
+          <h3 id="reconf-modal-title" class="title-with-ico danger-zone-title"><svg class="ico ico-danger"><use href="#i-alert"/></svg> Uwaga — pełne wymazanie danych</h3>
+          <button id="btn-reconf-close" type="button" class="oobe-icon-close" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="oobe-modal-body">
+          <p class="reconf-warn-lead">Czy na pewno chcesz przeprowadzić pełną rekonfigurację serwera <strong>RadioServer</strong>?</p>
+          <p class="reconf-warn-sub">Ta operacja jest <strong>nieodwracalna</strong> i trwale usunie:</p>
+          <ul class="reconf-warn-list">
+            <li>wszystkie konta użytkowników (w tym obecne konto administratora) i aktywne sesje,</li>
+            <li>zapisane kanały ulubione i ustawienia odbiornika,</li>
+            <li>ustawioną lokalizację radioodbiornika na mapie (QTH),</li>
+            <li>zapisane listy <strong>Stacje FM</strong> oraz <strong>Stacje DAB / DAB+</strong>.</li>
+          </ul>
+          <div id="reconf-msg" class="auth-msg"></div>
+        </div>
+        <div class="oobe-modal-foot">
+          <button id="btn-reconf-cancel" type="button" class="oobe-sec-btn">Anuluj</button>
+          <button id="btn-reconf-confirm" type="button" class="btn-danger-solid">Wymaż wszystko i rekonfiguruj</button>
+        </div>
+      </div>
+    </div>
 
     <!-- VIEW 5: SYSTEM RESOURCES MONITOR -->
     <main id="view-monitor" class="main-stage hidden">

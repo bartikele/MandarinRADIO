@@ -174,6 +174,78 @@ impl AuthManager {
         }
     }
 
+    /// Creates the initial administrator account during First-Boot Setup (OOBE),
+    /// replacing any default/stale accounts and issuing a fresh 90-day session token.
+    pub fn setup_initial_admin(&self, username: &str, password: &str) -> Result<(String, SessionUser)> {
+        let uname = username.trim().to_ascii_lowercase();
+        if uname.len() < 2
+            || uname.len() > 32
+            || !uname
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            bail!("Login musi mieć 2–32 znaki (litery, cyfry, _ lub -).");
+        }
+        if password.len() < 4 {
+            bail!("Hasło musi mieć co najmniej 4 znaki.");
+        }
+
+        let salt = gen_random_hex(16);
+        let password_hash = hash_password(password, &salt);
+        let now = now_secs();
+        {
+            let mut db = self.db.write();
+            db.users.clear();
+            db.users.push(StoredUser {
+                username: uname.clone(),
+                role: UserRole::Admin,
+                salt,
+                password_hash,
+                bookmarks: vec![],
+                created_at: now,
+            });
+            save_db(&db)?;
+        }
+
+        let token = gen_random_hex(32);
+        {
+            let mut sess = self.sessions.write();
+            sess.clear();
+            sess.insert(
+                token.clone(),
+                StoredSession {
+                    username: uname.clone(),
+                    created_at: now,
+                    expires_at: now + SESSION_TTL_SECS,
+                },
+            );
+            let _ = save_sessions(&sess);
+        }
+
+        Ok((
+            token,
+            SessionUser {
+                username: uname,
+                role: UserRole::Admin,
+                bookmarks: vec![],
+            },
+        ))
+    }
+
+    /// Permanently erases all user accounts, bookmarks, and sessions (Admin Danger Zone Reconfigure).
+    pub fn wipe_all(&self) {
+        {
+            let mut db = self.db.write();
+            db.users.clear();
+        }
+        {
+            let mut sess = self.sessions.write();
+            sess.clear();
+        }
+        let _ = std::fs::remove_file(USERS_FILE);
+        let _ = std::fs::remove_file(SESSIONS_FILE);
+    }
+
     pub fn session_user(&self, token: &str) -> Option<SessionUser> {
         let now = now_secs();
         let (uname, needs_renew) = {

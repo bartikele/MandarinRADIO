@@ -54,8 +54,8 @@ body.locked-auth { overflow: hidden; }
 .title-with-ico { display: inline-flex; align-items: center; gap: 7px; }
 
 /* ============================================================================
-   RADIOSERVER — INTRO SPLASH, MINIMALIST LOGIN GATE & BOTTOM FOOTER BAR
-   Palette: Deep OLED Obsidian + Mandarin Orange (#ff8c00) + Polsat Gold (#ffb800)
+   RADIOSERVER — UBIQUITI UNIFI OS DARK MODE INTRO, LOGIN GATE & FOOTER BAR
+   Palette: UniFi Matte Graphite (#121316 / #1b1d21 / #2b2e35) + Mandarin/Polsat (#ff8c00 / #ffb800)
    Performance: GPU-only transform & opacity animations, zero layout thrashing
    ============================================================================ */
 .auth-gate {
@@ -65,19 +65,19 @@ body.locked-auth { overflow: hidden; }
   display: flex;
   flex-direction: column;
   min-height: 100dvh;
-  background: radial-gradient(ellipse 85% 65% at 50% 18%, #1a120a 0%, #0a090c 46%, #040406 100%);
+  background: radial-gradient(circle at 50% 38%, #181a1f 0%, #121316 58%, #0e0f12 100%);
   overflow: hidden;
   opacity: 1;
-  transition: opacity 0.36s var(--ease-smooth), transform 0.36s var(--ease-spring);
+  transition: opacity 0.34s var(--ease-smooth), transform 0.34s var(--ease-spring);
   contain: layout style;
 }
 .auth-gate.auth-gate-leaving {
   opacity: 0;
-  transform: scale(1.025);
+  transform: scale(1.018);
   pointer-events: none;
 }
 
-/* Soft GPU-composited Mandarin/Polsat Ambient Aura */
+/* UniFi Precision Architectural Backdrop (Subtle Dot Matrix + Restrained Mandarin Halo) */
 .auth-ambient {
   position: absolute;
   inset: 0;
@@ -85,40 +85,33 @@ body.locked-auth { overflow: hidden; }
   overflow: hidden;
   z-index: 0;
 }
-.auth-orb {
+.unifi-grid {
   position: absolute;
-  border-radius: 50%;
-  pointer-events: none;
-  will-change: transform, opacity;
+  inset: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-size: 28px 28px;
+  -webkit-mask-image: radial-gradient(ellipse 68% 62% at 50% 46%, #000 0%, rgba(0, 0, 0, 0.35) 55%, transparent 100%);
+  mask-image: radial-gradient(ellipse 68% 62% at 50% 46%, #000 0%, rgba(0, 0, 0, 0.35) 55%, transparent 100%);
+  opacity: 0.72;
 }
-.auth-orb-1 {
-  width: min(72vw, 640px);
-  height: min(72vw, 640px);
-  top: -18%;
+.unifi-halo {
+  position: absolute;
+  width: min(82vw, 760px);
+  height: min(62vh, 520px);
+  top: -12%;
   left: 50%;
   transform: translate3d(-50%, 0, 0);
-  background: radial-gradient(circle, rgba(255, 148, 0, 0.22) 0%, rgba(255, 94, 0, 0.08) 42%, transparent 72%);
-  animation: rsOrbFloat1 11s ease-in-out infinite alternate;
-}
-.auth-orb-2 {
-  width: min(60vw, 520px);
-  height: min(60vw, 520px);
-  bottom: -16%;
-  right: -8%;
-  background: radial-gradient(circle, rgba(255, 184, 0, 0.14) 0%, rgba(255, 115, 0, 0.05) 45%, transparent 72%);
-  animation: rsOrbFloat2 13s ease-in-out infinite alternate;
+  background: radial-gradient(ellipse at center, rgba(255, 140, 0, 0.13) 0%, rgba(255, 184, 0, 0.045) 42%, transparent 72%);
+  will-change: transform, opacity;
+  animation: unifiHaloBreath 9s ease-in-out infinite alternate;
 }
 
-@keyframes rsOrbFloat1 {
-  from { transform: translate3d(-52%, -2%, 0) scale(0.96); opacity: 0.78; }
-  to   { transform: translate3d(-48%, 3%, 0) scale(1.06); opacity: 1; }
-}
-@keyframes rsOrbFloat2 {
-  from { transform: translate3d(0, 0, 0) scale(0.95); opacity: 0.65; }
-  to   { transform: translate3d(-5%, -4%, 0) scale(1.08); opacity: 0.95; }
+@keyframes unifiHaloBreath {
+  from { transform: translate3d(-50%, -2%, 0) scale(0.96); opacity: 0.75; }
+  to   { transform: translate3d(-50%, 2%, 0) scale(1.04); opacity: 1; }
 }
 
-/* Center Stage (holds both Splash and Login Card in smooth cross-fade) */
+/* Center Stage (holds both Splash and Login Card in crisp UniFi cross-fade) */
 .auth-stage {
   position: relative;
   z-index: 1;
@@ -130,7 +123,7 @@ body.locked-auth { overflow: hidden; }
   overscroll-behavior: contain;
 }
 
-/* ---- 1. LOADING INTRO SPLASH ---- */
+/* ---- 1. UNIFI CONSOLE BOOT INTRO SPLASH ---- */
 .auth-splash {
   grid-area: 1 / 1;
   display: flex;
@@ -138,11 +131,11 @@ body.locked-auth { overflow: hidden; }
   align-items: center;
   justify-content: center;
   text-align: center;
-  gap: 20px;
+  gap: 22px;
   pointer-events: none;
   opacity: 0;
-  transform: translate3d(0, 10px, 0) scale(0.96);
-  transition: opacity 0.42s var(--ease-smooth), transform 0.48s var(--ease-spring);
+  transform: translate3d(0, 8px, 0) scale(0.97);
+  transition: opacity 0.38s var(--ease-smooth), transform 0.44s var(--ease-spring);
   will-change: transform, opacity;
 }
 .auth-gate.auth-stage-splash .auth-splash {
@@ -151,50 +144,64 @@ body.locked-auth { overflow: hidden; }
 }
 .auth-gate.auth-stage-login .auth-splash {
   opacity: 0;
-  transform: translate3d(0, -14px, 0) scale(1.05);
+  transform: translate3d(0, -12px, 0) scale(1.03);
 }
 
 .splash-logo-wrap {
   position: relative;
-  width: 112px;
-  height: 112px;
+  width: 118px;
+  height: 118px;
   display: grid;
   place-items: center;
 }
-.splash-logo {
-  position: relative;
-  z-index: 2;
-  width: 82px;
-  height: 82px;
-  object-fit: contain;
-  filter: drop-shadow(0 10px 28px rgba(255, 140, 0, 0.36));
-  animation: rsLogoPop 0.72s var(--ease-spring) both;
-}
-.splash-ring {
+.unifi-arc-svg {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+.unifi-arc-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 2;
+}
+.unifi-arc-spin {
+  fill: none;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-dasharray: 110 340;
+  transform-origin: 60px 60px;
+  animation: unifiArcRotate 1.25s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.unifi-medallion {
+  width: 92px;
+  height: 92px;
   border-radius: 50%;
-  pointer-events: none;
+  background: linear-gradient(180deg, #21242a 0%, #17191d 100%);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.52),
+    0 1px 0 rgba(255, 255, 255, 0.07) inset;
+  display: grid;
+  place-items: center;
+  animation: unifiMedallionIn 0.6s var(--ease-spring) both;
 }
-.splash-ring-inner {
-  inset: 8px;
-  border: 1.5px solid rgba(255, 184, 0, 0.42);
-  box-shadow: 0 0 24px rgba(255, 140, 0, 0.22);
-  animation: rsRingPulse 1.6s var(--ease-spring) infinite;
-}
-.splash-ring-outer {
-  inset: -6px;
-  border: 1px solid rgba(255, 118, 0, 0.26);
-  animation: rsRingPulse 1.6s var(--ease-spring) 0.28s infinite;
+.splash-logo {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 14px rgba(255, 140, 0, 0.28));
 }
 
-@keyframes rsLogoPop {
-  0%   { opacity: 0; transform: scale(0.72) translate3d(0, 10px, 0); }
-  100% { opacity: 1; transform: scale(1) translate3d(0, 0, 0); }
+@keyframes unifiArcRotate {
+  0%   { transform: rotate(0deg); stroke-dashoffset: 0; }
+  50%  { stroke-dashoffset: -75; }
+  100% { transform: rotate(360deg); stroke-dashoffset: 0; }
 }
-@keyframes rsRingPulse {
-  0%   { opacity: 0.75; transform: scale(0.86); }
-  100% { opacity: 0; transform: scale(1.28); }
+@keyframes unifiMedallionIn {
+  0%   { opacity: 0; transform: scale(0.84); }
+  100% { opacity: 1; transform: scale(1); }
 }
 
 .splash-brand {
@@ -202,81 +209,75 @@ body.locked-auth { overflow: hidden; }
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  animation: rsFadeUp 0.62s var(--ease-spring) 0.14s both;
+  animation: rsFadeUp 0.56s var(--ease-spring) 0.12s both;
 }
 .splash-title {
-  font-size: clamp(28px, 5vw, 38px);
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  line-height: 1.1;
-  background: linear-gradient(180deg, #ffffff 15%, #ffe6bf 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  font-size: clamp(26px, 4.4vw, 34px);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.12;
+  color: #f7f8fa;
 }
 .splash-by {
-  font-size: clamp(12px, 2vw, 14px);
+  font-size: clamp(11px, 1.8vw, 12.5px);
   font-weight: 600;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--polsat-gold);
-  opacity: 0.92;
+  opacity: 0.9;
 }
 
 .splash-loader {
-  width: 156px;
-  height: 3px;
+  width: 148px;
+  height: 2px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.08);
   overflow: hidden;
   position: relative;
-  animation: rsFadeUp 0.55s var(--ease-spring) 0.26s both;
+  animation: rsFadeUp 0.5s var(--ease-spring) 0.22s both;
 }
 .splash-loader-bar {
   position: absolute;
   inset: 0;
-  width: 55%;
+  width: 48%;
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--polsat-ember) 0%, var(--mandarin) 50%, var(--polsat-gold) 100%);
-  animation: rsLoaderSweep 1.15s var(--ease-smooth) infinite;
+  background: linear-gradient(90deg, var(--polsat-ember) 0%, var(--mandarin) 55%, var(--polsat-gold) 100%);
+  animation: rsLoaderSweep 1.1s var(--ease-smooth) infinite;
 }
 
 @keyframes rsFadeUp {
-  0%   { opacity: 0; transform: translate3d(0, 12px, 0); }
+  0%   { opacity: 0; transform: translate3d(0, 10px, 0); }
   100% { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes rsLoaderSweep {
-  0%   { transform: translate3d(-110%, 0, 0); }
-  100% { transform: translate3d(210%, 0, 0); }
+  0%   { transform: translate3d(-115%, 0, 0); }
+  100% { transform: translate3d(225%, 0, 0); }
 }
 
-/* ---- 2. MINIMALIST LOGIN CARD ---- */
+/* ---- 2. MINIMALIST UNIFI DARK MODE LOGIN CARD ---- */
 .auth-card {
   grid-area: 1 / 1;
   position: relative;
   width: 100%;
-  max-width: 396px;
-  background: linear-gradient(165deg, rgba(24, 22, 26, 0.9) 0%, rgba(15, 15, 18, 0.94) 100%);
-  backdrop-filter: blur(26px) saturate(150%);
-  -webkit-backdrop-filter: blur(26px) saturate(150%);
-  border: 1px solid rgba(255, 168, 52, 0.18);
-  border-radius: 24px;
+  max-width: 392px;
+  background: #1b1d21;
+  border: 1px solid #2b2e36;
+  border-radius: 14px;
   padding: 34px 30px 30px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   box-shadow:
-    0 28px 72px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(255, 255, 255, 0.04) inset,
-    0 1px 0 rgba(255, 196, 86, 0.24) inset;
+    0 24px 64px rgba(0, 0, 0, 0.58),
+    0 1px 0 rgba(255, 255, 255, 0.05) inset;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: translate3d(0, 22px, 0) scale(0.965);
+  transform: translate3d(0, 16px, 0) scale(0.975);
   transition:
-    opacity 0.46s var(--ease-spring),
-    transform 0.52s var(--ease-spring),
-    visibility 0s linear 0.46s;
+    opacity 0.42s var(--ease-spring),
+    transform 0.48s var(--ease-spring),
+    visibility 0s linear 0.42s;
   overflow: hidden;
   will-change: transform, opacity;
 }
@@ -284,11 +285,10 @@ body.locked-auth { overflow: hidden; }
   content: "";
   position: absolute;
   top: 0;
-  left: 16%;
-  right: 16%;
+  left: 0;
+  right: 0;
   height: 2px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent 0%, var(--mandarin) 32%, var(--polsat-gold) 50%, var(--polsat-ember) 68%, transparent 100%);
+  background: linear-gradient(90deg, transparent 4%, var(--mandarin) 36%, var(--polsat-gold) 52%, var(--polsat-ember) 68%, transparent 96%);
   opacity: 0.92;
   pointer-events: none;
 }
@@ -298,26 +298,26 @@ body.locked-auth { overflow: hidden; }
   pointer-events: auto;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
-    opacity 0.46s var(--ease-spring) 0.12s,
-    transform 0.54s var(--ease-spring) 0.12s,
+    opacity 0.42s var(--ease-spring) 0.1s,
+    transform 0.48s var(--ease-spring) 0.1s,
     visibility 0s linear 0s;
 }
 .auth-card.rs-shake {
-  animation: rsCardShake 0.4s var(--ease-smooth);
+  animation: rsCardShake 0.38s var(--ease-smooth);
 }
 @keyframes rsCardShake {
   0%, 100% { transform: translate3d(0, 0, 0); }
-  20%      { transform: translate3d(-8px, 0, 0); }
-  40%      { transform: translate3d(7px, 0, 0); }
-  60%      { transform: translate3d(-5px, 0, 0); }
-  80%      { transform: translate3d(3px, 0, 0); }
+  20%      { transform: translate3d(-7px, 0, 0); }
+  40%      { transform: translate3d(6px, 0, 0); }
+  60%      { transform: translate3d(-4px, 0, 0); }
+  80%      { transform: translate3d(2px, 0, 0); }
 }
 
 .auth-title {
-  font-size: clamp(22px, 3vw, 26px);
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  color: #ffffff;
+  font-size: clamp(21px, 2.8vw, 24px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: #f7f8fa;
   text-align: center;
   margin-bottom: 24px;
 }
@@ -338,98 +338,99 @@ body.locked-auth { overflow: hidden; }
 .rs-label {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: #ececf0;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #cfd3dc;
   letter-spacing: 0.01em;
   cursor: pointer;
 }
 .rs-field-ico {
-  width: 16px;
-  height: 16px;
-  color: var(--polsat-gold);
-  transition: color 0.18s ease, transform 0.2s var(--ease-spring);
+  width: 15px;
+  height: 15px;
+  color: var(--mandarin);
+  transition: color 0.16s ease, transform 0.18s var(--ease-spring);
 }
 .rs-field:focus-within .rs-field-ico {
-  color: var(--mandarin);
-  transform: scale(1.08);
+  color: var(--polsat-gold);
+  transform: scale(1.06);
 }
 
+/* UniFi Matte Recessed Dark Input */
 .rs-field input {
   width: 100%;
-  min-height: 46px;
-  padding: 11px 14px;
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  color: #ffffff;
-  font-size: 15px;
-  font-weight: 500;
+  min-height: 44px;
+  padding: 10px 13px;
+  border-radius: 8px;
+  background: #131418;
+  border: 1px solid #2e3139;
+  color: #f7f8fa;
+  font-size: 14.5px;
+  font-weight: 400;
   outline: none;
-  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.2s ease;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.18s ease;
 }
 .rs-field input:hover {
-  background: rgba(255, 255, 255, 0.07);
-  border-color: rgba(255, 255, 255, 0.18);
+  border-color: #3f434e;
+  background: #15171c;
 }
 .rs-field input:focus {
-  background: rgba(255, 148, 0, 0.06);
+  background: #121317;
   border-color: var(--mandarin);
-  box-shadow: 0 0 0 3px rgba(255, 140, 0, 0.22);
+  box-shadow: 0 0 0 3px rgba(255, 140, 0, 0.18);
 }
 
+/* UniFi Precision Primary CTA Button (Mandarin / Polsat Orange) */
 .rs-login-btn {
   position: relative;
   overflow: hidden;
   width: 100%;
-  min-height: 48px;
+  min-height: 44px;
   margin-top: 6px;
-  padding: 12px 20px;
-  border: none;
-  border-radius: 13px;
-  background: linear-gradient(135deg, #ffb400 0%, #ff8800 52%, #ff5a00 100%);
+  padding: 11px 18px;
+  border: 1px solid rgba(255, 198, 92, 0.24);
+  border-radius: 8px;
+  background: linear-gradient(180deg, #ff960a 0%, #ea7700 100%);
   color: #ffffff;
   font-family: var(--sans);
-  font-size: 15.5px;
-  font-weight: 700;
+  font-size: 14.5px;
+  font-weight: 600;
   letter-spacing: 0.01em;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.26);
   box-shadow:
-    0 10px 26px rgba(255, 118, 0, 0.34),
-    0 1px 0 rgba(255, 255, 255, 0.28) inset;
+    0 2px 10px rgba(234, 119, 0, 0.24),
+    0 1px 0 rgba(255, 255, 255, 0.18) inset;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  transition: transform 0.16s var(--ease-spring), box-shadow 0.22s ease, filter 0.2s ease;
+  transition: transform 0.14s var(--ease-spring), background 0.16s ease, box-shadow 0.18s ease, filter 0.16s ease;
 }
 .rs-login-btn::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(110deg, transparent 20%, rgba(255, 255, 255, 0.26) 50%, transparent 80%);
-  transform: translate3d(-120%, 0, 0);
-  transition: transform 0.55s var(--ease-smooth);
+  background: linear-gradient(110deg, transparent 22%, rgba(255, 255, 255, 0.2) 50%, transparent 78%);
+  transform: translate3d(-125%, 0, 0);
+  transition: transform 0.5s var(--ease-smooth);
   pointer-events: none;
 }
 .rs-login-btn:hover:not(:disabled) {
-  filter: brightness(1.06);
-  transform: translate3d(0, -1px, 0);
+  filter: brightness(1.07);
   box-shadow:
-    0 14px 32px rgba(255, 128, 0, 0.44),
-    0 1px 0 rgba(255, 255, 255, 0.34) inset;
+    0 4px 16px rgba(255, 140, 0, 0.34),
+    0 1px 0 rgba(255, 255, 255, 0.24) inset;
 }
 .rs-login-btn:hover:not(:disabled)::after {
-  transform: translate3d(120%, 0, 0);
+  transform: translate3d(125%, 0, 0);
 }
 .rs-login-btn:active:not(:disabled) {
-  transform: translate3d(0, 0, 0) scale(0.985);
+  transform: scale(0.988);
+  filter: brightness(0.98);
 }
 .rs-login-btn:focus-visible {
-  outline: 3px solid var(--polsat-gold);
-  outline-offset: 3px;
+  outline: 2px solid var(--polsat-gold);
+  outline-offset: 2px;
 }
 .rs-login-btn:disabled {
   opacity: 0.65;
@@ -443,7 +444,7 @@ body.locked-auth { overflow: hidden; }
   margin-left: 8px;
   vertical-align: -2px;
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.38);
+  border: 2px solid rgba(255, 255, 255, 0.36);
   border-top-color: #ffffff;
   animation: rsSpin 0.65s linear infinite;
 }
@@ -455,16 +456,19 @@ body.locked-auth { overflow: hidden; }
   font-size: 12.5px;
   font-weight: 500;
   color: #ff6b63;
+  background: rgba(255, 69, 58, 0.08);
+  border: 1px solid rgba(255, 69, 58, 0.22);
+  border-radius: 7px;
+  padding: 8px 10px;
   text-align: center;
   margin-top: 2px;
-  min-height: 0;
-  animation: rsFadeUp 0.24s var(--ease-spring) both;
+  animation: rsFadeUp 0.22s var(--ease-spring) both;
 }
 .auth-msg:empty {
   display: none;
 }
 
-/* ---- 3. BOTTOM DARKER FOOTER BAR ---- */
+/* ---- 3. BOTTOM DARKER UNIFI CONSOLE FOOTER BAR ---- */
 .rs-footer-bar {
   position: relative;
   z-index: 2;
@@ -473,18 +477,16 @@ body.locked-auth { overflow: hidden; }
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  background: rgba(5, 5, 8, 0.94);
-  border-top: 1px solid rgba(255, 168, 42, 0.14);
-  padding: 10px max(18px, env(safe-area-inset-right, 18px)) calc(10px + env(safe-area-inset-bottom, 0px)) max(18px, env(safe-area-inset-left, 18px));
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: #0b0c0f;
+  border-top: 1px solid #22252c;
+  padding: 10px max(20px, env(safe-area-inset-right, 20px)) calc(10px + env(safe-area-inset-bottom, 0px)) max(20px, env(safe-area-inset-left, 20px));
 }
 .rs-footer-text {
   color: #ffffff;
   font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.02em;
-  opacity: 0.95;
+  opacity: 0.94;
   white-space: nowrap;
 }
 
@@ -493,10 +495,10 @@ body.locked-auth { overflow: hidden; }
   display: flex;
   flex-direction: column;
   min-height: 100dvh;
-  animation: rsAppReveal 0.38s var(--ease-spring) both;
+  animation: rsAppReveal 0.36s var(--ease-spring) both;
 }
 @keyframes rsAppReveal {
-  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  from { opacity: 0; transform: translate3d(0, 5px, 0); }
   to   { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
@@ -506,28 +508,32 @@ body.locked-auth { overflow: hidden; }
 @media (max-width: 480px) {
   .auth-card {
     max-width: 100%;
-    border-radius: 22px;
-    padding: 28px 20px 24px;
+    border-radius: 12px;
+    padding: 26px 20px 24px;
   }
   .auth-title {
-    font-size: 22px;
+    font-size: 21px;
     margin-bottom: 20px;
   }
   .rs-field input {
     font-size: 16px; /* Prevents iOS Safari zoom on input focus */
-    min-height: 48px;
+    min-height: 46px;
   }
   .rs-login-btn {
-    min-height: 50px;
-    font-size: 16px;
+    min-height: 48px;
+    font-size: 15.5px;
   }
   .splash-logo-wrap {
-    width: 96px;
-    height: 96px;
+    width: 104px;
+    height: 104px;
+  }
+  .unifi-medallion {
+    width: 82px;
+    height: 82px;
   }
   .splash-logo {
-    width: 72px;
-    height: 72px;
+    width: 50px;
+    height: 50px;
   }
   .rs-footer-text {
     font-size: 11px;
@@ -544,7 +550,7 @@ body.locked-auth { overflow: hidden; }
     padding: 20px 22px 18px;
   }
   .auth-title {
-    font-size: 20px;
+    font-size: 19px;
     margin-bottom: 12px;
   }
   .auth-form {
@@ -562,16 +568,16 @@ body.locked-auth { overflow: hidden; }
 /* Tablets (iPad / Android tablets) */
 @media (min-width: 481px) and (max-width: 1024px) {
   .auth-card {
-    max-width: 420px;
-    padding: 38px 34px 34px;
+    max-width: 416px;
+    padding: 36px 34px 32px;
   }
   .rs-field input {
-    min-height: 48px;
-    font-size: 15.5px;
+    min-height: 46px;
+    font-size: 15px;
   }
   .rs-login-btn {
-    min-height: 50px;
-    font-size: 16px;
+    min-height: 48px;
+    font-size: 15.5px;
   }
 }
 
@@ -581,101 +587,105 @@ body.locked-auth { overflow: hidden; }
     padding: 5vh 5vw;
   }
   .splash-logo-wrap {
-    width: 156px;
-    height: 156px;
+    width: 160px;
+    height: 160px;
+  }
+  .unifi-medallion {
+    width: 126px;
+    height: 126px;
   }
   .splash-logo {
-    width: 114px;
-    height: 114px;
+    width: 78px;
+    height: 78px;
   }
   .splash-title {
-    font-size: 52px;
+    font-size: 46px;
   }
   .splash-by {
-    font-size: 17px;
+    font-size: 15.5px;
   }
   .splash-loader {
-    width: 220px;
-    height: 4px;
+    width: 210px;
+    height: 3px;
   }
   .auth-card {
-    max-width: 500px;
-    border-radius: 30px;
-    padding: 46px 42px 42px;
+    max-width: 492px;
+    border-radius: 16px;
+    padding: 44px 42px 40px;
   }
   .auth-title {
-    font-size: 34px;
-    margin-bottom: 30px;
+    font-size: 32px;
+    margin-bottom: 28px;
   }
   .auth-form {
-    gap: 22px;
+    gap: 20px;
   }
   .rs-label {
-    font-size: 18px;
-    gap: 10px;
+    font-size: 17px;
+    gap: 9px;
   }
   .rs-field-ico {
-    width: 22px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
   }
   .rs-field input {
-    min-height: 60px;
-    padding: 14px 18px;
-    border-radius: 16px;
-    font-size: 20px;
+    min-height: 58px;
+    padding: 13px 17px;
+    border-radius: 10px;
+    font-size: 19px;
   }
   .rs-field input:focus {
-    box-shadow: 0 0 0 4px rgba(255, 184, 0, 0.45);
+    box-shadow: 0 0 0 4px rgba(255, 184, 0, 0.42);
     border-color: var(--polsat-gold);
   }
   .rs-login-btn {
-    min-height: 62px;
-    border-radius: 16px;
-    font-size: 20px;
-    margin-top: 10px;
+    min-height: 58px;
+    border-radius: 10px;
+    font-size: 19px;
+    margin-top: 8px;
   }
   .rs-login-btn:focus-visible {
-    outline: 4px solid var(--polsat-gold);
+    outline: 3px solid var(--polsat-gold);
     outline-offset: 4px;
-    transform: scale(1.02);
+    transform: scale(1.015);
   }
   .auth-msg {
-    font-size: 16px;
+    font-size: 15.5px;
   }
   .rs-footer-bar {
-    padding: 16px 4vw;
+    padding: 15px 4vw;
   }
   .rs-footer-text {
-    font-size: 16px;
+    font-size: 15.5px;
   }
 }
 
 /* 4K Smart TVs / Ultra-wide Displays (>= 2560px) */
 @media (min-width: 2560px) {
   .auth-card {
-    max-width: 580px;
-    padding: 54px 50px 48px;
+    max-width: 572px;
+    padding: 52px 48px 46px;
   }
   .auth-title {
-    font-size: 40px;
+    font-size: 38px;
   }
   .rs-label {
-    font-size: 21px;
+    font-size: 20px;
   }
   .rs-field input, .rs-login-btn {
-    min-height: 70px;
-    font-size: 23px;
+    min-height: 66px;
+    font-size: 22px;
   }
   .rs-footer-text {
-    font-size: 19px;
+    font-size: 18px;
   }
 }
 
 /* Reduced Motion Accessibility */
 @media (prefers-reduced-motion: reduce) {
-  .auth-orb,
-  .splash-logo,
-  .splash-ring,
+  .unifi-halo,
+  .unifi-arc-spin,
+  .unifi-medallion,
   .splash-brand,
   .splash-loader,
   .splash-loader-bar,
@@ -1432,4 +1442,808 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; }
   height: 64px;
   object-fit: cover;
   border-radius: 6px;
+}
+
+
+/* ============================================================================
+   UNIFI DARK MODE — FIRST-BOOT SETUP WIZARD (OOBE), SUPPORTED DEVICES MODAL,
+   FROSTED MILKY-GLASS GLOWING BUBBLES PROVISIONING & ADMIN DANGER ZONE
+   ============================================================================ */
+
+/* Auth gate stage visibility for OOBE & Provisioning */
+.auth-gate.auth-stage-oobe .auth-splash,
+.auth-gate.auth-stage-provision .auth-splash,
+.auth-gate.auth-stage-oobe .auth-card,
+.auth-gate.auth-stage-provision .auth-card {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(0, -10px, 0) scale(0.97);
+}
+
+.oobe-card {
+  grid-area: 1 / 1;
+  position: relative;
+  width: 100%;
+  max-width: 560px;
+  background: #1b1d21;
+  border: 1px solid #2b2e36;
+  border-radius: 14px;
+  padding: 28px 30px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.58),
+    0 1px 0 rgba(255, 255, 255, 0.05) inset;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(0, 16px, 0) scale(0.975);
+  transition:
+    opacity 0.42s var(--ease-spring),
+    transform 0.48s var(--ease-spring),
+    visibility 0s linear 0.42s;
+  overflow: hidden;
+}
+.oobe-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent 4%, var(--mandarin) 36%, var(--polsat-gold) 52%, var(--polsat-ember) 68%, transparent 96%);
+  opacity: 0.92;
+  pointer-events: none;
+}
+.auth-gate.auth-stage-oobe .oobe-card {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    opacity 0.42s var(--ease-spring) 0.1s,
+    transform 0.48s var(--ease-spring) 0.1s,
+    visibility 0s linear 0s;
+}
+
+.oobe-head {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #262930;
+}
+.oobe-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.oobe-mini-logo {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+}
+.oobe-head-title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: #f7f8fa;
+}
+
+.oobe-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.oobe-step-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #7c8290;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: color 0.2s ease;
+}
+.oobe-step-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #131418;
+  border: 1px solid #2f333d;
+  color: #8b91a0;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  transition: all 0.22s var(--ease-spring);
+}
+.oobe-step-dot.active {
+  color: #ffffff;
+}
+.oobe-step-dot.active .oobe-step-num {
+  background: var(--mandarin);
+  border-color: var(--polsat-gold);
+  color: #ffffff;
+  box-shadow: 0 0 0 3px rgba(255, 140, 0, 0.2);
+}
+.oobe-step-dot.done {
+  color: #cfd3dc;
+}
+.oobe-step-dot.done .oobe-step-num {
+  background: rgba(48, 209, 88, 0.16);
+  border-color: rgba(48, 209, 88, 0.55);
+  color: var(--green);
+}
+.oobe-step-line {
+  width: 28px;
+  height: 1px;
+  background: #2c2f38;
+}
+
+.oobe-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  animation: rsFadeUp 0.34s var(--ease-spring) both;
+}
+.oobe-pane-title {
+  font-size: 19px;
+  font-weight: 600;
+  color: #f7f8fa;
+  text-align: center;
+  letter-spacing: -0.015em;
+  margin-bottom: 2px;
+}
+
+/* Step 1: Searching for Radio Hardware */
+.oobe-search-box,
+.oobe-found-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 18px;
+  padding: 14px 4px 4px;
+}
+.oobe-loader-ring {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  display: grid;
+  place-items: center;
+}
+.oobe-loader-ico {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  background: #14161a;
+  border: 1px solid #282c34;
+  color: var(--mandarin);
+  display: grid;
+  place-items: center;
+}
+.oobe-search-title {
+  font-size: 17px;
+  font-weight: 600;
+  color: #f3f4f7;
+  letter-spacing: -0.01em;
+}
+.oobe-link-btn {
+  background: rgba(255, 140, 0, 0.08);
+  border: 1px solid rgba(255, 140, 0, 0.28);
+  color: var(--polsat-gold);
+  border-radius: 7px;
+  padding: 7px 13px;
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.oobe-link-btn:hover {
+  background: rgba(255, 140, 0, 0.16);
+  border-color: var(--mandarin);
+  color: #ffffff;
+}
+
+.oobe-found-badge {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: rgba(48, 209, 88, 0.14);
+  border: 1px solid rgba(48, 209, 88, 0.45);
+  color: var(--green);
+  display: grid;
+  place-items: center;
+  animation: unifiMedallionIn 0.45s var(--ease-spring) both;
+}
+.oobe-found-badge .ico {
+  width: 24px;
+  height: 24px;
+}
+.oobe-found-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: #f7f8fa;
+}
+.oobe-dev-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+  background: #131418;
+  border: 1px solid #2d313a;
+  border-radius: 10px;
+  padding: 13px 16px;
+}
+.oobe-dev-ico {
+  color: var(--mandarin);
+  flex-shrink: 0;
+}
+.oobe-dev-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.oobe-dev-meta strong {
+  font-size: 14px;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oobe-dev-meta span {
+  font-size: 12px;
+  color: #9ba1ae;
+}
+
+/* OOBE Buttons */
+.oobe-actions {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+.oobe-actions-end {
+  justify-content: space-between;
+}
+.oobe-btn-inline {
+  width: auto;
+  min-width: 132px;
+  margin-top: 0;
+  padding: 10px 22px;
+}
+.oobe-sec-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 9px 16px;
+  border-radius: 8px;
+  background: #14161a;
+  border: 1px solid #2e323b;
+  color: #d5d9e2;
+  font-family: var(--sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.oobe-sec-btn:hover {
+  background: #21242b;
+  border-color: #3f4552;
+  color: #ffffff;
+}
+.oobe-btn-xs {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 12px;
+}
+
+/* Step 3: UniFi Interactive Map Picker */
+.oobe-map-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.oobe-map-box {
+  width: 100%;
+  height: 250px;
+  border-radius: 10px;
+  border: 1px solid #2d313a;
+  background: #101216;
+  overflow: hidden;
+  z-index: 1;
+}
+.oobe-map-box .leaflet-tile-pane {
+  filter: brightness(0.84) contrast(1.08) saturate(0.88);
+}
+.oobe-qth-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.oobe-coords-pill {
+  flex: 1 1 220px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #131418;
+  border: 1px solid #2b2e36;
+  font-size: 12px;
+  color: #d4d7df;
+}
+.oobe-coords-pill .ico {
+  color: var(--mandarin);
+}
+.oobe-qth-input {
+  flex: 1 1 160px;
+  min-height: 38px;
+  padding: 8px 12px !important;
+  border-radius: 8px !important;
+  background: #131418 !important;
+  border: 1px solid #2e3139 !important;
+  color: #f7f8fa !important;
+  font-size: 13px !important;
+}
+.oobe-qth-input:focus {
+  border-color: var(--mandarin) !important;
+  box-shadow: 0 0 0 3px rgba(255, 140, 0, 0.16);
+}
+
+/* ---- SUPPORTED DEVICES & DANGER CONFIRMATION MODAL FRAMES (UniFi Style) ---- */
+.oobe-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  background: rgba(7, 8, 10, 0.76);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  animation: rsFadeIn 0.2s ease both;
+}
+@keyframes rsFadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+.oobe-modal-frame {
+  width: 100%;
+  max-width: 480px;
+  background: #1b1d21;
+  border: 1px solid #2f333c;
+  border-radius: 14px;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+  animation: rsFadeUp 0.28s var(--ease-spring) both;
+}
+.oobe-modal-danger {
+  border-color: rgba(255, 69, 58, 0.42);
+}
+.oobe-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid #262930;
+}
+.oobe-modal-head h3 {
+  font-size: 15px;
+  font-weight: 600;
+  color: #f7f8fa;
+}
+.oobe-icon-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid #2e323c;
+  background: #14161a;
+  color: #a6acb9;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.oobe-icon-close:hover {
+  background: #242730;
+  color: #ffffff;
+}
+.oobe-modal-body {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sup-dev-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.sup-dev-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: #131418;
+  border: 1px solid #272a32;
+  border-radius: 8px;
+  padding: 10px 13px;
+}
+.sup-dev-list strong {
+  font-size: 13.5px;
+  color: #ffffff;
+}
+.sup-dev-list span {
+  font-size: 12px;
+  color: #9ba1ae;
+}
+.sup-dev-note {
+  font-size: 12px;
+  color: #aeb4c0;
+  background: rgba(255, 140, 0, 0.08);
+  border: 1px solid rgba(255, 140, 0, 0.22);
+  border-radius: 8px;
+  padding: 9px 12px;
+}
+.oobe-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid #262930;
+  background: #16181c;
+}
+
+/* ============================================================================
+   FULL-SCREEN FROSTED MILKY-GLASS GLOWING BUBBLES PROVISIONING SCREEN
+   ============================================================================ */
+.provision-screen {
+  position: fixed;
+  inset: 0 0 38px 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #0e1014;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.45s var(--ease-smooth), visibility 0s linear 0.45s;
+}
+.auth-gate.auth-stage-provision .provision-screen {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 0.45s var(--ease-smooth), visibility 0s linear 0s;
+}
+.auth-gate.auth-stage-provision .rs-footer-bar {
+  z-index: 20;
+}
+
+/* Glowing floating Mandarin / Polsat luminous bubbles BEHIND the frosted milky glass */
+.prov-bubbles {
+  position: absolute;
+  inset: -12%;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+.prov-bubble {
+  position: absolute;
+  border-radius: 50%;
+  will-change: transform, opacity;
+  filter: blur(8px);
+}
+.pb-1 {
+  width: min(44vw, 440px);
+  height: min(44vw, 440px);
+  top: 8%;
+  left: 10%;
+  background: radial-gradient(circle at 38% 35%, rgba(255, 214, 102, 0.92) 0%, rgba(255, 140, 0, 0.72) 45%, rgba(255, 90, 0, 0) 76%);
+  animation: provFloat1 11s ease-in-out infinite alternate;
+}
+.pb-2 {
+  width: min(50vw, 500px);
+  height: min(50vw, 500px);
+  bottom: 4%;
+  right: 8%;
+  background: radial-gradient(circle at 42% 38%, rgba(255, 184, 0, 0.88) 0%, rgba(255, 108, 0, 0.65) 48%, rgba(255, 72, 0, 0) 76%);
+  animation: provFloat2 13s ease-in-out infinite alternate;
+}
+.pb-3 {
+  width: min(36vw, 360px);
+  height: min(36vw, 360px);
+  top: 46%;
+  left: 52%;
+  background: radial-gradient(circle at 50% 45%, rgba(255, 232, 178, 0.72) 0%, rgba(255, 152, 24, 0.52) 44%, rgba(255, 98, 0, 0) 75%);
+  animation: provFloat3 9.5s ease-in-out infinite alternate;
+}
+.pb-4 {
+  width: min(32vw, 320px);
+  height: min(32vw, 320px);
+  top: 14%;
+  right: 18%;
+  background: radial-gradient(circle at 40% 40%, rgba(255, 118, 20, 0.82) 0%, rgba(255, 74, 0, 0.45) 50%, rgba(255, 60, 0, 0) 76%);
+  animation: provFloat4 12s ease-in-out infinite alternate;
+}
+.pb-5 {
+  width: min(38vw, 380px);
+  height: min(38vw, 380px);
+  bottom: 14%;
+  left: 16%;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 198, 66, 0.78) 0%, rgba(255, 128, 0, 0.48) 46%, rgba(255, 90, 0, 0) 75%);
+  animation: provFloat5 14s ease-in-out infinite alternate;
+}
+.pb-6 {
+  width: min(26vw, 260px);
+  height: min(26vw, 260px);
+  top: 56%;
+  left: 26%;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 244, 214, 0.65) 0%, rgba(255, 176, 32, 0.45) 45%, rgba(255, 120, 0, 0) 75%);
+  animation: provFloat6 8.5s ease-in-out infinite alternate;
+}
+
+@keyframes provFloat1 {
+  0%   { transform: translate3d(-4%, -6%, 0) scale(0.92); opacity: 0.78; }
+  50%  { transform: translate3d(18%, 14%, 0) scale(1.08); opacity: 0.96; }
+  100% { transform: translate3d(32%, -4%, 0) scale(0.98); opacity: 0.82; }
+}
+@keyframes provFloat2 {
+  0%   { transform: translate3d(6%, 8%, 0) scale(0.95); opacity: 0.76; }
+  50%  { transform: translate3d(-20%, -14%, 0) scale(1.1); opacity: 0.95; }
+  100% { transform: translate3d(-30%, 6%, 0) scale(0.96); opacity: 0.8; }
+}
+@keyframes provFloat3 {
+  0%   { transform: translate3d(-18%, -10%, 0) scale(0.88); opacity: 0.7; }
+  100% { transform: translate3d(16%, -24%, 0) scale(1.14); opacity: 0.94; }
+}
+@keyframes provFloat4 {
+  0%   { transform: translate3d(0, 0, 0) scale(0.9); opacity: 0.74; }
+  100% { transform: translate3d(-26%, 24%, 0) scale(1.12); opacity: 0.92; }
+}
+@keyframes provFloat5 {
+  0%   { transform: translate3d(-6%, 10%, 0) scale(0.94); opacity: 0.72; }
+  100% { transform: translate3d(24%, -18%, 0) scale(1.08); opacity: 0.94; }
+}
+@keyframes provFloat6 {
+  0%   { transform: translate3d(0, 0, 0) scale(0.85); opacity: 0.65; }
+  100% { transform: translate3d(22%, -26%, 0) scale(1.15); opacity: 0.92; }
+}
+
+/* Frosted Milky-Glass Layer over the glowing floating bubbles */
+.prov-frosted-glass {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: linear-gradient(
+    145deg,
+    rgba(225, 230, 240, 0.11) 0%,
+    rgba(20, 22, 28, 0.56) 46%,
+    rgba(16, 18, 22, 0.66) 72%,
+    rgba(235, 225, 210, 0.09) 100%
+  );
+  backdrop-filter: blur(52px) saturate(165%);
+  -webkit-backdrop-filter: blur(52px) saturate(165%);
+  box-shadow: inset 0 0 120px rgba(255, 248, 238, 0.06);
+  pointer-events: none;
+}
+
+.prov-center {
+  position: relative;
+  z-index: 3;
+  width: min(92vw, 460px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 16px;
+  padding: 36px 28px;
+  border-radius: 18px;
+  background: rgba(24, 26, 31, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+.prov-title {
+  font-size: clamp(22px, 3.6vw, 28px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+.prov-step-msg {
+  font-size: 13.5px;
+  color: #e4e7ee;
+  min-height: 20px;
+  line-height: 1.45;
+}
+.prov-progress-track {
+  width: 100%;
+  max-width: 320px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.prov-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--polsat-ember) 0%, var(--mandarin) 55%, var(--polsat-gold) 100%);
+  transition: width 0.45s var(--ease-spring);
+}
+.prov-counters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+.prov-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(14, 15, 19, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #d6dae4;
+  font-size: 12px;
+}
+.prov-pill strong {
+  color: var(--polsat-gold);
+  margin-left: 3px;
+}
+
+/* ============================================================================
+   ADMIN DANGER ZONE (SETTINGS)
+   ============================================================================ */
+.danger-zone-card {
+  border-color: rgba(255, 69, 58, 0.36) !important;
+  background: linear-gradient(180deg, rgba(255, 69, 58, 0.055) 0%, var(--surface) 100%) !important;
+}
+.danger-zone-title {
+  color: #ff6b63 !important;
+}
+.pill-danger {
+  background: rgba(255, 69, 58, 0.14);
+  border-color: rgba(255, 69, 58, 0.34);
+  color: #ff7b74;
+}
+.danger-zone-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.danger-zone-desc {
+  flex: 1 1 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.danger-zone-desc strong {
+  font-size: 13.5px;
+  color: #ffffff;
+}
+.danger-zone-desc p {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+.btn-danger-solid {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 9px 18px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 120, 112, 0.35);
+  background: linear-gradient(180deg, #ef443b 0%, #c92a22 100%);
+  color: #ffffff;
+  font-family: var(--sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(217, 45, 32, 0.28);
+  transition: filter 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+  white-space: nowrap;
+}
+.btn-danger-solid:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow: 0 6px 18px rgba(239, 68, 59, 0.4);
+}
+.btn-danger-solid:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.btn-danger-solid:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.reconf-warn-lead {
+  font-size: 14px;
+  color: #ffffff;
+  font-weight: 500;
+}
+.reconf-warn-sub {
+  font-size: 13px;
+  color: #ffb4ae;
+}
+.reconf-warn-list {
+  margin-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: #cfd3dc;
+}
+
+/* Responsive adjustments for OOBE & Provisioning on Phones & Smart TVs */
+@media (max-width: 480px) {
+  .oobe-card {
+    padding: 22px 18px 20px;
+  }
+  .oobe-step-lbl {
+    display: none;
+  }
+  .oobe-map-box {
+    height: 210px;
+  }
+  .oobe-actions {
+    flex-wrap: wrap;
+  }
+  .oobe-btn-inline {
+    flex: 1;
+  }
+  .prov-center {
+    padding: 28px 20px;
+  }
+}
+
+@media (min-width: 1920px) {
+  .oobe-card {
+    max-width: 680px;
+    padding: 38px 40px 34px;
+  }
+  .oobe-head-title {
+    font-size: 21px;
+  }
+  .oobe-search-title,
+  .oobe-found-title,
+  .oobe-pane-title {
+    font-size: 24px;
+  }
+  .oobe-map-box {
+    height: 320px;
+  }
+  .prov-center {
+    width: 580px;
+    padding: 46px 38px;
+  }
+  .prov-title {
+    font-size: 36px;
+  }
+  .prov-step-msg {
+    font-size: 17px;
+  }
+  .provision-screen {
+    inset: 0 0 54px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prov-bubble {
+    animation: none !important;
+  }
 }

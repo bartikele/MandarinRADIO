@@ -473,6 +473,7 @@ async fn main() -> Result<()> {
         logos,
         map_store,
         sstv_gallery: Arc::new(RwLock::new(Vec::new())),
+        provision_state: Arc::new(RwLock::new(web::ProvisionState::default())),
         receiver_state,
         receiver_dirty,
         next_client_id,
