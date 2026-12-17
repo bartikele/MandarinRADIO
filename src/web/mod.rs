@@ -6,7 +6,7 @@ use axum::{
     },
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
@@ -43,7 +43,7 @@ use crate::dsp::{
 use crate::logos::StationLogoManager;
 use crate::map::MapStore;
 use crate::presets::{PredefinedChannel, PresetStore};
-use crate::recorder::{slice_wav_fragment, RecorderManager};
+use crate::recorder::{stitch_entry_mp3, RecorderManager};
 use crate::scanner::{
     build_ensemble_from_dabradio, lookup_dab_channel, probe_dab_ensemble_metadata, scan_dab_band,
     scan_fm_band, BroadcastStore, DAB_CHANNELS,
@@ -55,10 +55,10 @@ use crate::sdr::{
 };
 use crate::sysmon::SystemMetrics;
 
-const INDEX_HTML: &str = include_str!("static/index.html");
-const STYLE_CSS: &str = include_str!("static/style.css");
-const APP_JS: &str = include_str!("static/app.js");
-const WORKLET_JS: &str = include_str!("static/audio-worklet.js");
+mod web_assets {
+    include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
+}
+
 const LOGO_PNG: &[u8] = include_bytes!("static/logo.png");
 
 pub const AUDIO_FRAME_TAG: u8 = 0x02;
@@ -407,59 +407,140 @@ fn extract_token(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-async fn serve_index() -> Html<&'static str> {
-    Html(INDEX_HTML)
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("gzip"))
+        .unwrap_or(false)
 }
 
-async fn serve_css() -> Response {
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE_CSS).into_response()
+fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            s.split(',')
+                .any(|part| part.trim() == etag || part.trim() == "*")
+        })
+        .unwrap_or(false)
 }
 
-async fn serve_js() -> Response {
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
-        APP_JS,
+fn serve_precompressed_asset(
+    headers: &HeaderMap,
+    raw: &'static [u8],
+    gz: &'static [u8],
+    content_type: &'static str,
+    etag: &'static str,
+    cache_control: &'static str,
+    preload_link: Option<&'static str>,
+) -> Response {
+    if etag_matches(headers, etag) {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        resp.headers_mut()
+            .insert(header::ETAG, HeaderValue::from_static(etag));
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
+        resp.headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        return resp;
+    }
+
+    let use_gz = accepts_gzip(headers);
+    let body: &'static [u8] = if use_gz { gz } else { raw };
+    let mut resp = (StatusCode::OK, body).into_response();
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    h.insert(header::ETAG, HeaderValue::from_static(etag));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
+    h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if use_gz {
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    if let Some(link) = preload_link {
+        h.insert(header::LINK, HeaderValue::from_static(link));
+    }
+    resp
+}
+
+async fn serve_index(headers: HeaderMap) -> Response {
+    serve_precompressed_asset(
+        &headers,
+        web_assets::INDEX_HTML_RAW,
+        web_assets::INDEX_HTML_GZ,
+        "text/html; charset=utf-8",
+        web_assets::INDEX_HTML_ETAG,
+        "public, no-cache",
+        Some("</style.css>; rel=preload; as=style, </app.js>; rel=preload; as=script"),
     )
-        .into_response()
 }
 
-async fn serve_worklet() -> Response {
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
-        WORKLET_JS,
+async fn serve_css(headers: HeaderMap) -> Response {
+    serve_precompressed_asset(
+        &headers,
+        web_assets::STYLE_CSS_RAW,
+        web_assets::STYLE_CSS_GZ,
+        "text/css; charset=utf-8",
+        web_assets::STYLE_CSS_ETAG,
+        "public, max-age=3600, stale-while-revalidate=86400",
+        None,
     )
-        .into_response()
+}
+
+async fn serve_js(headers: HeaderMap) -> Response {
+    serve_precompressed_asset(
+        &headers,
+        web_assets::APP_JS_RAW,
+        web_assets::APP_JS_GZ,
+        "application/javascript; charset=utf-8",
+        web_assets::APP_JS_ETAG,
+        "public, max-age=3600, stale-while-revalidate=86400",
+        None,
+    )
+}
+
+async fn serve_worklet(headers: HeaderMap) -> Response {
+    serve_precompressed_asset(
+        &headers,
+        web_assets::WORKLET_JS_RAW,
+        web_assets::WORKLET_JS_GZ,
+        "application/javascript; charset=utf-8",
+        web_assets::WORKLET_JS_ETAG,
+        "public, max-age=86400",
+        None,
+    )
 }
 
 async fn serve_manifest() -> Response {
-    let manifest = r##"{
-  "name": "RadioServer",
-  "short_name": "RadioServer",
-  "description": "RadioServer by Mandarin — WebSDR Receiver for RTL-SDR Blog V3 & V4",
-  "start_url": "/",
-  "display": "standalone",
-  "background_color": "#050507",
-  "theme_color": "#09090d",
-  "icons": [
-    { "src": "/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
-  ]
-}"##;
+    let manifest = r##"{"name":"RadioServer","short_name":"RadioServer","description":"RadioServer by Mandarin — WebSDR Receiver for RTL-SDR Blog V3 & V4","start_url":"/","display":"standalone","background_color":"#050507","theme_color":"#09090d","icons":[{"src":"/logo.png","sizes":"256x256","type":"image/png","purpose":"any"}]}"##;
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
         manifest,
     )
         .into_response()
 }
 
-async fn serve_logo_png() -> Response {
+async fn serve_logo_png(headers: HeaderMap) -> Response {
+    if etag_matches(&headers, web_assets::LOGO_PNG_ETAG) {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        resp.headers_mut()
+            .insert(header::ETAG, HeaderValue::from_static(web_assets::LOGO_PNG_ETAG));
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=604800, immutable"),
+        );
+        return resp;
+    }
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "image/png"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
+            (header::ETAG, web_assets::LOGO_PNG_ETAG),
+            (header::CACHE_CONTROL, "public, max-age=604800, immutable"),
         ],
         LOGO_PNG,
     )
@@ -2872,7 +2953,7 @@ async fn api_recordings_del_segment(
     };
     match state
         .recorder
-        .delete_segment(&user.username, &id, user.role == UserRole::Admin)
+        .delete_recording(&user.username, &id, user.role == UserRole::Admin)
     {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => (
@@ -2883,39 +2964,79 @@ async fn api_recordings_del_segment(
     }
 }
 
+#[derive(Deserialize)]
+struct ReplayAudioQuery {
+    token: Option<String>,
+}
+
 async fn api_replay_audio(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(q): Query<ReplayAudioQuery>,
 ) -> Response {
-    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+    let tok = extract_token(&headers).or(q.token);
+    let Some(user) = tok.and_then(|t| state.auth.session_user(&t)) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Some((_seg, path)) =
+    let Some(entry) =
         state
             .recorder
-            .get_segment_for_user(&user.username, &id, user.role == UserRole::Admin)
+            .get_entry_for_user(&user.username, &id, user.role == UserRole::Admin)
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match std::fs::read(&path) {
-        Ok(bytes) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "audio/wav"),
-                (header::ACCEPT_RANGES, "bytes"),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    let Ok(bytes) = stitch_entry_mp3(&entry, None, None) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let total = bytes.len();
+    if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some(spec) = range_hdr.strip_prefix("bytes=") {
+            let mut parts = spec.split('-');
+            let start = parts
+                .next()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            let end = parts
+                .next()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .map(|e| e.min(total.saturating_sub(1)))
+                .unwrap_or_else(|| total.saturating_sub(1));
+            if start <= end && start < total {
+                let slice = bytes[start..=end].to_vec();
+                let cr = format!("bytes {}-{}/{}", start, end, total);
+                let mut resp = (
+                    StatusCode::PARTIAL_CONTENT,
+                    [
+                        (header::CONTENT_TYPE, "audio/mpeg"),
+                        (header::ACCEPT_RANGES, "bytes"),
+                    ],
+                    slice,
+                )
+                    .into_response();
+                if let Ok(hv) = HeaderValue::from_str(&cr) {
+                    resp.headers_mut().insert(header::CONTENT_RANGE, hv);
+                }
+                return resp;
+            }
+        }
     }
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "audio/mpeg"),
+            (header::ACCEPT_RANGES, "bytes"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
 struct DownloadFragQuery {
     start_s: Option<f64>,
     end_s: Option<f64>,
+    token: Option<String>,
 }
 
 async fn api_replay_download(
@@ -2924,28 +3045,29 @@ async fn api_replay_download(
     Path(id): Path<String>,
     Query(q): Query<DownloadFragQuery>,
 ) -> Response {
-    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+    let tok = extract_token(&headers).or(q.token);
+    let Some(user) = tok.and_then(|t| state.auth.session_user(&t)) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Some((seg, path)) =
+    let Some(entry) =
         state
             .recorder
-            .get_segment_for_user(&user.username, &id, user.role == UserRole::Admin)
+            .get_entry_for_user(&user.username, &id, user.role == UserRole::Admin)
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match slice_wav_fragment(&path, q.start_s, q.end_s) {
-        Ok(wav) => {
-            let safe_name: String = seg
+    match stitch_entry_mp3(&entry, q.start_s, q.end_s) {
+        Ok(mp3) => {
+            let safe_name: String = entry
                 .channel_name
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
                 .collect();
             let disp = format!(
-                "attachment; filename=\"radioserver_{}_{}.wav\"",
-                safe_name, seg.started_at
+                "attachment; filename=\"radioserver_{}_{}.mp3\"",
+                safe_name, entry.started_at
             );
-            let mut resp = (StatusCode::OK, [(header::CONTENT_TYPE, "audio/wav")], wav).into_response();
+            let mut resp = (StatusCode::OK, [(header::CONTENT_TYPE, "audio/mpeg")], mp3).into_response();
             if let Ok(hv) = HeaderValue::from_str(&disp) {
                 resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
             }
@@ -3107,5 +3229,30 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
             "message": "Automatyczna aktualizacja APT jest dostępna na Raspberry Pi (Linux). Na Windows pobierz nową wersję z GitHub Releases.",
         }))
         .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::web_assets;
+
+    #[test]
+    fn test_web_assets_minified_and_precompressed() {
+        for (name, raw, gz, etag) in [
+            ("index.html", web_assets::INDEX_HTML_RAW, web_assets::INDEX_HTML_GZ, web_assets::INDEX_HTML_ETAG),
+            ("style.css", web_assets::STYLE_CSS_RAW, web_assets::STYLE_CSS_GZ, web_assets::STYLE_CSS_ETAG),
+            ("app.js", web_assets::APP_JS_RAW, web_assets::APP_JS_GZ, web_assets::APP_JS_ETAG),
+            ("audio-worklet.js", web_assets::WORKLET_JS_RAW, web_assets::WORKLET_JS_GZ, web_assets::WORKLET_JS_ETAG),
+        ] {
+            assert!(!raw.is_empty(), "{name} raw must not be empty");
+            assert!(gz.len() >= 18 && gz[0] == 0x1F && gz[1] == 0x8B, "{name} must have valid GZIP magic");
+            assert!(
+                gz.len() < raw.len(),
+                "{name} gzipped ({}) must be smaller than raw ({})",
+                gz.len(),
+                raw.len()
+            );
+            assert!(etag.starts_with("\"rs-") && etag.ends_with('"'), "{name} invalid ETag: {etag}");
+        }
     }
 }

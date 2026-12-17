@@ -66,6 +66,15 @@
     lastFftMaxDb: -5,
     wfFrameCount: 0,
     wfFps: 0,
+    lastWfDrawTs: 0,
+    lastRulerKey: '',
+    slowLinkMinFrameMs: (() => {
+      const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      if (!conn) return 0;
+      if (conn.saveData || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g') return 120;
+      if (conn.effectiveType === '3g') return 66;
+      return 0;
+    })(),
     wizardShownOnce: false,
     cpuHist: [],
     ramHist: [],
@@ -136,9 +145,14 @@
   };
 
   function setFooterVersion(version) {
+    if (!version) return;
     const el = $('rs-footer-ver');
-    if (el && version) {
-      el.textContent = `RadioServer V${version} - by Mandarin\u00A9`;
+    if (el) {
+      el.innerHTML = `RadioServer V${escapeHtml(version)} - by Mandarin<sup>&copy;</sup> 2026`;
+    }
+    const sideVer = $('set-sidebar-ver');
+    if (sideVer) {
+      sideVer.textContent = `v${version}`;
     }
   }
 
@@ -199,9 +213,37 @@
     if (pan) oobe.map.setView([lat, lon], Math.max(oobe.map.getZoom(), 10));
   }
 
+  let leafletLoadPromise = null;
+  function ensureLeafletLoaded() {
+    if (window.L) return Promise.resolve(true);
+    if (leafletLoadPromise) return leafletLoadPromise;
+    leafletLoadPromise = new Promise((resolve) => {
+      if (!document.querySelector('link[data-leaflet-css]')) {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+        link.crossOrigin = '';
+        link.setAttribute('data-leaflet-css', '1');
+        document.head.appendChild(link);
+      }
+      const script = document.createElement('script');
+      script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+      script.crossOrigin = '';
+      script.async = true;
+      script.onload = () => resolve(!!window.L);
+      script.onerror = () => resolve(false);
+      document.head.appendChild(script);
+    });
+    return leafletLoadPromise;
+  }
+
   function ensureOobeMapInit() {
     const box = $('oobe-map');
-    if (!box || !window.L) return;
+    if (!box) return;
+    if (!window.L) {
+      ensureLeafletLoaded().then((ok) => { if (ok) ensureOobeMapInit(); });
+      return;
+    }
     if (!oobe.map) {
       const map = L.map(box, { zoomControl: true, attributionControl: true }).setView([52.069, 19.480], 6);
       L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -210,6 +252,7 @@
       }).addTo(map);
       map.on('click', (e) => placeOobeMarker(e.latlng.lat, e.latlng.lng, false));
       oobe.map = map;
+      if (oobe.lat != null && oobe.lon != null) placeOobeMarker(oobe.lat, oobe.lon, true);
     }
     setTimeout(() => { if (oobe.map) oobe.map.invalidateSize(); }, 180);
   }
@@ -1497,6 +1540,17 @@
   function ensureMapInit() {
     const container = $('rf-map-container');
     if (!container) return;
+    if (!window.L && !state.leafletMap) {
+      ensureLeafletLoaded().then((ok) => {
+        if (ok) {
+          ensureMapInit();
+          if (typeof renderMapStations === 'function') renderMapStations();
+        } else if ($('rf-map-fallback')) {
+          $('rf-map-fallback').classList.remove('hidden');
+        }
+      });
+      return;
+    }
     if (window.L && !state.leafletMap) {
       const lat = state.mapQth.lat ?? 52.23;
       const lon = state.mapQth.lon ?? 19.0;
@@ -1801,10 +1855,18 @@
     state.lastFftMaxDb = maxDb;
     state.wfFrameCount++;
 
-    if (state.activeView === 'sdr') {
-      drawSpectrum(bins, fftSize, minDb, maxDb);
-      drawWaterfallRow(bins, fftSize, minDb, maxDb);
-      drawRuler();
+    if (state.activeView === 'sdr' && !document.hidden) {
+      const nowPerf = performance.now();
+      if (!state.slowLinkMinFrameMs || (nowPerf - state.lastWfDrawTs) >= state.slowLinkMinFrameMs) {
+        state.lastWfDrawTs = nowPerf;
+        drawSpectrum(bins, fftSize, minDb, maxDb);
+        drawWaterfallRow(bins, fftSize, minDb, maxDb);
+        const rKey = `${state.centerFreqHz}|${state.sampleRate}|${state.zoom}|${state.panOffsetHz}|${specCanvas.width}`;
+        if (rKey !== state.lastRulerKey) {
+          state.lastRulerKey = rKey;
+          drawRuler();
+        }
+      }
     }
   }
 
@@ -3556,13 +3618,16 @@
   }
 
   // ---- Account: Change Username, Change Password & Logout ----
-  $('btn-do-logout').onclick = async () => {
+  async function performLogout() {
     await apiFetch('/api/auth/logout', { method: 'POST' });
     state.authToken = '';
     localStorage.removeItem('mandarinsdr_token');
     localStorage.removeItem('rustsdr_token');
     showAuthGate('Wylogowano.');
-  };
+  }
+  $('btn-do-logout').onclick = performLogout;
+  if ($('btn-set-sidebar-logout')) $('btn-set-sidebar-logout').onclick = performLogout;
+  if ($('btn-set-back-radio')) $('btn-set-back-radio').onclick = () => switchView('radio');
 
   if ($('btn-change-username')) {
     $('btn-change-username').onclick = async () => {
@@ -4359,7 +4424,7 @@
       if ($('unifi-nav-recording')) $('unifi-nav-recording').classList.toggle('hidden', !data.enabled && !(state.user && state.user.role === 'admin'));
 
       renderRecordingSchedules(data.schedules || []);
-      renderReplayView(data.segments || []);
+      renderReplayView(data.recordings || []);
       renderUserChannelsCard();
     } catch (_) { }
   }
@@ -4570,93 +4635,149 @@
 
   function formatSecClock(sec) {
     const s = Math.max(0, Math.floor(sec || 0));
-    const m = Math.floor(s / 60), r = s % 60;
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    if (h > 0) return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
     return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
   }
 
-  function renderReplayView(segments) {
+  function formatSizeMb(bytes) {
+    const mb = (bytes || 0) / (1024 * 1024);
+    if (mb < 0.1) return `${Math.max(1, Math.round((bytes || 0) / 1024))} KB`;
+    return `${mb.toFixed(1)} MB`;
+  }
+
+  function formatHm(tsSec) {
+    const d = new Date(tsSec * 1000);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function formatHms(tsSec) {
+    const d = new Date(tsSec * 1000);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  }
+
+  function getEntryWindowBounds(entry) {
+    const t0 = entry.window_start_ts || entry.started_at || 0;
+    const rawEnd = entry.window_end_ts || entry.ended_at || (t0 + 60);
+    const t1 = Math.max(t0 + 60, rawEnd);
+    return { t0, t1, span: t1 - t0 };
+  }
+
+  function buildReplayTimelineBlocksHtml(entry) {
+    const { t0, span } = getEntryWindowBounds(entry);
+    const clips = (entry.clips && entry.clips.length) ? entry.clips : [{
+      started_at: entry.started_at,
+      ended_at: entry.ended_at,
+      duration_secs: entry.duration_secs,
+      stitched_offset_secs: 0,
+    }];
+    return clips.map((c, idx) => {
+      const dur = Math.max(c.duration_secs || 0, (c.ended_at || 0) - (c.started_at || 0), 1);
+      const leftPct = Math.max(0, Math.min(99.2, ((c.started_at - t0) / span) * 100));
+      const widthPct = Math.max(0.85, Math.min(100 - leftPct, (dur / span) * 100));
+      const tip = `${formatHms(c.started_at)} → ${formatHms(c.ended_at || (c.started_at + Math.round(dur)))} (${formatSecClock(c.duration_secs)})`;
+      return `<span class="replay-tl-seg ${entry.continuous_fm ? 'is-fm' : ''}" data-clip-idx="${idx}" style="left:${leftPct.toFixed(3)}%;width:${widthPct.toFixed(3)}%" title="${escapeHtml(tip)}"></span>`;
+    }).join('');
+  }
+
+  function buildReplayHourTicksHtml(entry) {
+    const { t0, t1, span } = getEntryWindowBounds(entry);
+    const hoursSpan = span / 3600;
+    const stepHours = hoursSpan > 16 ? 4 : hoursSpan > 10 ? 3 : hoursSpan > 5 ? 2 : 1;
+    const ticks = [];
+
+    // Always place start & end edge markers
+    ticks.push({ pct: 0, label: formatHm(t0), cls: 'is-edge-left' });
+
+    // Whole-hour ticks strictly inside (t0, t1) with safe margin from edges
+    const firstHour = Math.ceil(t0 / 3600) * 3600;
+    for (let ts = firstHour; ts < t1; ts += stepHours * 3600) {
+      const pct = ((ts - t0) / span) * 100;
+      if (pct >= 8 && pct <= 92) {
+        ticks.push({ pct, label: formatHm(ts), cls: '' });
+      }
+    }
+
+    ticks.push({ pct: 100, label: formatHm(t1), cls: 'is-edge-right' });
+    return ticks.map((t) =>
+      `<span class="replay-hour-tick ${t.cls}" style="left:${t.pct.toFixed(2)}%">${escapeHtml(t.label)}</span>`
+    ).join('');
+  }
+
+  function downloadReplayMp3(entryId, startS, endS) {
+    const params = [];
+    if (startS !== null && startS !== undefined && !Number.isNaN(startS)) params.push(`start_s=${startS}`);
+    if (endS !== null && endS !== undefined && !Number.isNaN(endS)) params.push(`end_s=${endS}`);
+    if (state.authToken) params.push(`token=${encodeURIComponent(state.authToken)}`);
+    const qs = params.length ? `?${params.join('&')}` : '';
+    window.location.href = `/api/replay/download/${encodeURIComponent(entryId)}${qs}`;
+  }
+
+  function renderReplayView(recordings) {
     const chSel = $('replay-ch-filter');
-    const hrSel = $('replay-hour-filter');
     const listEl = $('replay-hourly-list');
     if (!listEl) return;
 
-    const channels = [...new Set(segments.map((s) => s.channel_name))];
+    const channels = [...new Set(recordings.map((r) => r.channel_name))];
     const prevCh = chSel ? chSel.value : '__all__';
     if (chSel) {
       chSel.innerHTML = '<option value="__all__">Wszystkie kanały</option>' + channels.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
       if (channels.includes(prevCh)) chSel.value = prevCh;
     }
 
-    const hourKey = (ts) => {
-      const d = new Date(ts * 1000);
-      const pad = (n) => String(n).padStart(2, '0');
-      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:00`;
-    };
-    const hours = [...new Set(segments.map((s) => hourKey(s.started_at)))];
-    const prevHr = hrSel ? hrSel.value : '__all__';
-    if (hrSel) {
-      hrSel.innerHTML = '<option value="__all__">Wszystkie godziny</option>' + hours.map((h) => `<option value="${escapeHtml(h)}">${escapeHtml(h)} – ${h.slice(11, 13)}:59</option>`).join('');
-      if (hours.includes(prevHr)) hrSel.value = prevHr;
-    }
-
-    const filt = segments.filter((s) =>
-      (!chSel || chSel.value === '__all__' || s.channel_name === chSel.value)
-      && (!hrSel || hrSel.value === '__all__' || hourKey(s.started_at) === hrSel.value)
+    const filt = recordings.filter((r) =>
+      (!chSel || chSel.value === '__all__' || r.channel_name === chSel.value)
     );
 
     if (!filt.length) {
-      listEl.innerHTML = '<div class="mode-desc" style="padding:14px">Brak zapisanych nagrań spełniających wybrane filtry.</div>';
+      listEl.innerHTML = '<div class="mode-desc" style="padding:14px">Brak zapisanych nagrań. Zaplanuj nagrywanie w Ustawieniach → Nagrywanie lub kliknij ikonę nagrywania na liście kanałów.</div>';
       return;
     }
 
-    // Group by hour slot
-    const grouped = new Map();
-    for (const s of filt) {
-      const hk = hourKey(s.started_at);
-      if (!grouped.has(hk)) grouped.set(hk, []);
-      grouped.get(hk).push(s);
-    }
-
-    listEl.innerHTML = [...grouped.entries()].map(([hk, segs]) => {
-      // Mini hourly timeline showing exact minute blocks recorded within this hour!
-      const blocksHtml = segs.map((s) => {
-        const d = new Date(s.started_at * 1000);
-        const startMin = d.getMinutes() + d.getSeconds() / 60;
-        const leftPct = (startMin / 60) * 100;
-        const widthPct = Math.max(1.2, Math.min(100 - leftPct, (s.duration_secs / 3600) * 100));
-        return `<span class="replay-tl-seg ${s.continuous_fm ? 'is-fm' : ''}" style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%" title="${escapeHtml(s.channel_name)} (${formatSecClock(s.duration_secs)})"></span>`;
-      }).join('');
-      return `<div class="replay-hour-group">
-        <div class="replay-hour-head">
-          <span>${escapeHtml(hk)} – ${hk.slice(11, 13)}:59</span>
-          <span class="tnum">${segs.length} nagrań</span>
-        </div>
-        <div class="replay-timeline-track" style="height:18px;cursor:default">
-          <div class="replay-timeline-blocks">${blocksHtml}</div>
-        </div>
-        ${segs.map((s) => {
-          const tsStr = new Date(s.started_at * 1000).toLocaleTimeString('pl-PL');
-          return `<div class="ch-row">
-            <div class="ch-row-left">
-              <div class="ch-meta">
-                <span class="ch-name">${escapeHtml(s.channel_name)} <span class="pill">${s.continuous_fm ? 'FM Ciągłe' : 'VOX'}</span></span>
-                <span class="ch-sub">${tsStr} • czas: ${formatSecClock(s.duration_secs)} • ${(s.freq_hz / 1e6).toFixed(3)} MHz (${escapeHtml(s.mode).toUpperCase()})</span>
-              </div>
+    listEl.innerHTML = filt.map((entry) => {
+      const { t0, t1 } = getEntryWindowBounds(entry);
+      const dateStr = new Date(t0 * 1000).toLocaleDateString('pl-PL', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const clipCount = (entry.clips && entry.clips.length) || 1;
+      const badge = entry.continuous_fm
+        ? `FM Ciągłe • MP3 ${entry.bitrate_kbps || 160} kbps`
+        : `${clipCount} ${clipCount === 1 ? 'transmisja' : (clipCount >= 2 && clipCount <= 4 ? 'transmisje' : 'transmisji')} • scalone MP3`;
+      const isPlaying = state.replayActiveSeg && state.replayActiveSeg.id === entry.id;
+      return `<div class="replay-entry-card ${isPlaying ? 'is-playing' : ''}" data-id="${escapeHtml(entry.id)}">
+        <div class="replay-entry-head">
+          <div class="replay-entry-meta">
+            <div class="replay-entry-title">
+              <span>${escapeHtml(entry.channel_name)}</span>
+              <span class="pill">${escapeHtml(badge)}</span>
             </div>
-            <div class="tab-btns">
-              <button type="button" class="btn btn-sm btn-primary replay-play-seg" data-id="${escapeHtml(s.id)}">${ico('i-play')} Odtwórz</button>
-              <button type="button" class="btn btn-icon btn-sm btn-danger replay-del-seg" data-id="${escapeHtml(s.id)}">${ico('i-trash')}</button>
+            <div class="replay-entry-sub tnum">
+              ${escapeHtml(dateStr)} • ${formatHm(t0)} → ${formatHm(t1)} • audio: ${formatSecClock(entry.duration_secs)} • ${formatSizeMb(entry.size_bytes)} • ${(entry.freq_hz / 1e6).toFixed(3)} MHz (${escapeHtml(entry.mode).toUpperCase()})
             </div>
-          </div>`;
-        }).join('')}
+          </div>
+          <div class="tab-btns">
+            <button type="button" class="btn btn-sm btn-primary replay-play-seg" data-id="${escapeHtml(entry.id)}">${ico('i-play')} Odtwórz</button>
+            <button type="button" class="btn btn-sm replay-dl-mp3" data-id="${escapeHtml(entry.id)}" title="Pobierz cały scalony plik MP3">${ico('i-download')} MP3</button>
+            <button type="button" class="btn btn-icon btn-sm btn-danger replay-del-seg" data-id="${escapeHtml(entry.id)}" title="Usuń całe nagranie">${ico('i-trash')}</button>
+          </div>
+        </div>
+        <div class="replay-timeline-wrap">
+          <div class="replay-timeline-track replay-card-track" data-id="${escapeHtml(entry.id)}" style="height:22px" title="Kliknij, aby otworzyć odtwarzacz i odsłuchać">
+            <div class="replay-timeline-blocks">${buildReplayTimelineBlocksHtml(entry)}</div>
+          </div>
+          <div class="replay-hour-ticks tnum">${buildReplayHourTicksHtml(entry)}</div>
+        </div>
       </div>`;
     }).join('');
 
-    listEl.querySelectorAll('.replay-play-seg').forEach((b) => {
-      b.onclick = () => {
-        const seg = filt.find((x) => x.id === b.dataset.id);
-        if (seg) openReplaySegmentPlayer(seg);
+    listEl.querySelectorAll('.replay-play-seg, .replay-card-track').forEach((el) => {
+      el.onclick = () => {
+        const entry = filt.find((x) => x.id === el.dataset.id);
+        if (entry) openReplaySegmentPlayer(entry);
       };
+    });
+    listEl.querySelectorAll('.replay-dl-mp3').forEach((b) => {
+      b.onclick = () => downloadReplayMp3(b.dataset.id, null, null);
     });
     listEl.querySelectorAll('.replay-del-seg').forEach((b) => {
       b.onclick = async () => {
@@ -4670,42 +4791,111 @@
     });
   }
 
-  function openReplaySegmentPlayer(seg) {
-    state.replayActiveSeg = seg;
+  function openReplaySegmentPlayer(entry) {
+    state.replayActiveSeg = entry;
     const panel = $('replay-player-panel');
     if (!panel) return;
     panel.classList.remove('hidden');
-    $('replay-cur-title').textContent = `${seg.channel_name} (${(seg.freq_hz / 1e6).toFixed(3)} MHz • ${String(seg.mode).toUpperCase()})`;
-    $('replay-cur-meta').textContent = `${new Date(seg.started_at * 1000).toLocaleString('pl-PL')} • Czas trwania: ${formatSecClock(seg.duration_secs)}`;
-    $('replay-tl-start').textContent = '00:00';
-    $('replay-tl-end').textContent = formatSecClock(seg.duration_secs);
-    $('replay-tl-type').textContent = seg.continuous_fm ? 'Ciągły zapis FM (kliknij oś, aby cofnąć)' : 'Zapis aktywacji sygnału (VOX)';
-    $('replay-timeline-blocks').innerHTML = `<span class="replay-tl-seg ${seg.continuous_fm ? 'is-fm' : ''}" style="left:0%;width:100%"></span>`;
+    const { t0, t1 } = getEntryWindowBounds(entry);
+    const clipCount = (entry.clips && entry.clips.length) || 1;
+    const dateStr = new Date(t0 * 1000).toLocaleDateString('pl-PL', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    $('replay-cur-title').textContent = `${entry.channel_name} (${(entry.freq_hz / 1e6).toFixed(3)} MHz • ${String(entry.mode).toUpperCase()})`;
+    $('replay-cur-meta').textContent = `${dateStr} • Okno: ${formatHm(t0)} → ${formatHm(t1)} • Nagrane audio: ${formatSecClock(entry.duration_secs)} (${clipCount} ${clipCount === 1 ? 'fragment' : 'fragmenty'}) • MP3 ${entry.bitrate_kbps || 160} kbps 48 kHz`;
+    $('replay-tl-start').textContent = formatHm(t0);
+    $('replay-tl-end').textContent = formatHm(t1);
+    $('replay-tl-type').textContent = entry.continuous_fm
+      ? 'Ciągły zapis FM (kliknij oś, aby przewinąć)'
+      : `Przerwy w nadawaniu widoczne na osi • ${clipCount} transmisji scalonych w 1 MP3`;
+    $('replay-timeline-blocks').innerHTML = buildReplayTimelineBlocksHtml(entry);
+    if ($('replay-timeline-ticks')) $('replay-timeline-ticks').innerHTML = buildReplayHourTicksHtml(entry);
+    if ($('replay-timeline-playhead')) $('replay-timeline-playhead').style.left = '0%';
     $('replay-frag-start').value = '0';
-    $('replay-frag-end').value = String(Math.ceil(seg.duration_secs));
+    $('replay-frag-end').value = String(Math.ceil(entry.duration_secs || 0));
+
+    // Highlight active card
+    document.querySelectorAll('.replay-entry-card').forEach((card) => {
+      card.classList.toggle('is-playing', card.dataset.id === entry.id);
+    });
 
     const audio = $('replay-audio-player');
     const q = state.authToken ? `?token=${encodeURIComponent(state.authToken)}` : '';
-    audio.src = `/api/replay/audio/${encodeURIComponent(seg.id)}${q}`;
+    audio.src = `/api/replay/audio/${encodeURIComponent(entry.id)}${q}`;
     audio.play().catch(() => { });
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   if ($('replay-audio-player')) {
     $('replay-audio-player').addEventListener('timeupdate', () => {
       const audio = $('replay-audio-player');
-      const dur = audio.duration || (state.replayActiveSeg && state.replayActiveSeg.duration_secs) || 1;
-      const pct = Math.max(0, Math.min(100, (audio.currentTime / dur) * 100));
+      const entry = state.replayActiveSeg;
+      if (!entry) return;
+      const tAudio = audio.currentTime || 0;
+      const { t0, span } = getEntryWindowBounds(entry);
+      const clips = (entry.clips && entry.clips.length) ? entry.clips : [];
+
+      let wallTs = t0 + tAudio;
+      let clipIdx = 0;
+      if (clips.length > 0) {
+        let matched = clips[clips.length - 1];
+        clipIdx = clips.length - 1;
+        for (let i = 0; i < clips.length; i++) {
+          const c = clips[i];
+          const cStart = c.stitched_offset_secs || 0;
+          const cEnd = cStart + (c.duration_secs || 0);
+          if (tAudio <= cEnd + 0.05) {
+            matched = c;
+            clipIdx = i;
+            break;
+          }
+        }
+        const localOffset = Math.max(0, tAudio - (matched.stitched_offset_secs || 0));
+        wallTs = matched.started_at + localOffset;
+      }
+
+      const pct = Math.max(0, Math.min(100, ((wallTs - t0) / span) * 100));
       if ($('replay-timeline-playhead')) $('replay-timeline-playhead').style.left = `${pct.toFixed(2)}%`;
+      if ($('replay-tl-type')) {
+        $('replay-tl-type').textContent = entry.continuous_fm
+          ? `Odtwarzanie: ${formatHms(wallTs)} (Ciągły zapis FM)`
+          : `Odtwarzanie: ${formatHms(wallTs)} • transmisja ${clipIdx + 1}/${Math.max(1, clips.length)}`;
+      }
     });
   }
   if ($('replay-timeline-track')) {
     $('replay-timeline-track').onclick = (e) => {
       const audio = $('replay-audio-player');
-      if (!audio || !state.replayActiveSeg) return;
+      const entry = state.replayActiveSeg;
+      if (!audio || !entry) return;
       const rect = $('replay-timeline-track').getBoundingClientRect();
       const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const dur = audio.duration || state.replayActiveSeg.duration_secs || 0;
-      if (dur > 0) audio.currentTime = frac * dur;
+      const { t0, span } = getEntryWindowBounds(entry);
+      const targetWallTs = t0 + frac * span;
+      const clips = (entry.clips && entry.clips.length) ? entry.clips : [];
+
+      if (!clips.length) {
+        const dur = audio.duration || entry.duration_secs || 0;
+        if (dur > 0) audio.currentTime = frac * dur;
+        return;
+      }
+
+      // If click lands inside a recorded clip, jump to exact offset inside it;
+      // if click lands inside a silent gap, snap cleanly to the nearest transmission clip!
+      let bestAudioTime = 0;
+      let bestDist = Infinity;
+      for (const c of clips) {
+        const cEndTs = Math.max(c.ended_at || 0, c.started_at + (c.duration_secs || 0));
+        if (targetWallTs >= c.started_at && targetWallTs <= cEndTs) {
+          bestAudioTime = (c.stitched_offset_secs || 0) + Math.min(c.duration_secs || 0, targetWallTs - c.started_at);
+          bestDist = 0;
+          break;
+        }
+        const distStart = Math.abs(targetWallTs - c.started_at);
+        if (distStart < bestDist) {
+          bestDist = distStart;
+          bestAudioTime = c.stitched_offset_secs || 0;
+        }
+      }
+      audio.currentTime = Math.max(0, bestAudioTime);
     };
   }
   if ($('btn-frag-set-start')) {
@@ -4720,13 +4910,18 @@
       if (audio) $('replay-frag-end').value = audio.currentTime.toFixed(1);
     };
   }
+  if ($('btn-replay-download-all')) {
+    $('btn-replay-download-all').onclick = () => {
+      if (!state.replayActiveSeg) return;
+      downloadReplayMp3(state.replayActiveSeg.id, null, null);
+    };
+  }
   if ($('btn-replay-download-frag')) {
     $('btn-replay-download-frag').onclick = () => {
       if (!state.replayActiveSeg) return;
       const s0 = Number($('replay-frag-start').value) || 0;
       const s1 = Number($('replay-frag-end').value) || state.replayActiveSeg.duration_secs;
-      const q = state.authToken ? `&token=${encodeURIComponent(state.authToken)}` : '';
-      window.location.href = `/api/replay/download/${encodeURIComponent(state.replayActiveSeg.id)}?start_s=${s0}&end_s=${s1}${q}`;
+      downloadReplayMp3(state.replayActiveSeg.id, s0, s1);
     };
   }
   if ($('btn-replay-del-cur')) {
@@ -4740,8 +4935,7 @@
   }
   if ($('btn-replay-refresh')) $('btn-replay-refresh').onclick = loadRecordingsData;
   if ($('btn-replay-goto-sched')) $('btn-replay-goto-sched').onclick = () => switchView('settings', 'recording');
-  if ($('replay-ch-filter')) $('replay-ch-filter').onchange = () => renderReplayView((state.recordingsData && state.recordingsData.segments) || []);
-  if ($('replay-hour-filter')) $('replay-hour-filter').onchange = () => renderReplayView((state.recordingsData && state.recordingsData.segments) || []);
+  if ($('replay-ch-filter')) $('replay-ch-filter').onchange = () => renderReplayView((state.recordingsData && state.recordingsData.recordings) || []);
 
   setInterval(() => {
     state.wfFps = state.wfFrameCount;

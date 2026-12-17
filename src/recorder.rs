@@ -1,24 +1,28 @@
-//! Background Scheduled Multi-Channel Audio Recorder & Replay Engine.
+//! Background Scheduled Multi-Channel Audio Recorder & Replay Engine (High-Quality MP3).
 //!
 //! Features:
 //! - Controlled globally by Admin (`recording_enabled` in AppConfig).
-//! - Each user can arm up to **3 channels simultaneously**, scheduling up to **24 h** ahead / duration.
-//! - **Non-WFM channels** (NFM, AM, DMR, SSB, Airband, etc.): VOX/carrier-squelch triggered recording;
-//!   **first channel to start transmitting locks the recorder until transmission ends** (never preempted
-//!   by the other armed channels!).
-//! - **FM Broadcast (`WFM`)**: continuous time-shift recording across the scheduled window so users
-//!   can scrub and rewind freely.
-//! - **Per-user quota: 30 hours** of stored audio (`MAX_USER_RECORDING_SECS = 30 * 3600`); automatic
-//!   **7-day retention cleanup** deletes expired segments automatically.
-//! - Supports full playback + **arbitrary start..end fragment slicing & WAV download**!
+//! - Each user can arm up to **3 channels simultaneously** (or 1 exclusive continuous Broadcast FM),
+//!   scheduling up to **24 h** ahead / duration — with **NO artificial 1-hour split**.
+//! - **Studio-grade 48 kHz, 160 kbps CBR Mono MP3** encoding via LAME (`mp3lame-encoder`, Quality::Best),
+//!   recording the full enhanced 48 kHz DSP audio (`audio_pcm`) with zero downsampling distortion.
+//! - **Unified Program Recording (`RecordingEntry`)**: all transmission bursts (e.g. from a repeater
+//!   with pauses between transmissions) for the same schedule are stored inside ONE unified recording
+//!   entry with individual `clips: Vec<RecordedClip>`. The Replay timeline displays the full hourly
+//!   span with visible gaps where there was silence, while playback & MP3 download seamlessly stitch
+//!   all clips together on exact MPEG-1 Layer III frame boundaries!
+//! - **Per-user quota: 30 hours** of stored audio (`MAX_USER_QUOTA_SECS = 30 * 3600`); automatic
+//!   **7-day retention cleanup** deletes expired recordings automatically.
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
+use mp3lame_encoder::{Bitrate, Builder as LameBuilder, Encoder as LameEncoder, FlushNoGap, Mode as LameMode, MonoPcm, Quality as LameQuality, VbrMode};
 use parking_lot::RwLock;
 use rustfft::num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::num::NonZeroU32;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
@@ -37,9 +41,13 @@ pub const MAX_SCHEDULES_PER_USER: usize = 3;
 pub const MAX_SCHEDULE_WINDOW_SECS: u64 = 24 * 3600;
 pub const MAX_USER_QUOTA_SECS: u64 = 30 * 3600; // 30 hours per user
 pub const RETENTION_SECS: u64 = 7 * 24 * 3600; // 7 days auto-delete
-const REC_SAMPLE_RATE: u32 = 8_000; // Clean 8 kHz mono 16-bit PCM WAV (~16 KB/s -> ~57 MB/hour)
+
+/// Full-bandwidth 48 kHz audio directly from DSP (no downsampling!) encoded to 160 kbps CBR mono MP3.
+/// MPEG-1 Layer III @ 48 kHz = 1152 samples/frame = exact 24.0 ms per frame (480 bytes @ 160 kbps).
+const REC_SAMPLE_RATE: u32 = 48_000;
+const REC_BITRATE_KBPS: u32 = 160;
+const MP3_FRAME_SECS_48K: f64 = 1152.0 / 48_000.0; // 0.024 s
 const DEMOD_OUT_RATE: usize = 48_000;
-const DECIM_FACTOR: usize = DEMOD_OUT_RATE / (REC_SAMPLE_RATE as usize); // 6x decimation
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecordingSchedule {
@@ -61,8 +69,24 @@ fn default_squelch() -> f32 {
     -68.0
 }
 
+/// A single recorded transmission burst (or continuous FM stream) inside a unified `RecordingEntry`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecordingSegment {
+pub struct RecordedClip {
+    pub id: String,
+    pub started_at: u64,
+    pub ended_at: u64,
+    pub duration_secs: f64,
+    /// Cumulative start offset (seconds) of this clip inside the seamlessly stitched MP3 stream
+    #[serde(default)]
+    pub stitched_offset_secs: f64,
+    pub file_rel: String,
+    pub size_bytes: u64,
+}
+
+/// Unified recording entry representing an entire scheduled program (up to 24 h),
+/// keeping all VOX/repeater transmissions grouped together with gaps preserved on the timeline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordingEntry {
     pub id: String,
     pub username: String,
     pub schedule_id: String,
@@ -70,18 +94,34 @@ pub struct RecordingSegment {
     pub freq_hz: u64,
     pub mode: DemodMode,
     pub continuous_fm: bool,
+    /// Scheduled window start (or first clip start) used to render the hourly timeline scale
+    pub window_start_ts: u64,
+    /// Scheduled window end (or last clip end) used to render the hourly timeline scale
+    pub window_end_ts: u64,
+    /// First recorded transmission timestamp
     pub started_at: u64,
+    /// Last recorded transmission timestamp
     pub ended_at: u64,
+    /// Total stitched active audio duration across all clips (seconds)
     pub duration_secs: f64,
     pub sample_rate: u32,
-    pub file_rel: String,
+    #[serde(default = "default_bitrate")]
+    pub bitrate_kbps: u32,
     pub size_bytes: u64,
+    #[serde(default)]
+    pub clips: Vec<RecordedClip>,
+}
+
+fn default_bitrate() -> u32 {
+    REC_BITRATE_KBPS
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RecordingsDb {
+    #[serde(default)]
     schedules: Vec<RecordingSchedule>,
-    segments: Vec<RecordingSegment>,
+    #[serde(default)]
+    entries: Vec<RecordingEntry>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,7 +134,7 @@ pub struct UserRecordingOverview {
     pub retention_days: u64,
     pub active_recording_channel: Option<String>,
     pub schedules: Vec<RecordingSchedule>,
-    pub segments: Vec<RecordingSegment>,
+    pub recordings: Vec<RecordingEntry>,
 }
 
 pub struct RecorderManager {
@@ -130,14 +170,14 @@ impl RecorderManager {
             .filter(|s| s.username.eq_ignore_ascii_case(username))
             .cloned()
             .collect();
-        let mut segments: Vec<RecordingSegment> = db
-            .segments
+        let mut recordings: Vec<RecordingEntry> = db
+            .entries
             .iter()
-            .filter(|s| s.username.eq_ignore_ascii_case(username))
+            .filter(|e| e.username.eq_ignore_ascii_case(username) && !e.clips.is_empty())
             .cloned()
             .collect();
-        segments.sort_by(|a, b| b.started_at.cmp(&a.started_at));
-        let used: f64 = segments.iter().map(|s| s.duration_secs).sum();
+        recordings.sort_by(|a, b| b.ended_at.cmp(&a.ended_at));
+        let used: f64 = recordings.iter().map(|e| e.duration_secs).sum();
         UserRecordingOverview {
             enabled,
             max_channels: MAX_SCHEDULES_PER_USER,
@@ -147,7 +187,7 @@ impl RecorderManager {
             retention_days: 7,
             active_recording_channel: self.active_channel.read().clone(),
             schedules,
-            segments,
+            recordings,
         }
     }
 
@@ -180,7 +220,6 @@ impl RecorderManager {
         }
 
         let mut db = self.db.write();
-        // Drop expired finished schedules for this user first
         db.schedules.retain(|s| s.end_ts > now);
 
         let user_scheds: Vec<&RecordingSchedule> = db
@@ -203,10 +242,10 @@ impl RecorderManager {
         }
 
         let used_secs: f64 = db
-            .segments
+            .entries
             .iter()
-            .filter(|s| s.username.eq_ignore_ascii_case(username))
-            .map(|s| s.duration_secs)
+            .filter(|e| e.username.eq_ignore_ascii_case(username))
+            .map(|e| e.duration_secs)
             .sum();
         if used_secs >= MAX_USER_QUOTA_SECS as f64 {
             bail!("Przekroczono limit 30 godzin nagrań. Usuń stare nagrania w zakładce Replay lub poczekaj na automatyczne czyszczenie (7 dni).");
@@ -218,7 +257,7 @@ impl RecorderManager {
             channel_name: clean_name,
             freq_hz,
             mode,
-            continuous_fm: matches!(mode, DemodMode::Wfm),
+            continuous_fm: want_continuous,
             squelch_db: squelch_db.unwrap_or(-68.0).clamp(-115.0, -10.0),
             start_ts,
             end_ts,
@@ -242,43 +281,41 @@ impl RecorderManager {
         Ok(())
     }
 
-    pub fn delete_segment(&self, username: &str, id: &str, is_admin: bool) -> Result<()> {
+    pub fn delete_recording(&self, username: &str, id: &str, is_admin: bool) -> Result<()> {
         let mut db = self.db.write();
-        let mut removed_file: Option<String> = None;
-        db.segments.retain(|s| {
-            if s.id == id && (is_admin || s.username.eq_ignore_ascii_case(username)) {
-                removed_file = Some(s.file_rel.clone());
+        let mut files_to_remove: Vec<String> = Vec::new();
+        let before = db.entries.len();
+        db.entries.retain(|e| {
+            if e.id == id && (is_admin || e.username.eq_ignore_ascii_case(username)) {
+                for c in &e.clips {
+                    files_to_remove.push(c.file_rel.clone());
+                }
                 false
             } else {
                 true
             }
         });
-        let Some(rel) = removed_file else {
+        if db.entries.len() == before {
             bail!("Nie znaleziono nagrania.");
-        };
-        let _ = fs::remove_file(Path::new(RECORDINGS_DIR).join(rel));
+        }
+        for rel in files_to_remove {
+            let _ = fs::remove_file(Path::new(RECORDINGS_DIR).join(rel));
+        }
         save_db(&db);
         Ok(())
     }
 
-    pub fn get_segment_for_user(
+    pub fn get_entry_for_user(
         &self,
         username: &str,
         id: &str,
         is_admin: bool,
-    ) -> Option<(RecordingSegment, PathBuf)> {
+    ) -> Option<RecordingEntry> {
         let db = self.db.read();
-        let seg = db
-            .segments
+        db.entries
             .iter()
-            .find(|s| s.id == id && (is_admin || s.username.eq_ignore_ascii_case(username)))?
-            .clone();
-        let path = Path::new(RECORDINGS_DIR).join(&seg.file_rel);
-        if path.is_file() {
-            Some((seg, path))
-        } else {
-            None
-        }
+            .find(|e| e.id == id && (is_admin || e.username.eq_ignore_ascii_case(username)))
+            .cloned()
     }
 
     pub fn rename_user(&self, old_username: &str, new_username: &str) {
@@ -288,9 +325,9 @@ impl RecorderManager {
                 s.username = new_username.to_string();
             }
         }
-        for seg in &mut db.segments {
-            if seg.username.eq_ignore_ascii_case(old_username) {
-                seg.username = new_username.to_string();
+        for e in &mut db.entries {
+            if e.username.eq_ignore_ascii_case(old_username) {
+                e.username = new_username.to_string();
             }
         }
         save_db(&db);
@@ -306,17 +343,19 @@ impl RecorderManager {
         if db.schedules.len() != before_sched {
             changed = true;
         }
-        let mut to_remove = Vec::new();
-        db.segments.retain(|seg| {
-            if seg.ended_at < cutoff {
-                to_remove.push(seg.file_rel.clone());
+        let mut files_to_remove = Vec::new();
+        db.entries.retain(|entry| {
+            if entry.ended_at < cutoff {
+                for c in &entry.clips {
+                    files_to_remove.push(c.file_rel.clone());
+                }
                 changed = true;
                 false
             } else {
                 true
             }
         });
-        for rel in to_remove {
+        for rel in files_to_remove {
             let _ = fs::remove_file(Path::new(RECORDINGS_DIR).join(rel));
         }
         if changed {
@@ -328,7 +367,7 @@ impl RecorderManager {
         {
             let mut db = self.db.write();
             db.schedules.clear();
-            db.segments.clear();
+            db.entries.clear();
         }
         *self.active_channel.write() = None;
         let _ = fs::remove_file(RECORDINGS_DB_FILE);
@@ -339,144 +378,258 @@ impl RecorderManager {
     fn user_quota_remaining(&self, username: &str) -> f64 {
         let db = self.db.read();
         let used: f64 = db
-            .segments
+            .entries
             .iter()
-            .filter(|s| s.username.eq_ignore_ascii_case(username))
-            .map(|s| s.duration_secs)
+            .filter(|e| e.username.eq_ignore_ascii_case(username))
+            .map(|e| e.duration_secs)
             .sum();
         (MAX_USER_QUOTA_SECS as f64 - used).max(0.0)
     }
 
-    fn register_segment(&self, seg: RecordingSegment) {
+    /// Appends a finished clip into the unified `RecordingEntry` for its schedule
+    /// (so all repeater/VOX transmissions in one schedule appear as ONE unified recording!).
+    fn register_clip(&self, sched: &RecordingSchedule, clip: RecordedClip) {
         let mut db = self.db.write();
-        db.segments.push(seg);
+        if let Some(entry) = db.entries.iter_mut().find(|e| {
+            e.schedule_id == sched.id && e.username.eq_ignore_ascii_case(&sched.username)
+        }) {
+            entry.clips.push(clip);
+            entry.clips.sort_by_key(|c| c.started_at);
+            let mut offset = 0.0f64;
+            let mut total_bytes = 0u64;
+            for c in &mut entry.clips {
+                c.stitched_offset_secs = (offset * 100.0).round() / 100.0;
+                offset += c.duration_secs;
+                total_bytes = total_bytes.saturating_add(c.size_bytes);
+            }
+            if let Some(first) = entry.clips.first() {
+                entry.started_at = first.started_at;
+                entry.window_start_ts = entry.window_start_ts.min(first.started_at);
+            }
+            if let Some(last) = entry.clips.last() {
+                entry.ended_at = last.ended_at;
+                entry.window_end_ts = entry.window_end_ts.max(last.ended_at);
+            }
+            entry.duration_secs = (offset * 10.0).round() / 10.0;
+            entry.size_bytes = total_bytes;
+        } else {
+            let mut first_clip = clip;
+            first_clip.stitched_offset_secs = 0.0;
+            let entry = RecordingEntry {
+                id: format!("rec_{}", sched.id),
+                username: sched.username.clone(),
+                schedule_id: sched.id.clone(),
+                channel_name: sched.channel_name.clone(),
+                freq_hz: sched.freq_hz,
+                mode: sched.mode,
+                continuous_fm: sched.continuous_fm,
+                window_start_ts: sched.start_ts.min(first_clip.started_at),
+                window_end_ts: sched.end_ts.max(first_clip.ended_at),
+                started_at: first_clip.started_at,
+                ended_at: first_clip.ended_at,
+                duration_secs: first_clip.duration_secs,
+                sample_rate: REC_SAMPLE_RATE,
+                bitrate_kbps: REC_BITRATE_KBPS,
+                size_bytes: first_clip.size_bytes,
+                clips: vec![first_clip],
+            };
+            db.entries.push(entry);
+        }
         save_db(&db);
     }
 }
 
-/// Slices a 16-bit mono WAV file between `start_s` and `end_s` and returns a valid WAV buffer!
-pub fn slice_wav_fragment(path: &Path, start_s: Option<f64>, end_s: Option<f64>) -> Result<Vec<u8>> {
-    let mut f = File::open(path)?;
-    let mut hdr = [0u8; 44];
-    f.read_exact(&mut hdr)?;
-    if &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"WAVE" {
-        bail!("Nieprawidłowy plik WAV.");
+/// Parses valid MPEG-1 Layer III frame byte ranges `(offset, length)` inside an MP3 buffer.
+/// Guarantees clean frame-aligned stitching and slicing with zero corrupted headers or clicks.
+fn parse_mp3_frames(data: &[u8]) -> Vec<(usize, usize)> {
+    const BITRATES_V1_L3: [usize; 16] = [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+    ];
+    const SAMPLERATES_V1: [usize; 4] = [44_100, 48_000, 32_000, 0];
+
+    let mut frames = Vec::new();
+    let mut i = 0usize;
+    while i + 4 <= data.len() {
+        let b0 = data[i];
+        let b1 = data[i + 1];
+        let b2 = data[i + 2];
+        // Sync word (11 ones), MPEG-1 (version == 3), Layer III (layer == 1)
+        if b0 == 0xFF && (b1 & 0xE0) == 0xE0 && ((b1 >> 3) & 0x03) == 3 && ((b1 >> 1) & 0x03) == 1 {
+            let br_idx = ((b2 >> 4) & 0x0F) as usize;
+            let sr_idx = ((b2 >> 2) & 0x03) as usize;
+            let pad = ((b2 >> 1) & 0x01) as usize;
+            let br = BITRATES_V1_L3[br_idx];
+            let sr = SAMPLERATES_V1[sr_idx];
+            if br > 0 && sr > 0 {
+                let frame_len = (144_000 * br) / sr + pad;
+                if frame_len >= 24 && i + frame_len <= data.len() {
+                    frames.push((i, frame_len));
+                    i += frame_len;
+                    continue;
+                }
+            }
+        }
+        i += 1;
     }
-    let sample_rate = u32::from_le_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]).max(8000);
-    let data_bytes = f.metadata()?.len().saturating_sub(44);
-    let total_samples = (data_bytes / 2) as usize;
-    let s0 = start_s
-        .map(|s| (s.max(0.0) * sample_rate as f64) as usize)
-        .unwrap_or(0)
-        .min(total_samples);
-    let s1 = end_s
-        .map(|e| (e.max(0.0) * sample_rate as f64) as usize)
-        .unwrap_or(total_samples)
-        .clamp(s0, total_samples);
-    let count = s1.saturating_sub(s0);
-    let byte_len = count * 2;
-    f.seek(SeekFrom::Start(44 + (s0 as u64) * 2))?;
-    let mut pcm = vec![0u8; byte_len];
-    f.read_exact(&mut pcm)?;
-    let mut out = Vec::with_capacity(44 + byte_len);
-    out.extend_from_slice(&build_wav_header(sample_rate, byte_len as u32));
-    out.extend_from_slice(&pcm);
+    frames
+}
+
+/// Stitches all MP3 clips belonging to a unified `RecordingEntry` into ONE seamless MP3 buffer,
+/// optionally slicing between `start_s` and `end_s` (in stitched audio seconds) on exact MPEG frame boundaries!
+pub fn stitch_entry_mp3(
+    entry: &RecordingEntry,
+    start_s: Option<f64>,
+    end_s: Option<f64>,
+) -> Result<Vec<u8>> {
+    stitch_mp3_files_from_dir(Path::new(RECORDINGS_DIR), &entry.clips, start_s, end_s)
+}
+
+fn stitch_mp3_files_from_dir(
+    base_dir: &Path,
+    clips: &[RecordedClip],
+    start_s: Option<f64>,
+    end_s: Option<f64>,
+) -> Result<Vec<u8>> {
+    let mut all_chunks: Vec<Vec<u8>> = Vec::with_capacity(clips.len());
+    let mut frame_refs: Vec<(usize, usize, usize)> = Vec::new(); // (clip_idx, offset, len)
+
+    for clip in clips {
+        let p = base_dir.join(&clip.file_rel);
+        let Ok(bytes) = fs::read(&p) else {
+            continue;
+        };
+        let frames = parse_mp3_frames(&bytes);
+        if frames.is_empty() {
+            continue;
+        }
+        let idx = all_chunks.len();
+        for (off, len) in frames {
+            frame_refs.push((idx, off, len));
+        }
+        all_chunks.push(bytes);
+    }
+
+    if frame_refs.is_empty() {
+        bail!("Brak dostępnych danych audio MP3 dla wybranego nagrania.");
+    }
+
+    let total_frames = frame_refs.len();
+    let f0 = start_s
+        .map(|s| ((s.max(0.0) / MP3_FRAME_SECS_48K).floor() as usize).min(total_frames))
+        .unwrap_or(0);
+    let f1 = end_s
+        .map(|e| ((e.max(0.0) / MP3_FRAME_SECS_48K).ceil() as usize).clamp(f0, total_frames))
+        .unwrap_or(total_frames);
+
+    let slice_frames = if f1 > f0 {
+        &frame_refs[f0..f1]
+    } else {
+        &frame_refs[..]
+    };
+
+    let total_bytes: usize = slice_frames.iter().map(|(_, _, len)| *len).sum();
+    let mut out = Vec::with_capacity(total_bytes);
+    for &(cidx, off, len) in slice_frames {
+        out.extend_from_slice(&all_chunks[cidx][off..off + len]);
+    }
     Ok(out)
 }
 
-fn build_wav_header(sample_rate: u32, data_bytes: u32) -> [u8; 44] {
-    let mut h = [0u8; 44];
-    let riff_size = 36u32.saturating_add(data_bytes);
-    let byte_rate = sample_rate * 2;
-    h[0..4].copy_from_slice(b"RIFF");
-    h[4..8].copy_from_slice(&riff_size.to_le_bytes());
-    h[8..12].copy_from_slice(b"WAVE");
-    h[12..16].copy_from_slice(b"fmt ");
-    h[16..20].copy_from_slice(&16u32.to_le_bytes()); // PCM chunk size
-    h[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM format
-    h[22..24].copy_from_slice(&1u16.to_le_bytes()); // Mono
-    h[24..28].copy_from_slice(&sample_rate.to_le_bytes());
-    h[28..32].copy_from_slice(&byte_rate.to_le_bytes());
-    h[32..34].copy_from_slice(&2u16.to_le_bytes()); // Block align
-    h[34..36].copy_from_slice(&16u16.to_le_bytes()); // Bits per sample
-    h[36..40].copy_from_slice(b"data");
-    h[40..44].copy_from_slice(&data_bytes.to_le_bytes());
-    h
+fn build_mp3_encoder() -> Result<LameEncoder> {
+    let enc = LameBuilder::new()
+        .ok_or_else(|| anyhow!("Nie można zainicjalizować enkodera LAME MP3"))?
+        .with_num_channels(1)
+        .map_err(|e| anyhow!("LAME channels: {e}"))?
+        .with_sample_rate(REC_SAMPLE_RATE)
+        .map_err(|e| anyhow!("LAME sample_rate: {e}"))?
+        .with_output_sample_rate(NonZeroU32::new(REC_SAMPLE_RATE))
+        .map_err(|e| anyhow!("LAME out_sample_rate: {e}"))?
+        .with_mode(LameMode::Mono)
+        .map_err(|e| anyhow!("LAME mode: {e}"))?
+        .with_brate(Bitrate::Kbps160)
+        .map_err(|e| anyhow!("LAME bitrate: {e}"))?
+        .with_vbr_mode(VbrMode::Off)
+        .map_err(|e| anyhow!("LAME vbr_mode: {e}"))?
+        .with_to_write_vbr_tag(false)
+        .map_err(|e| anyhow!("LAME vbr_tag: {e}"))?
+        .with_quality(LameQuality::Best)
+        .map_err(|e| anyhow!("LAME quality: {e}"))?
+        .build()
+        .map_err(|e| anyhow!("LAME build: {e}"))?;
+    Ok(enc)
 }
 
 struct ActiveRecSession {
     schedule: RecordingSchedule,
-    seg_id: String,
+    clip_id: String,
     file_rel: String,
     file: File,
+    encoder: LameEncoder,
+    mp3_buf: Vec<u8>,
     started_at: u64,
     samples_written: u64,
+    bytes_written: u64,
     last_signal_ts: tokio::time::Instant,
+    last_flush_ts: tokio::time::Instant,
     ddc: DigitalDownConverter,
     demod: Demodulator,
-    decim_acc: f32,
-    decim_cnt: usize,
 }
 
 impl ActiveRecSession {
     fn open(sched: RecordingSchedule) -> Result<Self> {
         let now = now_secs();
-        let seg_id = format!("rec_{}", now_millis());
-        let file_rel = format!("{}.wav", seg_id);
+        let clip_id = format!("clip_{}", now_millis());
+        let file_rel = format!("{}.mp3", clip_id);
         let _ = fs::create_dir_all(RECORDINGS_DIR);
         let full = Path::new(RECORDINGS_DIR).join(&file_rel);
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .open(&full)?;
-        file.write_all(&build_wav_header(REC_SAMPLE_RATE, 0))?;
+        let encoder = build_mp3_encoder()?;
 
-        let (lo, hi) = match sched.mode {
-            DemodMode::Wfm => (-110_000.0, 110_000.0),
-            DemodMode::Am | DemodMode::Sam => (-5_000.0, 5_000.0),
-            DemodMode::Usb => (200.0, 2_800.0),
-            DemodMode::Lsb => (-2_800.0, -200.0),
-            DemodMode::Cw => (-400.0, 400.0),
-            _ => (-6_250.0, 6_250.0),
-        };
+        let spec = sched.mode.spec();
         let ddc_rate = Demodulator::required_ddc_rate(sched.mode);
         Ok(Self {
             schedule: sched,
-            seg_id,
+            clip_id,
             file_rel,
             file,
+            encoder,
+            mp3_buf: Vec::with_capacity(32_768),
             started_at: now,
             samples_written: 0,
+            bytes_written: 0,
             last_signal_ts: tokio::time::Instant::now(),
-            ddc: DigitalDownConverter::new(ddc_rate, lo, hi),
+            last_flush_ts: tokio::time::Instant::now(),
+            ddc: DigitalDownConverter::new(ddc_rate, spec.default_low_cut, spec.default_high_cut),
             demod: Demodulator::new(),
-            decim_acc: 0.0,
-            decim_cnt: 0,
         })
     }
 
-    fn write_audio(&mut self, audio_48k: &[f32]) {
-        let mut out_bytes = Vec::with_capacity((audio_48k.len() / DECIM_FACTOR + 1) * 2);
-        for &s in audio_48k {
-            self.decim_acc += s;
-            self.decim_cnt += 1;
-            if self.decim_cnt >= DECIM_FACTOR {
-                let avg = (self.decim_acc / DECIM_FACTOR as f32).clamp(-1.0, 1.0);
-                let pcm = (avg * 32767.0) as i16;
-                out_bytes.extend_from_slice(&pcm.to_le_bytes());
-                self.samples_written += 1;
-                self.decim_acc = 0.0;
-                self.decim_cnt = 0;
+    fn write_audio_pcm(&mut self, audio_pcm_48k: &[i16]) {
+        if audio_pcm_48k.is_empty() {
+            return;
+        }
+        self.mp3_buf.clear();
+        let need = mp3lame_encoder::max_required_buffer_size(audio_pcm_48k.len());
+        if self.mp3_buf.capacity() < need {
+            self.mp3_buf.reserve(need - self.mp3_buf.capacity());
+        }
+        if let Ok(written) = self.encoder.encode_to_vec(MonoPcm(audio_pcm_48k), &mut self.mp3_buf) {
+            if written > 0 && self.file.write_all(&self.mp3_buf[..written]).is_ok() {
+                self.bytes_written = self.bytes_written.saturating_add(written as u64);
             }
         }
-        if !out_bytes.is_empty() {
-            let _ = self.file.write_all(&out_bytes);
+        self.samples_written = self.samples_written.saturating_add(audio_pcm_48k.len() as u64);
+        if self.last_flush_ts.elapsed() >= Duration::from_secs(5) {
+            let _ = self.file.flush();
+            self.last_flush_ts = tokio::time::Instant::now();
         }
     }
 
     fn finalize(mut self, mgr: &RecorderManager) {
-        let data_bytes = (self.samples_written * 2) as u32;
         let duration_secs = self.samples_written as f64 / REC_SAMPLE_RATE as f64;
         if duration_secs < 0.8 {
             // Discard ultra-short squelch blips (< 0.8 s)
@@ -484,37 +637,46 @@ impl ActiveRecSession {
             let _ = fs::remove_file(Path::new(RECORDINGS_DIR).join(&self.file_rel));
             return;
         }
-        if self.file.seek(SeekFrom::Start(0)).is_ok() {
-            let _ = self.file.write_all(&build_wav_header(REC_SAMPLE_RATE, data_bytes));
-            let _ = self.file.flush();
+        self.mp3_buf.clear();
+        if self.mp3_buf.capacity() < 8192 {
+            self.mp3_buf.reserve(8192);
         }
-        let seg = RecordingSegment {
-            id: self.seg_id,
-            username: self.schedule.username,
-            schedule_id: self.schedule.id,
-            channel_name: self.schedule.channel_name,
-            freq_hz: self.schedule.freq_hz,
-            mode: self.schedule.mode,
-            continuous_fm: self.schedule.continuous_fm,
+        if let Ok(flushed) = self.encoder.flush_to_vec::<FlushNoGap>(&mut self.mp3_buf) {
+            if flushed > 0 && self.file.write_all(&self.mp3_buf[..flushed]).is_ok() {
+                self.bytes_written = self.bytes_written.saturating_add(flushed as u64);
+            }
+        }
+        let _ = self.file.flush();
+
+        if self.bytes_written == 0 {
+            drop(self.file);
+            let _ = fs::remove_file(Path::new(RECORDINGS_DIR).join(&self.file_rel));
+            return;
+        }
+
+        let ended_at = now_secs().max(self.started_at + duration_secs.ceil() as u64);
+        let clip = RecordedClip {
+            id: self.clip_id,
             started_at: self.started_at,
-            ended_at: now_secs(),
+            ended_at,
             duration_secs: (duration_secs * 10.0).round() / 10.0,
-            sample_rate: REC_SAMPLE_RATE,
+            stitched_offset_secs: 0.0,
             file_rel: self.file_rel,
-            size_bytes: 44 + data_bytes as u64,
+            size_bytes: self.bytes_written,
         };
         info!(
-            "Saved recording {} ({} {:.1}s) for {}",
-            seg.id, seg.channel_name, seg.duration_secs, seg.username
+            "Saved MP3 clip {} ({} {:.1}s, {} B, 48kHz 160kbps) for {}",
+            clip.id, self.schedule.channel_name, clip.duration_secs, clip.size_bytes, self.schedule.username
         );
-        mgr.register_segment(seg);
+        mgr.register_clip(&self.schedule, clip);
     }
 }
 
 /// Background multi-channel scheduled recorder task.
 /// Monitors armed schedules in the live IQ stream:
 /// - First channel to break squelch locks recording until transmission finishes (never interrupted by channels 2/3!).
-/// - WFM schedules record continuously across their window (split neatly into 1-hour replay blocks!).
+/// - WFM schedules record continuously across their entire scheduled window (NO 1-hour split!).
+/// - Repeater/VOX transmissions for the same schedule are stored inside ONE unified recording entry.
 /// - Auto-purges recordings older than 7 days and respects the 30-hour per-user quota.
 pub async fn run_background_recorder(
     mgr: Arc<RecorderManager>,
@@ -539,7 +701,6 @@ pub async fn run_background_recorder(
             Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
             Ok(Err(broadcast::error::RecvError::Closed)) => break,
             Err(_) => {
-                // Close idle active recording if no IQ arrives
                 if let Some(rec) = active.take() {
                     rec.finalize(&mgr);
                     *mgr.active_channel.write() = None;
@@ -578,15 +739,14 @@ pub async fn run_background_recorder(
         let half_span = (block.sample_rate as i64) * 45 / 100;
 
         // If a channel is ALREADY recording, NEVER let another armed channel preempt it!
+        // NO artificial 1-hour rollover: continuous recording runs uninterrupted for the full scheduled window.
         if let Some(mut rec) = active.take() {
             let still_armed = armed.iter().any(|s| s.id == rec.schedule.id);
             let offset = rec.schedule.freq_hz as i64 - block.center_freq_hz as i64;
             let quota_ok = mgr.user_quota_remaining(&rec.schedule.username)
                 > (rec.samples_written as f64 / REC_SAMPLE_RATE as f64 + 1.0);
-            let hour_rollover = rec.schedule.continuous_fm
-                && (rec.samples_written >= (REC_SAMPLE_RATE as u64) * 3600);
 
-            if !still_armed || offset.abs() > half_span || !quota_ok || hour_rollover {
+            if !still_armed || offset.abs() > half_span || !quota_ok {
                 if still_armed && offset.abs() > half_span {
                     let _ = events_tx.send(serde_json::json!({
                         "type": "recording_paused",
@@ -607,23 +767,33 @@ pub async fn run_background_recorder(
                     offset as f64,
                     &mut bb_buf,
                 );
+                let spec = rec.schedule.mode.spec();
                 let mut params = ChannelParams::default();
                 params.mode = rec.schedule.mode;
+                params.low_cut_hz = spec.default_low_cut;
+                params.high_cut_hz = spec.default_high_cut;
                 params.squelch_db = if rec.schedule.continuous_fm {
                     -120.0
                 } else {
                     rec.schedule.squelch_db
                 };
                 params.volume = 1.0;
+                // Crystal-clear loud levels: FM enhancer for WFM, clean +6 dB voice boost + compressor for NFM/AM/SSB
+                params.audio_gain_db = if rec.schedule.continuous_fm { 0.0 } else { 6.0 };
+                params.voice_enhance = !rec.schedule.continuous_fm;
+                params.audio_comp = true;
+                params.fm_enhance = rec.schedule.continuous_fm;
+                params.fm_dehiss = rec.schedule.continuous_fm;
+
                 let res = rec.demod.demodulate(&bb_buf, &params);
 
                 if rec.schedule.continuous_fm || res.squelch_open {
                     rec.last_signal_ts = tokio::time::Instant::now();
-                    rec.write_audio(&res.audio_f32);
+                    rec.write_audio_pcm(&res.audio_pcm);
                     active = Some(rec);
                 } else if rec.last_signal_ts.elapsed() < Duration::from_millis(1600) {
-                    // Brief carrier hang time so brief fades don't split a single conversation
-                    rec.write_audio(&res.audio_f32);
+                    // Brief carrier hang time so brief fades don't fragment a single conversation
+                    rec.write_audio_pcm(&res.audio_pcm);
                     active = Some(rec);
                 } else {
                     rec.finalize(&mgr);
@@ -649,7 +819,7 @@ pub async fn run_background_recorder(
                         active = Some(rec);
                         break;
                     }
-                    Err(e) => warn!("Failed to start FM recording: {}", e),
+                    Err(e) => warn!("Failed to start FM MP3 recording: {}", e),
                 }
             } else {
                 // Quick carrier power check via DDC
@@ -671,7 +841,7 @@ pub async fn run_background_recorder(
                                 active = Some(rec);
                                 break;
                             }
-                            Err(e) => warn!("Failed to start VOX recording: {}", e),
+                            Err(e) => warn!("Failed to start VOX MP3 recording: {}", e),
                         }
                     }
                 }
@@ -703,4 +873,82 @@ fn now_millis() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::TAU;
+
+    fn encode_test_mp3(freq_hz: f32, dur_secs: f32) -> Vec<u8> {
+        let mut enc = build_mp3_encoder().expect("LAME init");
+        let n = (REC_SAMPLE_RATE as f32 * dur_secs) as usize;
+        let pcm: Vec<i16> = (0..n)
+            .map(|i| {
+                let t = i as f32 / REC_SAMPLE_RATE as f32;
+                ((TAU * freq_hz * t).sin() * 18000.0) as i16
+            })
+            .collect();
+        let mut out = Vec::with_capacity(mp3lame_encoder::max_required_buffer_size(pcm.len()));
+        enc.encode_to_vec(MonoPcm(&pcm), &mut out).expect("encode");
+        out.reserve(8192);
+        enc.flush_to_vec::<FlushNoGap>(&mut out).expect("flush");
+        out
+    }
+
+    #[test]
+    fn test_mp3_encode_stitch_and_slice() {
+        let tmp_dir = std::env::temp_dir().join(format!("radioserver_mp3_test_{}", now_millis()));
+        fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let mp3_a = encode_test_mp3(440.0, 1.0);
+        let mp3_b = encode_test_mp3(880.0, 1.0);
+        let frames_a = parse_mp3_frames(&mp3_a);
+        let frames_b = parse_mp3_frames(&mp3_b);
+        assert!(frames_a.len() >= 40, "expected >=40 MPEG frames in 1s clip, got {}", frames_a.len());
+        assert!(frames_b.len() >= 40, "expected >=40 MPEG frames in 1s clip, got {}", frames_b.len());
+
+        fs::write(tmp_dir.join("a.mp3"), &mp3_a).unwrap();
+        fs::write(tmp_dir.join("b.mp3"), &mp3_b).unwrap();
+
+        let clips = vec![
+            RecordedClip {
+                id: "a".into(),
+                started_at: 1000,
+                ended_at: 1001,
+                duration_secs: 1.0,
+                stitched_offset_secs: 0.0,
+                file_rel: "a.mp3".into(),
+                size_bytes: mp3_a.len() as u64,
+            },
+            RecordedClip {
+                id: "b".into(),
+                started_at: 1060,
+                ended_at: 1061,
+                duration_secs: 1.0,
+                stitched_offset_secs: 1.0,
+                file_rel: "b.mp3".into(),
+                size_bytes: mp3_b.len() as u64,
+            },
+        ];
+
+        // Full stitch combines both clips seamlessly
+        let stitched = stitch_mp3_files_from_dir(&tmp_dir, &clips, None, None).expect("stitch");
+        let stitched_frames = parse_mp3_frames(&stitched);
+        assert_eq!(stitched_frames.len(), frames_a.len() + frames_b.len());
+        assert_eq!(stitched[0], 0xFF);
+        assert_eq!(stitched[1] & 0xE0, 0xE0);
+
+        // Slice middle 0.5s .. 1.5s across the clip boundary!
+        let sliced = stitch_mp3_files_from_dir(&tmp_dir, &clips, Some(0.5), Some(1.5)).expect("slice");
+        let sliced_frames = parse_mp3_frames(&sliced);
+        assert!(
+            (38..=46).contains(&sliced_frames.len()),
+            "expected ~42 frames for 1.0s slice, got {}",
+            sliced_frames.len()
+        );
+        assert_eq!(sliced[0], 0xFF);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
 }

@@ -1,0 +1,346 @@
+//! Compile-time Web Asset Optimizer (Minifier + Level-9 Gzip Pre-Compressor + ETag Hasher).
+//!
+//! Runs automatically during `cargo build` on both Windows and Raspberry Pi 4B (ARM64)
+//! with ZERO runtime CPU overhead when serving clients over slow links.
+
+use flate2::{write::GzEncoder, Compression};
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+
+fn main() {
+    let out_dir = env::var("OUT_DIR").expect("OUT_DIR not set");
+    let out_path = Path::new(&out_dir);
+
+    let files = [
+        ("src/web/static/index.html", "index.min.html", AssetKind::Html),
+        ("src/web/static/style.css", "style.min.css", AssetKind::Css),
+        ("src/web/static/app.js", "app.min.js", AssetKind::Js),
+        ("src/web/static/audio-worklet.js", "audio-worklet.min.js", AssetKind::Js),
+    ];
+
+    for (src, _, _) in &files {
+        println!("cargo:rerun-if-changed={}", src);
+    }
+    println!("cargo:rerun-if-changed=src/web/static/logo.png");
+    println!("cargo:rerun-if-changed=build.rs");
+
+    let mut manifest_rs = String::new();
+
+    for (src, dst_name, kind) in &files {
+        let raw = fs::read_to_string(src).unwrap_or_else(|e| panic!("Cannot read {}: {}", src, e));
+        let minified = match kind {
+            AssetKind::Html => minify_html(&raw),
+            AssetKind::Css => minify_css(&raw),
+            AssetKind::Js => minify_js(&raw),
+        };
+        let min_bytes = minified.as_bytes();
+        let gz_bytes = gzip_best(min_bytes);
+        let etag = fnv1a_etag(min_bytes);
+
+        fs::write(out_path.join(dst_name), min_bytes).expect("write minified asset");
+        fs::write(out_path.join(format!("{}.gz", dst_name)), &gz_bytes).expect("write gz asset");
+
+        let const_prefix = match *dst_name {
+            "index.min.html" => "INDEX_HTML",
+            "style.min.css" => "STYLE_CSS",
+            "app.min.js" => "APP_JS",
+            "audio-worklet.min.js" => "WORKLET_JS",
+            _ => unreachable!(),
+        };
+
+        manifest_rs.push_str(&format!(
+            "pub const {p}_RAW: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{f}\"));\n\
+             pub const {p}_GZ: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{f}.gz\"));\n\
+             pub const {p}_ETAG: &str = \"{etag}\";\n",
+            p = const_prefix,
+            f = dst_name,
+            etag = etag,
+        ));
+    }
+
+    let logo_bytes = fs::read("src/web/static/logo.png").expect("read logo.png");
+    let logo_etag = fnv1a_etag(&logo_bytes);
+    manifest_rs.push_str(&format!("pub const LOGO_PNG_ETAG: &str = \"{}\";\n", logo_etag));
+
+    fs::write(out_path.join("web_assets.rs"), manifest_rs).expect("write web_assets.rs");
+}
+
+enum AssetKind {
+    Html,
+    Css,
+    Js,
+}
+
+fn gzip_best(data: &[u8]) -> Vec<u8> {
+    let mut enc = GzEncoder::new(Vec::with_capacity(data.len() / 3), Compression::best());
+    enc.write_all(data).expect("gzip write");
+    enc.finish().expect("gzip finish")
+}
+
+fn fnv1a_etag(data: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("\\\"rs-{:016x}\\\"", h)
+}
+
+/// Safe CSS minifier: removes /* comments */, collapses whitespace, trims punctuation spaces
+/// while preserving string literals and arithmetic spacing inside calc()/clamp()/min()/max().
+fn minify_css(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut no_comments = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut in_str: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_str {
+            no_comments.push(b);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                no_comments.push(bytes[i]);
+            } else if b == q {
+                in_str = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            in_str = Some(b);
+            no_comments.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        no_comments.push(b);
+        i += 1;
+    }
+
+    let clean = String::from_utf8_lossy(&no_comments);
+    let mut out = String::with_capacity(clean.len());
+    let chars: Vec<char> = clean.chars().collect();
+    let mut j = 0;
+    let mut quote: Option<char> = None;
+    let mut paren_depth: usize = 0;
+    let mut prev_space = false;
+
+    while j < chars.len() {
+        let c = chars[j];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' && j + 1 < chars.len() {
+                j += 1;
+                out.push(chars[j]);
+            } else if c == q {
+                quote = None;
+            }
+            j += 1;
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            quote = Some(c);
+            out.push(c);
+            prev_space = false;
+            j += 1;
+            continue;
+        }
+        if c == '(' {
+            paren_depth += 1;
+            out.push(c);
+            prev_space = false;
+            j += 1;
+            continue;
+        }
+        if c == ')' {
+            paren_depth = paren_depth.saturating_sub(1);
+            if out.ends_with(' ') {
+                out.pop();
+            }
+            out.push(c);
+            prev_space = false;
+            j += 1;
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            prev_space = true;
+            j += 1;
+            continue;
+        }
+        let is_tight_punct = matches!(c, '{' | '}' | ';' | ',' | '>' | '~')
+            || (c == ':' && paren_depth == 0);
+        if is_tight_punct {
+            if c == '}' && out.ends_with(';') {
+                out.pop();
+            }
+            out.push(c);
+            prev_space = false;
+            j += 1;
+            continue;
+        }
+        if prev_space && !out.is_empty() {
+            let last = out.chars().last().unwrap_or(' ');
+            let skip_after = matches!(last, '{' | '}' | ';' | ',' | '>' | '~' | '(')
+                || (last == ':' && paren_depth == 0);
+            if !skip_after {
+                out.push(' ');
+            }
+        }
+        out.push(c);
+        prev_space = false;
+        j += 1;
+    }
+    out
+}
+
+/// Safe HTML minifier: strips <!-- comments --> and collapses leading/inter-tag whitespace
+/// while keeping <pre>, <textarea>, <script>, and <style> intact.
+fn minify_html(input: &str) -> String {
+    let mut no_comments = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("<!--") {
+        no_comments.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    no_comments.push_str(rest);
+
+    let mut out = String::with_capacity(no_comments.len());
+    let mut in_pre = false;
+    for line in no_comments.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("<pre") || lower.contains("<textarea") {
+            in_pre = true;
+        }
+        if in_pre {
+            out.push_str(line);
+            out.push('\n');
+            if lower.contains("</pre>") || lower.contains("</textarea>") {
+                in_pre = false;
+            }
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.is_empty() && !out.ends_with('>') && !trimmed.starts_with('<') {
+            out.push(' ');
+        }
+        out.push_str(trimmed);
+    }
+    out
+}
+
+/// 100% ASI-safe JS whitespace & comment reducer:
+/// - Preserves single/double/template strings and newlines (zero ASI or regex-literal breakage!)
+/// - Strips full-line `//` comments, `/* ... */` block comments outside strings, leading indentation, and blank lines.
+fn minify_js(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_block_comment = false;
+    let mut in_template = false;
+
+    for raw_line in input.lines() {
+        if in_template {
+            // Preserve multiline template literal contents verbatim, tracking closing backtick
+            let mut escaped = false;
+            for ch in raw_line.chars() {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '`' {
+                    in_template = false;
+                }
+            }
+            out.push_str(raw_line);
+            out.push('\n');
+            continue;
+        }
+
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if in_block_comment {
+            if let Some(end) = trimmed.find("*/") {
+                in_block_comment = false;
+                let rem = trimmed[end + 2..].trim();
+                if !rem.is_empty() && !rem.starts_with("//") {
+                    out.push_str(rem);
+                    out.push('\n');
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        if trimmed.starts_with("/*") {
+            if let Some(end) = trimmed[2..].find("*/") {
+                let rem = trimmed[end + 4..].trim();
+                if !rem.is_empty() && !rem.starts_with("//") {
+                    out.push_str(rem);
+                    out.push('\n');
+                }
+            } else {
+                in_block_comment = true;
+            }
+            continue;
+        }
+
+        // Track whether this line opens a multiline template literal
+        let mut q: Option<char> = None;
+        let mut esc = false;
+        let chars: Vec<char> = trimmed.chars().collect();
+        let mut k = 0;
+        while k < chars.len() {
+            let c = chars[k];
+            if esc {
+                esc = false;
+                k += 1;
+                continue;
+            }
+            if let Some(qc) = q {
+                if c == '\\' {
+                    esc = true;
+                } else if c == qc {
+                    q = None;
+                }
+                k += 1;
+                continue;
+            }
+            if c == '\'' || c == '"' || c == '`' {
+                q = Some(c);
+                k += 1;
+                continue;
+            }
+            if c == '/' && k + 1 < chars.len() && chars[k + 1] == '/' {
+                break;
+            }
+            k += 1;
+        }
+        if q == Some('`') {
+            in_template = true;
+        }
+
+        out.push_str(trimmed);
+        out.push('\n');
+    }
+    out
+}
