@@ -2351,7 +2351,7 @@
       await resumePromise;
       state.audioActive = true;
       setAudioButtonsUi(true);
-      sendJson({ type: 'audio', muted: false });
+      sendJson({ type: 'audio', muted: false, adpcm: true });
     } catch (e) {
       state.audioActive = false;
       setAudioButtonsUi(false);
@@ -2421,7 +2421,7 @@
     const effective = Math.max(320, Math.min(4096, Math.round(cw * Math.min(4, Math.max(1, state.zoom || 1)))));
     if (Math.abs(effective - lastSentVpWidth) < 96) return;
     lastSentVpWidth = effective;
-    sendJson({ type: 'viewport', width: effective });
+    sendJson({ type: 'viewport', width: effective, adpcm: true });
   }
   window.addEventListener('resize', () => { sendViewportWidth(); });
 

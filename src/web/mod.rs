@@ -471,43 +471,58 @@ async fn serve_index(headers: HeaderMap) -> Response {
         web_assets::INDEX_HTML_GZ,
         "text/html; charset=utf-8",
         web_assets::INDEX_HTML_ETAG,
-        "public, no-cache",
-        Some("</style.css>; rel=preload; as=style, </app.js>; rel=preload; as=script"),
+        "no-store, no-cache, must-revalidate",
+        Some(web_assets::INDEX_PRELOAD_LINK),
     )
 }
 
-async fn serve_css(headers: HeaderMap) -> Response {
+async fn serve_css(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let cc = if q.contains_key("v") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache, must-revalidate"
+    };
     serve_precompressed_asset(
         &headers,
         web_assets::STYLE_CSS_RAW,
         web_assets::STYLE_CSS_GZ,
         "text/css; charset=utf-8",
         web_assets::STYLE_CSS_ETAG,
-        "public, max-age=3600, stale-while-revalidate=86400",
+        cc,
         None,
     )
 }
 
-async fn serve_js(headers: HeaderMap) -> Response {
+async fn serve_js(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let cc = if q.contains_key("v") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache, must-revalidate"
+    };
     serve_precompressed_asset(
         &headers,
         web_assets::APP_JS_RAW,
         web_assets::APP_JS_GZ,
         "application/javascript; charset=utf-8",
         web_assets::APP_JS_ETAG,
-        "public, max-age=3600, stale-while-revalidate=86400",
+        cc,
         None,
     )
 }
 
-async fn serve_worklet(headers: HeaderMap) -> Response {
+async fn serve_worklet(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let cc = if q.contains_key("v") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache, must-revalidate"
+    };
     serve_precompressed_asset(
         &headers,
         web_assets::WORKLET_JS_RAW,
         web_assets::WORKLET_JS_GZ,
         "application/javascript; charset=utf-8",
         web_assets::WORKLET_JS_ETAG,
-        "public, max-age=86400",
+        cc,
         None,
     )
 }
@@ -1663,6 +1678,8 @@ enum ClientMsg {
         ctcss_hz: Option<f32>,
         dcs_code: Option<u16>,
         dcs_inverted: Option<bool>,
+        #[serde(default)]
+        adpcm: Option<bool>,
     },
     Hw {
         sample_rate: Option<u32>,
@@ -1688,7 +1705,32 @@ enum ClientMsg {
     /// Browser waterfall viewport width (in CSS pixels * zoom hint) so server sends exact needed FFT bins
     Viewport {
         width: u16,
+        #[serde(default)]
+        adpcm: Option<bool>,
     },
+}
+
+/// Backward-compatible raw 16-bit PCM fallback for older cached browser tabs that have not yet negotiated IMA-ADPCM.
+fn append_adaptive_pcm_i16(frame: &mut Vec<u8>, pcm: &[i16], tier: u8) {
+    match tier {
+        1 => {
+            for chunk in pcm.chunks_exact(2) {
+                let avg = ((chunk[0] as i32 + chunk[1] as i32) >> 1) as i16;
+                frame.extend_from_slice(&avg.to_le_bytes());
+            }
+        }
+        2 => {
+            for chunk in pcm.chunks_exact(3) {
+                let avg = ((chunk[0] as i32 + chunk[1] as i32 + chunk[2] as i32) / 3) as i16;
+                frame.extend_from_slice(&avg.to_le_bytes());
+            }
+        }
+        _ => {
+            for &s in pcm {
+                frame.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+    }
 }
 
 const IMA_INDEX_TABLE: [i8; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
@@ -1869,6 +1911,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let init_low = init_rx.low_cut_hz;
     let init_high = init_rx.high_cut_hz;
     let audio_muted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Enabled once client announces ADPCM capability (Viewport / Audio adpcm:true) so stale cached tabs NEVER hear static!
+    let adpcm_enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Per-client adaptive bandwidth tier: 0 = high (full power), 1 = medium (2x), 2 = low (4x WF / 3x audio)
     let net_tier = Arc::new(AtomicU8::new(0));
     // Client waterfall viewport width hint (in pixels * zoom) so server never sends wasted invisible FFT bins
@@ -1971,6 +2015,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let dsp_rx_state = state.receiver_state.clone();
     let dsp_dirty = state.receiver_dirty.clone();
     let dsp_muted = audio_muted.clone();
+    let dsp_adpcm = adpcm_enabled.clone();
     let dsp_tier = net_tier.clone();
     let dsp_store = state.broadcast_store.clone();
     let dsp_logos = state.logos.clone();
@@ -2196,15 +2241,20 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     if !dab_out.audio.is_empty() || dab_meter_div % 6 == 0 {
                         let mono_samples = dab_out.audio.len() / 2;
                         let step = match tier { 1 => 2, 2 => 3, _ => 1 };
+                        let use_adpcm = dsp_adpcm.load(Ordering::Relaxed);
                         let byte_len = if send_pcm && mono_samples > 0 {
-                            11 + (mono_samples / step) / 2 + 2
+                            if use_adpcm {
+                                11 + (mono_samples / step) / 2 + 2
+                            } else {
+                                6 + (mono_samples / step) * 2
+                            }
                         } else {
                             6
                         };
                         let mut frame = Vec::with_capacity(byte_len);
                         frame.push(AUDIO_FRAME_TAG);
                         frame.extend_from_slice(&dab_out.level_dbfs.to_le_bytes());
-                        let mut flags = ((tier & 0x03) << 3) | (1 << 5); // bit 5 = IMA-ADPCM 4:1
+                        let mut flags = ((tier & 0x03) << 3) | if use_adpcm { 1 << 5 } else { 0 };
                         if dab.has_sync() {
                             flags |= (1 << 0) | (1 << 2); // SQL open + OFDM/FIC LOCK
                         }
@@ -2219,7 +2269,11 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                 .chunks_exact(2)
                                 .map(|lr| ((lr[0] + lr[1]) * 0.5 * gain).clamp(-32768.0, 32767.0) as i16)
                                 .collect();
-                            append_adaptive_adpcm_i16(&mut frame, &mono, tier, &mut adpcm_idx);
+                            if use_adpcm {
+                                append_adaptive_adpcm_i16(&mut frame, &mono, tier, &mut adpcm_idx);
+                            } else {
+                                append_adaptive_pcm_i16(&mut frame, &mono, tier);
+                            }
                         }
                         let _ = dsp_audio_tx.try_send(Message::Binary(frame.into()));
                     }
@@ -2364,13 +2418,22 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             let pcm_slice = ext_pcm.as_deref().unwrap_or(&out.audio_pcm);
             if !pcm_slice.is_empty() {
                 let send_pcm = !dsp_muted.load(Ordering::Relaxed);
+                let use_adpcm = dsp_adpcm.load(Ordering::Relaxed);
                 let tier = dsp_tier.load(Ordering::Relaxed).min(2);
                 let step = match tier { 1 => 2, 2 => 3, _ => 1 };
-                let byte_len = if send_pcm { 11 + (pcm_slice.len() / step) / 2 + 2 } else { 6 };
+                let byte_len = if send_pcm {
+                    if use_adpcm {
+                        11 + (pcm_slice.len() / step) / 2 + 2
+                    } else {
+                        6 + (pcm_slice.len() / step) * 2
+                    }
+                } else {
+                    6
+                };
                 let mut frame = Vec::with_capacity(byte_len);
                 frame.push(AUDIO_FRAME_TAG);
                 frame.extend_from_slice(&out.s_meter_db.to_le_bytes());
-                let mut flags = ((tier & 0x03) << 3) | (1 << 5); // bit 5 = IMA-ADPCM 4:1
+                let mut flags = ((tier & 0x03) << 3) | if use_adpcm { 1 << 5 } else { 0 };
                 if out.squelch_open {
                     flags |= 1 << 0;
                 }
@@ -2382,7 +2445,11 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }
                 frame.push(flags);
                 if send_pcm {
-                    append_adaptive_adpcm_i16(&mut frame, pcm_slice, tier, &mut adpcm_idx);
+                    if use_adpcm {
+                        append_adaptive_adpcm_i16(&mut frame, pcm_slice, tier, &mut adpcm_idx);
+                    } else {
+                        append_adaptive_pcm_i16(&mut frame, pcm_slice, tier);
+                    }
                 }
                 let _ = dsp_audio_tx.try_send(Message::Binary(frame.into()));
             }
@@ -2466,6 +2533,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     ctcss_hz,
                     dcs_code,
                     dcs_inverted,
+                    adpcm,
                 }) => {
                     let mut shared_changed = false;
                     {
@@ -2542,6 +2610,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     }
                     if let Some(m) = muted {
                         audio_muted.store(m, Ordering::Relaxed);
+                    }
+                    if let Some(a) = adpcm {
+                        adpcm_enabled.store(a, Ordering::Relaxed);
                     }
                     if shared_changed {
                         state.notify_receiver_changed(client_id);
@@ -2636,8 +2707,10 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     let pong = serde_json::json!({ "type": "pong", "t": t });
                     let _ = ctrl_tx.try_send(Message::Text(pong.to_string().into()));
                 }
-                Ok(ClientMsg::Viewport { width }) => {
+                Ok(ClientMsg::Viewport { width, adpcm }) => {
                     client_wf_width.store(width.clamp(320, 8192), Ordering::Relaxed);
+                    // Only v0.3.0-beta.8+ clients send Viewport, and all of them support 4:1 IMA-ADPCM
+                    adpcm_enabled.store(adpcm.unwrap_or(true), Ordering::Relaxed);
                 }
                 Err(e) => {
                     debug!("Invalid WS JSON message: {} ({})", e, txt);
@@ -3604,5 +3677,10 @@ mod tests {
             );
             assert!(etag.starts_with("\"rs-") && etag.ends_with('"'), "{name} invalid ETag: {etag}");
         }
+        let html = std::str::from_utf8(web_assets::INDEX_HTML_RAW).unwrap();
+        assert!(html.contains("/app.js?v="), "index.html must include versioned /app.js?v= for Cloudflare cache-busting");
+        assert!(html.contains("/style.css?v="), "index.html must include versioned /style.css?v= for Cloudflare cache-busting");
+        let js = std::str::from_utf8(web_assets::APP_JS_RAW).unwrap();
+        assert!(js.contains("/audio-worklet.js?v="), "app.js must include versioned /audio-worklet.js?v=");
     }
 }

@@ -13,42 +13,60 @@ fn main() {
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR not set");
     let out_path = Path::new(&out_dir);
 
-    let files = [
-        ("src/web/static/index.html", "index.min.html", AssetKind::Html),
-        ("src/web/static/style.css", "style.min.css", AssetKind::Css),
-        ("src/web/static/app.js", "app.min.js", AssetKind::Js),
-        ("src/web/static/audio-worklet.js", "audio-worklet.min.js", AssetKind::Js),
+    let watch_files = [
+        "src/web/static/index.html",
+        "src/web/static/style.css",
+        "src/web/static/app.js",
+        "src/web/static/audio-worklet.js",
+        "src/web/static/logo.png",
+        "build.rs",
     ];
-
-    for (src, _, _) in &files {
+    for src in &watch_files {
         println!("cargo:rerun-if-changed={}", src);
     }
-    println!("cargo:rerun-if-changed=src/web/static/logo.png");
-    println!("cargo:rerun-if-changed=build.rs");
 
     let mut manifest_rs = String::new();
 
-    for (src, dst_name, kind) in &files {
-        let raw = fs::read_to_string(src).unwrap_or_else(|e| panic!("Cannot read {}: {}", src, e));
-        let minified = match kind {
-            AssetKind::Html => minify_html(&raw),
-            AssetKind::Css => minify_css(&raw),
-            AssetKind::Js => minify_js(&raw),
-        };
+    // 1. Build worklet & CSS first so their content hashes can be injected into app.js & index.html
+    let worklet_raw = fs::read_to_string("src/web/static/audio-worklet.js").expect("read worklet");
+    let worklet_min = minify_js(&worklet_raw);
+    let worklet_ver = fnv1a_short_ver(worklet_min.as_bytes());
+
+    let css_raw = fs::read_to_string("src/web/static/style.css").expect("read style.css");
+    let css_min = minify_css(&css_raw);
+    let css_ver = fnv1a_short_ver(css_min.as_bytes());
+
+    // 2. Inject versioned worklet URL into app.js before minifying/hashing
+    let app_raw = fs::read_to_string("src/web/static/app.js")
+        .expect("read app.js")
+        .replace(
+            "'/audio-worklet.js'",
+            &format!("'/audio-worklet.js?v={}'", worklet_ver),
+        );
+    let app_min = minify_js(&app_raw);
+    let app_ver = fnv1a_short_ver(app_min.as_bytes());
+
+    // 3. Inject versioned CSS & JS URLs into index.html (permanent Cloudflare & browser cache-busting!)
+    let index_raw = fs::read_to_string("src/web/static/index.html")
+        .expect("read index.html")
+        .replace("\"/style.css\"", &format!("\"/style.css?v={}\"", css_ver))
+        .replace("\"/app.js\"", &format!("\"/app.js?v={}\"", app_ver));
+    let index_min = minify_html(&index_raw);
+
+    let built = [
+        ("INDEX_HTML", "index.min.html", index_min),
+        ("STYLE_CSS", "style.min.css", css_min),
+        ("APP_JS", "app.min.js", app_min),
+        ("WORKLET_JS", "audio-worklet.min.js", worklet_min),
+    ];
+
+    for (const_prefix, dst_name, minified) in &built {
         let min_bytes = minified.as_bytes();
         let gz_bytes = gzip_best(min_bytes);
         let etag = fnv1a_etag(min_bytes);
 
         fs::write(out_path.join(dst_name), min_bytes).expect("write minified asset");
         fs::write(out_path.join(format!("{}.gz", dst_name)), &gz_bytes).expect("write gz asset");
-
-        let const_prefix = match *dst_name {
-            "index.min.html" => "INDEX_HTML",
-            "style.min.css" => "STYLE_CSS",
-            "app.min.js" => "APP_JS",
-            "audio-worklet.min.js" => "WORKLET_JS",
-            _ => unreachable!(),
-        };
 
         manifest_rs.push_str(&format!(
             "pub const {p}_RAW: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{f}\"));\n\
@@ -60,17 +78,17 @@ fn main() {
         ));
     }
 
+    manifest_rs.push_str(&format!(
+        "pub const INDEX_PRELOAD_LINK: &str = \"</style.css?v={cv}>; rel=preload; as=style, </app.js?v={av}>; rel=preload; as=script\";\n",
+        cv = css_ver,
+        av = app_ver,
+    ));
+
     let logo_bytes = fs::read("src/web/static/logo.png").expect("read logo.png");
     let logo_etag = fnv1a_etag(&logo_bytes);
     manifest_rs.push_str(&format!("pub const LOGO_PNG_ETAG: &str = \"{}\";\n", logo_etag));
 
     fs::write(out_path.join("web_assets.rs"), manifest_rs).expect("write web_assets.rs");
-}
-
-enum AssetKind {
-    Html,
-    Css,
-    Js,
 }
 
 fn gzip_best(data: &[u8]) -> Vec<u8> {
@@ -79,13 +97,21 @@ fn gzip_best(data: &[u8]) -> Vec<u8> {
     enc.finish().expect("gzip finish")
 }
 
-fn fnv1a_etag(data: &[u8]) -> String {
+fn fnv1a_hash(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in data {
         h ^= b as u64;
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
-    format!("\\\"rs-{:016x}\\\"", h)
+    h
+}
+
+fn fnv1a_short_ver(data: &[u8]) -> String {
+    format!("{:08x}", (fnv1a_hash(data) & 0xffff_ffff) as u32)
+}
+
+fn fnv1a_etag(data: &[u8]) -> String {
+    format!("\\\"rs-{:016x}\\\"", fnv1a_hash(data))
 }
 
 /// Safe CSS minifier: removes /* comments */, collapses whitespace, trims punctuation spaces
