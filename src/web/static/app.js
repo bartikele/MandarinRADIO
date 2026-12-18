@@ -68,7 +68,11 @@
     lastFftMaxDb: -5,
     showSpecBookmarks: localStorage.getItem('rs_spec_bookmarks') !== '0',
     netTier: 'high',
+    netMode: 'auto', // 'auto' | 'high' | 'medium' | 'low'
     netRttMs: 0,
+    netEmaRttMs: 0,
+    netSlowStreak: 0,
+    netLastChangeTs: 0,
     lastPingSentTs: 0,
     activeRecordingCh: null,
     wfFrameCount: 0,
@@ -1928,11 +1932,15 @@
 
   // ---- Waterfall & Spectrum ----
   function handleWaterfallFrame(view) {
+    if (!view || view.byteLength < 23) return;
     const cf = Number(view.getBigUint64(1, true));
     const sr = view.getUint32(9, true);
-    const fftSize = view.getUint16(13, true);
+    const rawFftSize = view.getUint16(13, true);
     const minDb = view.getFloat32(15, true);
     const maxDb = view.getFloat32(19, true);
+    const availBins = view.byteLength - 23;
+    const fftSize = Math.min(rawFftSize, availBins);
+    if (fftSize < 16) return;
     const bins = new Uint8Array(view.buffer, view.byteOffset + 23, fftSize);
 
     state.centerFreqHz = cf;
@@ -2351,6 +2359,72 @@
     }
   }
 
+  const IMA_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+  const IMA_STEP_TABLE = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+  ];
+
+  function decodeImaAdpcmFrame(view, upFactor) {
+    if (view.byteLength < 11) return null;
+    let pred = view.getInt16(6, true);
+    let idx = Math.max(0, Math.min(88, view.getUint8(8)));
+    const count = view.getUint16(9, true);
+    const maxNibbles = (view.byteLength - 11) * 2;
+    const total = Math.min(count, maxNibbles + 1);
+    if (total <= 0) return null;
+
+    const out = new Float32Array(total * upFactor);
+    const inv = 1.0 / 32768.0;
+    let prev = state._lastUpSample || (pred * inv);
+    const emit = (valF, i) => {
+      if (upFactor === 1) {
+        out[i] = valF;
+      } else {
+        const base = i * upFactor;
+        for (let k = 0; k < upFactor; k++) {
+          out[base + k] = prev + (valF - prev) * ((k + 1) / upFactor);
+        }
+        prev = valF;
+      }
+    };
+
+    emit(pred * inv, 0);
+    for (let i = 1; i < total; i++) {
+      const nibIdx = i - 1;
+      const byte = view.getUint8(11 + (nibIdx >> 1));
+      const code = (nibIdx & 1) === 0 ? (byte & 0x0f) : ((byte >> 4) & 0x0f);
+      const step = IMA_STEP_TABLE[idx];
+      let delta = step >> 3;
+      if (code & 4) delta += step;
+      if (code & 2) delta += step >> 1;
+      if (code & 1) delta += step >> 2;
+      pred = (code & 8) ? (pred - delta) : (pred + delta);
+      if (pred > 32767) pred = 32767;
+      else if (pred < -32768) pred = -32768;
+      idx += IMA_INDEX_TABLE[code];
+      if (idx < 0) idx = 0;
+      else if (idx > 88) idx = 88;
+      emit(pred * inv, i);
+    }
+    state._lastUpSample = prev;
+    return out;
+  }
+
+  let lastSentVpWidth = 0;
+  function sendViewportWidth() {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    const cw = (wfCanvas && wfCanvas.clientWidth) ? wfCanvas.clientWidth : window.innerWidth;
+    const effective = Math.max(320, Math.min(4096, Math.round(cw * Math.min(4, Math.max(1, state.zoom || 1)))));
+    if (Math.abs(effective - lastSentVpWidth) < 96) return;
+    lastSentVpWidth = effective;
+    sendJson({ type: 'viewport', width: effective });
+  }
+  window.addEventListener('resize', () => { sendViewportWidth(); });
+
   function handleAudioFrame(view) {
     const sMeterDb = view.getFloat32(1, true);
     const flags = view.getUint8(5);
@@ -2374,28 +2448,32 @@
     }
 
     if (state.audioActive && state.audioNode && view.byteLength > 6) {
-      const numSamples = (view.byteLength - 6) >> 1;
       const decTier = (flags >> 3) & 0x03;
       const upFactor = decTier === 1 ? 2 : decTier === 2 ? 3 : 1;
-      let f32;
-      if (upFactor === 1) {
-        f32 = new Float32Array(numSamples);
-        for (let i = 0; i < numSamples; i++) f32[i] = view.getInt16(6 + i * 2, true) / 32768.0;
+      const isAdpcm = (flags & 0x20) !== 0;
+      let f32 = null;
+      if (isAdpcm) {
+        f32 = decodeImaAdpcmFrame(view, upFactor);
       } else {
-        // Linear upsample 2x (24 kHz) or 3x (16 kHz) back to 48 kHz for crystal-clear adaptive playback
-        f32 = new Float32Array(numSamples * upFactor);
-        let prev = state._lastUpSample || 0;
-        for (let i = 0; i < numSamples; i++) {
-          const cur = view.getInt16(6 + i * 2, true) / 32768.0;
-          const base = i * upFactor;
-          for (let k = 0; k < upFactor; k++) {
-            const alpha = (k + 1) / upFactor;
-            f32[base + k] = prev + (cur - prev) * alpha;
+        const numSamples = (view.byteLength - 6) >> 1;
+        if (upFactor === 1) {
+          f32 = new Float32Array(numSamples);
+          for (let i = 0; i < numSamples; i++) f32[i] = view.getInt16(6 + i * 2, true) / 32768.0;
+        } else {
+          f32 = new Float32Array(numSamples * upFactor);
+          let prev = state._lastUpSample || 0;
+          for (let i = 0; i < numSamples; i++) {
+            const cur = view.getInt16(6 + i * 2, true) / 32768.0;
+            const base = i * upFactor;
+            for (let k = 0; k < upFactor; k++) {
+              f32[base + k] = prev + (cur - prev) * ((k + 1) / upFactor);
+            }
+            prev = cur;
           }
-          prev = cur;
+          state._lastUpSample = prev;
         }
-        state._lastUpSample = prev;
       }
+      if (!f32 || !f32.length) return;
       if (state.audioMode === 'worklet' && state.audioNode.port) {
         state.audioNode.port.postMessage(f32, [f32.buffer]);
       } else if (state.audioMode === 'script') {
@@ -2796,31 +2874,73 @@
     }
   }
 
+  function updateNetHudLabel() {
+    const el = $('hud-net');
+    if (!el) return;
+    const lbl = state.netTier === 'high' ? 'HD' : state.netTier === 'medium' ? 'ECO' : 'LOW';
+    const rttTxt = state.netRttMs > 0 ? ` ${Math.round(state.netRttMs)}ms` : '';
+    const lockTxt = state.netMode !== 'auto' ? '*' : '';
+    el.textContent = `${lbl}${lockTxt}${rttTxt}`;
+    el.style.color = state.netTier === 'high' ? '#4ade80' : state.netTier === 'medium' ? '#ffb800' : '#ff6b63';
+    el.title = `Jakość strumienia: ${lbl} (${state.netMode === 'auto' ? 'Auto' : 'Ręcznie'}) — kliknij, aby zmienić`;
+  }
+
   function setNetQualityTier(tier) {
-    if (tier === state.netTier) return;
+    const changed = tier !== state.netTier;
     state.netTier = tier;
-    sendJson({ type: 'net_quality', tier });
-    if ($('hud-net')) {
-      $('hud-net').textContent = tier === 'high' ? 'HD' : tier === 'medium' ? 'ECO' : 'LOW';
-      $('hud-net').style.color = tier === 'high' ? '#4ade80' : tier === 'medium' ? '#ffb800' : '#ff6b63';
+    if (changed) {
+      state.netLastChangeTs = Date.now();
+      sendJson({ type: 'net_quality', tier });
     }
+    updateNetHudLabel();
   }
 
   function evaluateNetworkQuality(rttMs) {
     state.netRttMs = rttMs;
+    if (state.netMode !== 'auto') {
+      updateNetHudLabel();
+      return;
+    }
+    // Smooth EWMA RTT + asymmetric cooldown prevents HD <-> LOW flapping over Cloudflare Tunnel
+    state.netEmaRttMs = state.netEmaRttMs > 0
+      ? (state.netEmaRttMs * 0.65 + rttMs * 0.35)
+      : rttMs;
+    const ema = state.netEmaRttMs;
     const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
     const connSlow = conn && (conn.saveData || conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g');
     const connMed = conn && conn.effectiveType === '3g';
-    let target = 'high';
-    if (connSlow || rttMs >= 290) target = 'low';
-    else if (connMed || rttMs >= 135) target = 'medium';
-    else if (rttMs < 95 && !connMed && !connSlow) target = 'high';
-    else target = state.netTier;
-    setNetQualityTier(target);
-    if ($('hud-net')) {
-      const lbl = state.netTier === 'high' ? 'HD' : state.netTier === 'medium' ? 'ECO' : 'LOW';
-      $('hud-net').textContent = `${lbl} ${Math.round(rttMs)}ms`;
+    const sinceChange = Date.now() - (state.netLastChangeTs || 0);
+
+    let desired = state.netTier;
+    if (connSlow || ema >= 360) {
+      state.netSlowStreak++;
+      if (state.netSlowStreak >= 2 || rttMs >= 600) desired = 'low';
+    } else if (connMed || ema >= 170) {
+      state.netSlowStreak++;
+      if (state.netTier === 'high' && state.netSlowStreak >= 2) desired = 'medium';
+      else if (state.netTier === 'low' && ema < 220 && sinceChange > 12_000) desired = 'medium';
+    } else {
+      state.netSlowStreak = 0;
+      if (state.netTier !== 'high' && ema < 115 && sinceChange > 12_000) {
+        desired = state.netTier === 'low' ? 'medium' : 'high';
+      }
     }
+    setNetQualityTier(desired);
+  }
+
+  if ($('hud-net')) {
+    $('hud-net').style.cursor = 'pointer';
+    $('hud-net').onclick = () => {
+      const order = ['auto', 'high', 'medium', 'low'];
+      const next = order[(order.indexOf(state.netMode) + 1) % order.length];
+      state.netMode = next;
+      if (next !== 'auto') {
+        state.netTier = '';
+        setNetQualityTier(next);
+      } else {
+        updateNetHudLabel();
+      }
+    };
   }
 
   // ---- System Resources Monitor ----
@@ -3235,6 +3355,8 @@
           } else {
             sendJson({ type: 'net_quality', tier: 'high' });
           }
+          lastSentVpWidth = 0;
+          sendViewportWidth();
           if (state.activeView === 'map') renderMap();
           if (msg.receiver) {
             applyServerReceiverState(msg.receiver);
@@ -3784,7 +3906,7 @@
     if ($('set-wf-max-db')) { $('set-wf-max-db').value = String(state.wfMaxDb); $('set-wf-max-val').textContent = `${state.wfMaxDb} dB`; }
   };
   $('step-select').onchange = (e) => { state.stepHz = Number(e.target.value); syncWfControls(); };
-  $('wf-zoom').oninput = (e) => { state.zoom = Number(e.target.value); $('wf-zoom-val').textContent = state.zoom.toFixed(1) + 'x'; drawRuler(); syncWfControls(); };
+  $('wf-zoom').oninput = (e) => { state.zoom = Number(e.target.value); $('wf-zoom-val').textContent = state.zoom.toFixed(1) + 'x'; drawRuler(); syncWfControls(); sendViewportWidth(); };
   $('btn-center-tune').onclick = () => setTuneFreq(state.tuneFreqHz, true);
   $('wf-colormap').onchange = (e) => { state.colormapName = e.target.value; buildColormap(e.target.value); syncWfControls(); };
   $('wf-min-db').oninput = (e) => { state.wfMinDb = Number(e.target.value); $('wf-min-val').textContent = state.wfMinDb; syncWfControls(); };

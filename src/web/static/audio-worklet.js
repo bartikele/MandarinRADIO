@@ -8,7 +8,7 @@ class SdrAudioProcessor extends AudioWorkletProcessor {
     this.writeIdx = 0;
     this.available = 0;
     this.started = false;
-    this.prebuffer = 2400; // ~50 ms jitter buffer
+    this.prebuffer = 1440; // ~30 ms ultra-snappy jitter buffer
 
     this.port.onmessage = (event) => {
       const samples = event.data;
@@ -23,10 +23,10 @@ class SdrAudioProcessor extends AudioWorkletProcessor {
         this.writeIdx = (this.writeIdx + 1) % this.capacity;
         this.available++;
       }
-      // Trim excess drift if buffer grows beyond ~400 ms (gives DAB+ 120 ms HE-AAC superframes clean headroom)
-      const maxTarget = 19200;
+      // Trim excess drift if buffer grows beyond ~250 ms (keeps tuning response snappy & DAB+ clean)
+      const maxTarget = 12000;
       if (this.available > maxTarget) {
-        const skip = this.available - 9600;
+        const skip = this.available - 4800;
         this.readIdx = (this.readIdx + skip) % this.capacity;
         this.available -= skip;
       }

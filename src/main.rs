@@ -502,7 +502,10 @@ async fn main() -> Result<()> {
     };
     let app = build_router(app_state);
 
-    let listener = tokio::net::TcpListener::bind(cli.bind).await?;
+    use axum::serve::ListenerExt;
+    let listener = tokio::net::TcpListener::bind(cli.bind).await?.tap_io(|tcp| {
+        let _ = tcp.set_nodelay(true);
+    });
     info!("==========================================================");
     info!("  MandarinSDR V3/V4 WebSDR running at http://{}", cli.bind);
     info!("  Open in browser: http://127.0.0.1:{}", cli.bind.port());

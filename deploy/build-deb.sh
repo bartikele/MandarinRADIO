@@ -30,6 +30,7 @@ mkdir -p \
     "${STAGE}/usr/bin" \
     "${STAGE}/lib/systemd/system" \
     "${STAGE}/etc/default" \
+    "${STAGE}/etc/sudoers.d" \
     "${STAGE}/etc/udev/rules.d" \
     "${STAGE}/etc/modprobe.d"
 
@@ -39,6 +40,12 @@ install -m 0644 "${ROOT_DIR}/deploy/mandarinsdr.service" "${STAGE}/lib/systemd/s
 install -m 0644 "${ROOT_DIR}/deploy/mandarinsdr.default" "${STAGE}/etc/default/mandarinsdr"
 install -m 0644 "${ROOT_DIR}/deploy/99-rtlsdr.rules" "${STAGE}/etc/udev/rules.d/99-mandarinsdr-rtlsdr.rules"
 install -m 0644 "${ROOT_DIR}/deploy/blacklist-mandarinsdr-rtlsdr.conf" "${STAGE}/etc/modprobe.d/blacklist-mandarinsdr-rtlsdr.conf"
+
+# Scoped sudoers rule allowing ONLY RadioServer Admin panel to trigger `mandarinsdr-ctl update`
+cat > "${STAGE}/etc/sudoers.d/mandarinsdr-update" <<'SUDOEOF'
+mandarinsdr ALL=(root) NOPASSWD: /usr/bin/mandarinsdr-ctl update
+SUDOEOF
+chmod 0440 "${STAGE}/etc/sudoers.d/mandarinsdr-update"
 
 # Normalize any CRLF if edited on Windows
 sed -i 's/\r$//' \
@@ -85,6 +92,10 @@ fi
 
 mkdir -p /var/lib/mandarinsdr
 chown -R mandarinsdr:plugdev /var/lib/mandarinsdr
+if [[ -f /etc/sudoers.d/mandarinsdr-update ]]; then
+    chown root:root /etc/sudoers.d/mandarinsdr-update || true
+    chmod 0440 /etc/sudoers.d/mandarinsdr-update || true
+fi
 
 # Unload kernel DVB-T driver immediately so RTL-SDR works without rebooting
 if command -v modprobe >/dev/null 2>&1; then

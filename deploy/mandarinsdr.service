@@ -17,7 +17,8 @@ RestartSec=3
 Nice=-5
 LimitNOFILE=65536
 AmbientCapabilities=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
+# Allow strictly scoped `sudo -n /usr/bin/mandarinsdr-ctl update` from Admin Settings UI
+NoNewPrivileges=false
 
 [Install]
 WantedBy=multi-user.target

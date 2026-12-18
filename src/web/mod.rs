@@ -16,7 +16,7 @@ use rustfft::num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicU8, AtomicUsize, Ordering},
+    atomic::{AtomicU16, AtomicU8, AtomicUsize, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
@@ -1685,23 +1685,118 @@ enum ClientMsg {
     Ping {
         t: u64,
     },
+    /// Browser waterfall viewport width (in CSS pixels * zoom hint) so server sends exact needed FFT bins
+    Viewport {
+        width: u16,
+    },
 }
 
-/// Peak-hold downsamples a binary waterfall frame (`0x01` + 20-byte header + N u8 bins) by `factor` (2 or 4).
-/// Preserves narrow carriers/signals cleanly while slashing bandwidth 2x-4x on weak connections!
+const IMA_INDEX_TABLE: [i8; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+const IMA_STEP_TABLE: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+/// Zero-latency 4:1 IMA-ADPCM encoder (16-bit PCM -> 4-bit nibbles, 768 kbps -> 192 kbps @ 48 kHz!).
+/// Each frame carries its exact initial sample + step index so dropped packets NEVER cause drift.
+fn append_adaptive_adpcm_i16(frame: &mut Vec<u8>, pcm: &[i16], tier: u8, step_index: &mut i32) {
+    let step_decim = match tier {
+        1 => 2usize, // 24 kHz -> 96 kbps ADPCM
+        2 => 3usize, // 16 kHz -> 64 kbps ADPCM
+        _ => 1usize, // 48 kHz -> 192 kbps ADPCM
+    };
+    let mut samples: Vec<i16> = if step_decim == 1 {
+        pcm.to_vec()
+    } else {
+        pcm.chunks_exact(step_decim)
+            .map(|c| (c.iter().map(|&v| v as i32).sum::<i32>() / step_decim as i32) as i16)
+            .collect()
+    };
+    if samples.is_empty() {
+        return;
+    }
+    if samples.len() > u16::MAX as usize {
+        samples.truncate(u16::MAX as usize);
+    }
+
+    let mut pred = samples[0] as i32;
+    let mut idx = (*step_index).clamp(0, 88);
+    // Self-contained 5-byte ADPCM sub-header: [pred:i16][idx:u8][count:u16]
+    frame.extend_from_slice(&(pred as i16).to_le_bytes());
+    frame.push(idx as u8);
+    frame.extend_from_slice(&(samples.len() as u16).to_le_bytes());
+
+    let mut packed = 0u8;
+    let mut has_low = false;
+    for &s in &samples[1..] {
+        let step = IMA_STEP_TABLE[idx as usize];
+        let mut diff = (s as i32) - pred;
+        let mut code = 0i32;
+        if diff < 0 {
+            code = 8;
+            diff = -diff;
+        }
+        let mut delta = step >> 3;
+        if diff >= step {
+            code |= 4;
+            diff -= step;
+            delta += step;
+        }
+        if diff >= (step >> 1) {
+            code |= 2;
+            diff -= step >> 1;
+            delta += step >> 1;
+        }
+        if diff >= (step >> 2) {
+            code |= 1;
+            delta += step >> 2;
+        }
+        if (code & 8) != 0 {
+            pred -= delta;
+        } else {
+            pred += delta;
+        }
+        pred = pred.clamp(-32768, 32767);
+        idx = (idx + IMA_INDEX_TABLE[code as usize] as i32).clamp(0, 88);
+
+        let nib = (code & 0x0F) as u8;
+        if !has_low {
+            packed = nib;
+            has_low = true;
+        } else {
+            frame.push(packed | (nib << 4));
+            has_low = false;
+        }
+    }
+    if has_low {
+        frame.push(packed);
+    }
+    *step_index = idx;
+}
+
+/// Waterfall binary header length in `src/dsp/waterfall.rs`:
+/// `[0]=tag(1), [1..9]=center_freq_hz(u64), [9..13]=sample_rate(u32), [13..15]=fft_size(u16),
+///  [15..19]=min_db(f32), [19..23]=max_db(f32)` => 23 bytes total, followed by `fft_size` u8 bins.
+const WATERFALL_HDR_LEN: usize = 23;
+
+/// Peak-hold downsamples a binary waterfall frame (23-byte header + N u8 bins) by `factor` (2, 4, 8...).
+/// Preserves narrow carriers/signals cleanly while slashing bandwidth 2x-8x on weak/Cloudflare links!
 fn downsample_waterfall_frame(frame: &Bytes, factor: usize) -> Bytes {
-    if factor <= 1 || frame.len() <= 21 {
+    if factor <= 1 || frame.len() <= WATERFALL_HDR_LEN {
         return frame.clone();
     }
-    let bins = &frame[21..];
+    let bins = &frame[WATERFALL_HDR_LEN..];
     let out_bins = bins.len() / factor;
-    if out_bins < 64 {
+    if out_bins < 64 || out_bins > u16::MAX as usize {
         return frame.clone();
     }
-    let mut out = Vec::with_capacity(21 + out_bins);
-    out.extend_from_slice(&frame[..21]);
-    // Update fft_size field (bytes 13..17) so client renders exact downsampled bin count transparently!
-    out[13..17].copy_from_slice(&(out_bins as u32).to_le_bytes());
+    let mut out = Vec::with_capacity(WATERFALL_HDR_LEN + out_bins);
+    out.extend_from_slice(&frame[..WATERFALL_HDR_LEN]);
+    // Update u16 fft_size at bytes 13..15 ONLY (do NOT clobber f32 min_db at 15..19!)
+    out[13..15].copy_from_slice(&(out_bins as u16).to_le_bytes());
     for chunk in bins.chunks_exact(factor) {
         let mut mx = 0u8;
         for &v in chunk {
@@ -1714,34 +1809,19 @@ fn downsample_waterfall_frame(frame: &Bytes, factor: usize) -> Bytes {
     Bytes::from(out)
 }
 
-/// Encodes PCM samples with optional adaptive decimation (`tier`: 0 = 48kHz, 1 = 24kHz 2x, 2 = 16kHz 3x)
-/// into the binary audio frame (`flags` bits 3..4 carry the decimation code so the browser upsamples seamlessly!).
-fn append_adaptive_pcm_i16(frame: &mut Vec<u8>, pcm: &[i16], tier: u8) {
-    let step = match tier {
-        1 => 2usize, // 24 kHz (half bandwidth)
-        2 => 3usize, // 16 kHz (one-third bandwidth)
-        _ => 1usize, // 48 kHz (full power)
-    };
-    if step == 1 {
-        for &s in pcm {
-            frame.extend_from_slice(&s.to_le_bytes());
-        }
-    } else {
-        for chunk in pcm.chunks_exact(step) {
-            let sum: i32 = chunk.iter().map(|&v| v as i32).sum();
-            let avg = (sum / step as i32) as i16;
-            frame.extend_from_slice(&avg.to_le_bytes());
-        }
-    }
-}
-
 async fn handle_socket(socket: WebSocket, state: AppState) {
     let client_id = state.next_client_id.fetch_add(1, Ordering::Relaxed);
     let clients = state.client_count.fetch_add(1, Ordering::SeqCst) + 1;
     info!("WebSDR client #{} connected (active: {})", client_id, clients);
 
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let (out_tx, mut out_rx) = mpsc::channel::<Message>(64);
+    // 3-tier prioritized WebSocket egress queues (prevents waterfall from EVER stalling audio or ping/control over Cloudflare Tunnel!):
+    // 1. ctrl_tx (highest priority): JSON control, pong, RDS, digital text, hw_state
+    // 2. audio_tx (second priority, tight bound = 8): live PCM audio frames
+    // 3. wf_out_tx (lowest priority, tight bound = 2): waterfall frames (stale frames dropped immediately on backpressure!)
+    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Message>(32);
+    let (audio_tx, mut audio_rx) = mpsc::channel::<Message>(8);
+    let (wf_out_tx, mut wf_out_rx) = mpsc::channel::<Message>(2);
 
     {
         let init_payload = serde_json::json!({
@@ -1764,11 +1844,20 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             "active_recording": state.recorder.active_channel(),
             "client_count": clients,
         });
-        let _ = out_tx.send(Message::Text(init_payload.to_string().into())).await;
+        let _ = ctrl_tx.send(Message::Text(init_payload.to_string().into())).await;
     }
 
     let writer_handle = tokio::spawn(async move {
-        while let Some(msg) = out_rx.recv().await {
+        loop {
+            let next_msg = tokio::select! {
+                biased;
+                m = ctrl_rx.recv() => m,
+                m = audio_rx.recv() => m,
+                m = wf_out_rx.recv() => m,
+            };
+            let Some(msg) = next_msg else {
+                break;
+            };
             if ws_tx.send(msg).await.is_err() {
                 break;
             }
@@ -1782,35 +1871,50 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let audio_muted = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Per-client adaptive bandwidth tier: 0 = high (full power), 1 = medium (2x), 2 = low (4x WF / 3x audio)
     let net_tier = Arc::new(AtomicU8::new(0));
+    // Client waterfall viewport width hint (in pixels * zoom) so server never sends wasted invisible FFT bins
+    let client_wf_width = Arc::new(AtomicU16::new(2048));
 
-    // Task 1: Adaptive FFT waterfall streamer with server-side peak-hold decimation, FPS cap & backpressure drop!
+    // Task 1: Adaptive viewport-matched FFT waterfall streamer with peak-hold decimation, FPS cap & strict cap-2 backpressure drop!
     let mut wf_rx = state.wf_tx.subscribe();
-    let wf_out_tx = out_tx.clone();
     let wf_tier = net_tier.clone();
+    let wf_width = client_wf_width.clone();
     let wf_task = tokio::spawn(async move {
         let mut last_sent = Instant::now() - Duration::from_secs(1);
         loop {
             match wf_rx.recv().await {
                 Ok(frame) => {
-                    // Backpressure guard: if writer queue is filling up, drop waterfall frame immediately
-                    // so audio & control traffic NEVER stall or freeze the user's browser!
-                    if wf_out_tx.capacity() < 44 {
+                    // Strict cap-2 queue: if even 1-2 waterfall frames are still queued in TCP/Cloudflare tunnel,
+                    // drop this frame immediately so latency stays rock-low and browser NEVER freezes!
+                    if wf_out_tx.capacity() == 0 {
                         continue;
                     }
                     let tier = wf_tier.load(Ordering::Relaxed);
                     let min_gap = match tier {
-                        1 => Duration::from_millis(70),  // ~14 FPS on medium link
-                        2 => Duration::from_millis(140), // ~7 FPS on weak link
+                        1 => Duration::from_millis(75),  // ~13 FPS on medium link
+                        2 => Duration::from_millis(150), // ~6.6 FPS on weak link
                         _ => Duration::ZERO,             // Full configured FPS on good link
                     };
                     if !min_gap.is_zero() && last_sent.elapsed() < min_gap {
                         continue;
                     }
                     last_sent = Instant::now();
-                    let payload = match tier {
-                        1 => downsample_waterfall_frame(&frame, 2),
-                        2 => downsample_waterfall_frame(&frame, 4),
-                        _ => frame,
+                    // Compute exact power-of-two factor matching client viewport width AND network tier
+                    let src_bins = frame.len().saturating_sub(WATERFALL_HDR_LEN);
+                    let vp = (wf_width.load(Ordering::Relaxed) as usize).clamp(320, 8192);
+                    let base_target = vp.next_power_of_two().clamp(512, 4096);
+                    let tier_target = match tier {
+                        1 => (base_target / 2).max(512),
+                        2 => (base_target / 4).max(256),
+                        _ => base_target,
+                    };
+                    let mut factor = 1usize;
+                    while src_bins / (factor * 2) >= tier_target && src_bins / (factor * 2) >= 256 {
+                        factor *= 2;
+                    }
+                    let payload = if factor > 1 {
+                        downsample_waterfall_frame(&frame, factor)
+                    } else {
+                        frame
                     };
                     let _ = wf_out_tx.try_send(Message::Binary(payload));
                 }
@@ -1827,7 +1931,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let rec_ref = state.recorder.clone();
     let count_ref = state.client_count.clone();
     let mut events_rx = state.broadcast_store.events_tx.subscribe();
-    let hw_out_tx = out_tx.clone();
+    let hw_out_tx = ctrl_tx.clone();
     let hw_task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         loop {
@@ -1873,7 +1977,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let dsp_map = state.map_store.clone();
     let dsp_sstv = state.sstv_gallery.clone();
     let dsp_rtltcp_flag = state.rtltcp_server.active_flag();
-    let dsp_out_tx = out_tx.clone();
+    let dsp_out_tx = ctrl_tx.clone();
+    let dsp_audio_tx = audio_tx.clone();
     let dsp_task = tokio::spawn(async move {
         let mut ddc = DigitalDownConverter::new(
             Demodulator::required_ddc_rate(init_mode),
@@ -1886,6 +1991,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         let mut dab_rx: Option<(u64, u64, u32, String, dabradio::DabReceiver)> = None;
         let mut dab_iq_buf: Vec<Complex32> = Vec::new();
         let mut dab_meter_div: u32 = 0;
+        let mut adpcm_idx: i32 = 24;
 
         loop {
             let block = match iq_rx.recv().await {
@@ -2090,11 +2196,15 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     if !dab_out.audio.is_empty() || dab_meter_div % 6 == 0 {
                         let mono_samples = dab_out.audio.len() / 2;
                         let step = match tier { 1 => 2, 2 => 3, _ => 1 };
-                        let byte_len = if send_pcm { 6 + (mono_samples / step) * 2 } else { 6 };
+                        let byte_len = if send_pcm && mono_samples > 0 {
+                            11 + (mono_samples / step) / 2 + 2
+                        } else {
+                            6
+                        };
                         let mut frame = Vec::with_capacity(byte_len);
                         frame.push(AUDIO_FRAME_TAG);
                         frame.extend_from_slice(&dab_out.level_dbfs.to_le_bytes());
-                        let mut flags = (tier & 0x03) << 3;
+                        let mut flags = ((tier & 0x03) << 3) | (1 << 5); // bit 5 = IMA-ADPCM 4:1
                         if dab.has_sync() {
                             flags |= (1 << 0) | (1 << 2); // SQL open + OFDM/FIC LOCK
                         }
@@ -2109,9 +2219,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                 .chunks_exact(2)
                                 .map(|lr| ((lr[0] + lr[1]) * 0.5 * gain).clamp(-32768.0, 32767.0) as i16)
                                 .collect();
-                            append_adaptive_pcm_i16(&mut frame, &mono, tier);
+                            append_adaptive_adpcm_i16(&mut frame, &mono, tier, &mut adpcm_idx);
                         }
-                        let _ = dsp_out_tx.try_send(Message::Binary(frame.into()));
+                        let _ = dsp_audio_tx.try_send(Message::Binary(frame.into()));
                     }
                 }
                 continue;
@@ -2256,11 +2366,11 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 let send_pcm = !dsp_muted.load(Ordering::Relaxed);
                 let tier = dsp_tier.load(Ordering::Relaxed).min(2);
                 let step = match tier { 1 => 2, 2 => 3, _ => 1 };
-                let byte_len = if send_pcm { 6 + (pcm_slice.len() / step) * 2 } else { 6 };
+                let byte_len = if send_pcm { 11 + (pcm_slice.len() / step) / 2 + 2 } else { 6 };
                 let mut frame = Vec::with_capacity(byte_len);
                 frame.push(AUDIO_FRAME_TAG);
                 frame.extend_from_slice(&out.s_meter_db.to_le_bytes());
-                let mut flags = (tier & 0x03) << 3;
+                let mut flags = ((tier & 0x03) << 3) | (1 << 5); // bit 5 = IMA-ADPCM 4:1
                 if out.squelch_open {
                     flags |= 1 << 0;
                 }
@@ -2272,9 +2382,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }
                 frame.push(flags);
                 if send_pcm {
-                    append_adaptive_pcm_i16(&mut frame, pcm_slice, tier);
+                    append_adaptive_adpcm_i16(&mut frame, pcm_slice, tier, &mut adpcm_idx);
                 }
-                let _ = dsp_out_tx.try_send(Message::Binary(frame.into()));
+                let _ = dsp_audio_tx.try_send(Message::Binary(frame.into()));
             }
         }
     });
@@ -2524,7 +2634,10 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }
                 Ok(ClientMsg::Ping { t }) => {
                     let pong = serde_json::json!({ "type": "pong", "t": t });
-                    let _ = out_tx.try_send(Message::Text(pong.to_string().into()));
+                    let _ = ctrl_tx.try_send(Message::Text(pong.to_string().into()));
+                }
+                Ok(ClientMsg::Viewport { width }) => {
+                    client_wf_width.store(width.clamp(320, 8192), Ordering::Relaxed);
                 }
                 Err(e) => {
                     debug!("Invalid WS JSON message: {} ({})", e, txt);
@@ -3341,19 +3454,24 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
     {
         let out = tokio::process::Command::new("sh")
             .arg("-c")
-            .arg("sudo -n apt-get update && sudo -n apt-get install --only-upgrade -y mandarinsdr 2>&1 || apt-get update && apt-get install --only-upgrade -y mandarinsdr 2>&1")
+            .arg("sudo -n /usr/bin/mandarinsdr-ctl update 2>&1 || sudo -n apt-get update && sudo -n apt-get install --only-upgrade -y mandarinsdr 2>&1")
             .output()
             .await;
         match out {
             Ok(o) => {
                 let log = String::from_utf8_lossy(&o.stdout).to_string()
                     + &String::from_utf8_lossy(&o.stderr);
+                let hint = if log.contains("no new privileges") {
+                    "Uprawnienia usługi wymagają jednorazowej aktualizacji z terminala: sudo apt update && sudo apt upgrade -y (po tej aktualizacji przycisk w panelu będzie już działał automatycznie!)."
+                } else {
+                    "Błąd aktualizacji APT — sprawdź uprawnienia lub uruchom w terminalu: sudo apt update && sudo apt upgrade -y"
+                };
                 return Json(serde_json::json!({
                     "ok": o.status.success(),
                     "message": if o.status.success() {
                         "Aktualizacja APT zakończona — serwer może się teraz automatycznie zrestartować."
                     } else {
-                        "Błąd aktualizacji APT — sprawdź uprawnienia lub uruchom w terminalu: sudo apt update && sudo apt upgrade -y"
+                        hint
                     },
                     "log": log,
                 }))
@@ -3380,7 +3498,93 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
 
 #[cfg(test)]
 mod tests {
-    use super::web_assets;
+    use super::{
+        append_adaptive_adpcm_i16, downsample_waterfall_frame, web_assets, IMA_INDEX_TABLE,
+        IMA_STEP_TABLE, WATERFALL_HDR_LEN,
+    };
+    use axum::body::Bytes;
+
+    #[test]
+    fn test_ima_adpcm_roundtrip_snr() {
+        let n = 1024usize;
+        let orig: Vec<i16> = (0..n)
+            .map(|i| {
+                let ph = 2.0 * std::f32::consts::PI * 1000.0 * (i as f32) / 48_000.0;
+                (ph.sin() * 18_000.0) as i16
+            })
+            .collect();
+        let mut frame = Vec::new();
+        let mut enc_idx = 0i32;
+        append_adaptive_adpcm_i16(&mut frame, &orig, 0, &mut enc_idx);
+        // 4:1 compression: 2048 bytes PCM -> ~517 bytes ADPCM!
+        assert!(frame.len() < 530, "expected ~517 bytes, got {}", frame.len());
+
+        // Decode with exact client algorithm
+        let mut pred = i16::from_le_bytes([frame[0], frame[1]]) as i32;
+        let mut idx = (frame[2] as i32).clamp(0, 88);
+        let count = u16::from_le_bytes([frame[3], frame[4]]) as usize;
+        assert_eq!(count, n);
+        let mut decoded = Vec::with_capacity(count);
+        decoded.push(pred as i16);
+        let nibbles = &frame[5..];
+        for i in 0..(count - 1) {
+            let byte = nibbles[i >> 1];
+            let code = if (i & 1) == 0 { byte & 0x0F } else { (byte >> 4) & 0x0F } as i32;
+            let step = IMA_STEP_TABLE[idx as usize];
+            let mut delta = step >> 3;
+            if (code & 4) != 0 { delta += step; }
+            if (code & 2) != 0 { delta += step >> 1; }
+            if (code & 1) != 0 { delta += step >> 2; }
+            pred = if (code & 8) != 0 { pred - delta } else { pred + delta }.clamp(-32768, 32767);
+            idx = (idx + IMA_INDEX_TABLE[code as usize] as i32).clamp(0, 88);
+            decoded.push(pred as i16);
+        }
+
+        let mut sig_pwr = 0.0f64;
+        let mut err_pwr = 0.0f64;
+        // Skip first 64 samples (1.3 ms cold-start IMA step-size ramp-up from idx=0)
+        for (&a, &b) in orig[64..].iter().zip(decoded[64..].iter()) {
+            let af = a as f64;
+            let ef = (a as f64) - (b as f64);
+            sig_pwr += af * af;
+            err_pwr += ef * ef;
+        }
+        let snr_db = 10.0 * (sig_pwr / (err_pwr + 1.0)).log10();
+        assert!(snr_db > 34.0, "IMA-ADPCM steady-state SNR too low: {:.1} dB", snr_db);
+    }
+
+    #[test]
+    fn test_downsample_waterfall_frame_header_and_bins() {
+        let fft_size: u16 = 4096;
+        let center_hz: u64 = 100_000_000;
+        let sr: u32 = 2_400_000;
+        let min_db: f32 = -115.0;
+        let max_db: f32 = -5.0;
+
+        let mut raw = Vec::with_capacity(WATERFALL_HDR_LEN + fft_size as usize);
+        raw.push(0x01);
+        raw.extend_from_slice(&center_hz.to_le_bytes());
+        raw.extend_from_slice(&sr.to_le_bytes());
+        raw.extend_from_slice(&fft_size.to_le_bytes());
+        raw.extend_from_slice(&min_db.to_le_bytes());
+        raw.extend_from_slice(&max_db.to_le_bytes());
+        for i in 0..fft_size as usize {
+            raw.push((i % 251) as u8);
+        }
+        let orig = Bytes::from(raw);
+
+        for factor in [2usize, 4usize] {
+            let ds = downsample_waterfall_frame(&orig, factor);
+            let expect_bins = (fft_size as usize) / factor;
+            assert_eq!(ds.len(), WATERFALL_HDR_LEN + expect_bins);
+            assert_eq!(ds[0], 0x01);
+            assert_eq!(u64::from_le_bytes(ds[1..9].try_into().unwrap()), center_hz);
+            assert_eq!(u32::from_le_bytes(ds[9..13].try_into().unwrap()), sr);
+            assert_eq!(u16::from_le_bytes(ds[13..15].try_into().unwrap()) as usize, expect_bins);
+            assert_eq!(f32::from_le_bytes(ds[15..19].try_into().unwrap()), min_db);
+            assert_eq!(f32::from_le_bytes(ds[19..23].try_into().unwrap()), max_db);
+        }
+    }
 
     #[test]
     fn test_web_assets_minified_and_precompressed() {
