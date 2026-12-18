@@ -2103,8 +2103,13 @@
     }).join('');
 
     el.querySelectorAll('.spec-bm-tab').forEach((btn) => {
+      const stopEv = (e) => { e.stopPropagation(); };
+      btn.addEventListener('mousedown', stopEv);
+      btn.addEventListener('touchstart', stopEv, { passive: true });
       btn.onclick = (e) => {
+        e.preventDefault();
         e.stopPropagation();
+        state.dragging = false;
         const ch = allCh.find((x) => x.id === btn.dataset.bmCid);
         if (ch) tuneUserChannel(ch);
       };
@@ -2113,6 +2118,7 @@
 
   // ---- Waterfall Mouse & Touch Gestures ----
   canvasStack.addEventListener('mousedown', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.spectrum-bookmarks')) return;
     state.dragging = true; state.dragMoved = false;
     state.dragStartX = e.clientX; state.dragStartCenterFreq = state.centerFreqHz;
   });
@@ -2156,6 +2162,7 @@
   }, { passive: false });
 
   canvasStack.addEventListener('touchstart', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.spectrum-bookmarks')) return;
     if (e.touches.length === 1) {
       state.dragging = true; state.dragMoved = false;
       state.dragStartX = e.touches[0].clientX; state.dragStartCenterFreq = state.centerFreqHz;

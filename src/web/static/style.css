@@ -3269,50 +3269,74 @@ input[type="range"] { accent-color: var(--mandarin); cursor: pointer; }
   color: #71717a;
 }
 
-/* ---- OPENWEBRX-STYLE SPECTRUM CHANNEL BOOKMARKS ---- */
-.ruler-wrap {
+/* ---- GLOBAL DARK SCROLLBARS ---- */
+html {
+  color-scheme: dark;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2e2e36 #0b0b0e;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #0b0b0e;
+}
+::-webkit-scrollbar-thumb {
+  background: #2c2c34;
+  border-radius: 999px;
+  border: 2px solid #0b0b0e;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #42424d;
+}
+::-webkit-scrollbar-corner {
+  background: #0b0b0e;
+}
+
+/* ---- OPENWEBRX-STYLE SPECTRUM CHANNEL BOOKMARKS (TOP OF SPECTRUM) ---- */
+.spectrum-bookmarks {
   position: relative;
   width: 100%;
-}
-.spectrum-bookmarks {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: -22px;
-  height: 22px;
-  pointer-events: none;
+  height: 26px;
+  background: #09090c;
+  border-bottom: 1px solid #1d1d22;
   overflow: hidden;
   z-index: 8;
+  user-select: none;
 }
-.spectrum-bookmarks.hidden {
+.spectrum-bookmarks.hidden,
+.spectrum-bookmarks:empty {
   display: none;
 }
 .spec-bm-tab {
   position: absolute;
-  bottom: 0;
+  top: 3px;
   transform: translateX(-50%);
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  max-width: 118px;
-  padding: 2px 7px;
-  border-radius: 5px 5px 0 0;
-  background: rgba(18, 18, 22, 0.92);
-  border: 1px solid rgba(255, 140, 0, 0.55);
-  border-bottom: none;
+  max-width: 126px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: #17171c;
+  border: 1px solid rgba(255, 140, 0, 0.52);
   color: #f4f4f5;
   font-family: var(--sans);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .spec-bm-tab:hover {
-  background: rgba(255, 140, 0, 0.92);
+  background: var(--mandarin);
   color: #09090b;
   border-color: #ffb800;
   z-index: 12;
