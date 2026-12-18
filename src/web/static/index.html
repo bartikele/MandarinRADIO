@@ -156,6 +156,12 @@
     <symbol id="i-arrow-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
     </symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+    </symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="5" y1="12" x2="19" y2="12"/>
+    </symbol>
   </svg>
 
   <!-- FULL-SCREEN RADIOSERVER (UNIFI DARK MODE) INTRO & MINIMALIST LOGIN GATE -->
@@ -433,7 +439,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.5 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.6 - by Mandarin<sup>&copy;</sup> 2026</span>
       </div>
     </footer>
   </div>
@@ -463,25 +469,20 @@
       </div>
     </div>
 
-    <!-- TOP BAR (Clean Apple Glass Header — Desktop full nav + Mobile slim App Header) -->
+    <!-- TOP BAR (Clean Minimalist Header — Logo + Name + Underline Tiles + Audio + User) -->
     <header class="topbar">
       <div class="topbar-row">
         <div class="brand">
           <img src="/logo.png" alt="RadioServer" class="brand-logo" />
-          <div class="brand-text">
-            <span class="brand-name">RadioServer</span>
-            <span id="brand-hw-badge" class="badge-hw">RTL-SDR</span>
-          </div>
-          <span class="status-dot" id="hw-status-dot"></span>
-          <span id="hw-device-name" class="hw-chip desktop-only">Łączenie...</span>
+          <span class="brand-name">RadioServer</span>
         </div>
 
-        <!-- Desktop Segmented Navigation -->
+        <!-- Desktop Flat Tile Navigation (Active tab underlined in Mandarin orange) -->
         <nav class="nav-tabs desktop-only" aria-label="Nawigacja">
-          <button class="nav-tab active" data-view="sdr"><svg class="ico"><use href="#i-radio"/></svg> Radio</button>
-          <button class="nav-tab" data-view="replay" id="nav-tab-replay"><svg class="ico"><use href="#i-clock"/></svg> Replay</button>
-          <button class="nav-tab" data-view="map"><svg class="ico"><use href="#i-map"/></svg> Mapa</button>
-          <button class="nav-tab" data-view="settings"><svg class="ico"><use href="#i-settings"/></svg> Ustawienia</button>
+          <button class="nav-tab active" data-view="sdr"><svg class="ico"><use href="#i-radio"/></svg><span>Radio</span></button>
+          <button class="nav-tab" data-view="replay" id="nav-tab-replay"><svg class="ico"><use href="#i-clock"/></svg><span>Replay</span></button>
+          <button class="nav-tab" data-view="map"><svg class="ico"><use href="#i-map"/></svg><span>Mapa</span></button>
+          <button class="nav-tab" data-view="settings"><svg class="ico"><use href="#i-settings"/></svg><span>Ustawienia</span></button>
         </nav>
 
         <div class="top-right-actions">
@@ -496,17 +497,15 @@
         </div>
       </div>
 
-      <!-- Desktop Tuner Bar (Hidden on mobile — mobile uses its own dedicated Apple Music-style Now Playing card!) -->
+      <!-- Desktop Tuner Bar (Independent Per-Digit +/- Hover, Live Direct Input, Save/Remove Star, Live REC) -->
       <div class="tuner-row desktop-only">
         <div class="freq-box">
-          <button id="btn-step-down" class="btn btn-icon" title="Krok w dół"><svg class="ico"><use href="#i-chev-l"/></svg></button>
-          <div id="freq-digits" class="freq-digits" title="Kółko myszy lub klik na cyfrę"></div>
-          <button id="btn-step-up" class="btn btn-icon" title="Krok w górę"><svg class="ico"><use href="#i-chev-r"/></svg></button>
-          <button id="btn-quick-bookmark" class="btn btn-icon" title="Zapisz kanał"><svg class="ico"><use href="#i-star"/></svg></button>
+          <div id="freq-digits" class="freq-digits" title="Najedź górę (+) lub dół (-) cyfry, aby zmienić tę cyfrę niezależnie"></div>
           <div class="freq-direct">
-            <input id="freq-direct-input" type="text" placeholder="np. 94.6M, 144.8M" />
+            <input id="freq-direct-input" type="text" placeholder="Wpisz częstotliwość (np. 94.6M)" autocomplete="off" spellcheck="false" />
             <button id="btn-freq-go" class="btn btn-sm">Idź</button>
           </div>
+          <button id="btn-quick-bookmark" class="btn btn-icon fav-tuner-btn" title="Zapisz kanał do grupy"><svg class="ico"><use href="#i-star"/></svg></button>
         </div>
 
         <div class="smeter-box">
@@ -516,6 +515,7 @@
             <span class="ind" id="ind-sql">SQL</span>
             <span class="ind" id="ind-stereo">STEREO</span>
             <span class="ind" id="ind-pll">LOCK</span>
+            <span class="ind ind-rec hidden" id="ind-rec" title="Aktywne nagrywanie w tle"><svg class="ico"><use href="#i-disc"/></svg> REC</span>
             <span class="ind hidden" id="ind-tone">CTCSS</span>
           </div>
           <div class="smeter-bar-bg">
@@ -528,6 +528,7 @@
           <div><span class="hud-label">RAM</span><span id="hud-ram" class="tnum">0 MB</span></div>
           <div><span class="hud-label">RATE</span><span id="hud-rate" class="tnum">—</span></div>
           <div><span class="hud-label">FPS</span><span id="hud-fps" class="tnum">0</span></div>
+          <div title="Adaptacyjna jakość łącza (auto)"><span class="hud-label">NET</span><span id="hud-net" class="tnum">HD</span></div>
         </div>
       </div>
     </header>
@@ -614,61 +615,62 @@
 
         <div class="canvas-stack" id="canvas-stack">
           <canvas id="spectrum-canvas"></canvas>
-          <canvas id="ruler-canvas"></canvas>
+          <div class="ruler-wrap">
+            <canvas id="ruler-canvas"></canvas>
+            <div id="spectrum-bookmarks" class="spectrum-bookmarks" aria-label="Zakładki zapisanych kanałów"></div>
+          </div>
           <canvas id="waterfall-canvas"></canvas>
           <div class="wf-hint desktop-only">Kliknij = strój • Przeciągnij = przesuń • Kółko = strój • Shift+Kółko = zoom</div>
         </div>
       </section>
 
-      <!-- DEDICATED iOS MOBILE PLAYER CARD (Visible ONLY on phones <= 820px!) -->
+      <!-- DEDICATED MOBILE PLAYER & USER CHANNEL GROUPS (Visible ONLY on phones <= 820px!) -->
       <section class="mobile-only mobile-player-card" id="mobile-player-card">
         <div class="mob-np-top">
-          <img id="mob-station-logo" class="mob-np-logo hidden" alt="" />
+          <img id="mob-station-logo" class="mob-np-logo hidden" alt="" decoding="async" />
           <div class="mob-np-meta">
-            <button id="mob-freq-btn" class="mob-freq-btn tnum" title="Kliknij, aby wpisać częstotliwość">100.000 MHz</button>
-            <div class="mob-np-title" id="mob-station-title">Odbiornik FM / SDR</div>
-            <div class="mob-np-sub" id="mob-station-sub">Stuknij na widmo lub wybierz stację</div>
+            <div class="mob-freq-inline-wrap">
+              <input id="mob-freq-inline" class="mob-freq-inline tnum" type="text" value="100.000 MHz" inputmode="decimal" autocomplete="off" spellcheck="false" title="Stuknij, aby wpisać częstotliwość" />
+            </div>
+            <div class="mob-np-title" id="mob-station-title">Odbiornik RadioServer</div>
+            <div class="mob-np-sub" id="mob-station-sub">Stuknij widmo lub wybierz kanał</div>
           </div>
-          <button id="btn-mob-fav" class="btn btn-icon btn-circle" title="Zapisz stację"><svg class="ico"><use href="#i-star"/></svg></button>
+          <button id="btn-mob-fav" class="btn btn-icon btn-circle fav-tuner-btn" title="Zapisz / usuń kanał"><svg class="ico"><use href="#i-star"/></svg></button>
         </div>
 
         <div class="mob-signal-row">
           <div class="smeter-bar-bg" style="flex:1"><div class="smeter-bar-fill" id="mob-smeter-bar"></div></div>
           <span class="mob-sig-val tnum" id="mob-smeter-text">S0 • -120 dB</span>
+          <span class="ind ind-rec hidden" id="mob-ind-rec"><svg class="ico"><use href="#i-disc"/></svg> REC</span>
         </div>
 
         <div class="mob-transport">
-          <button id="btn-mob-prev" class="mob-tr-btn" title="Poprzednia / Krok -"><svg class="ico ico-lg"><use href="#i-chev-l"/></svg></button>
+          <button id="btn-mob-prev" class="mob-tr-btn" title="Krok w dół"><svg class="ico ico-lg"><use href="#i-chev-l"/></svg></button>
           <button id="btn-mob-play" class="mob-play-btn" title="Odtwarzaj / Zatrzymaj"><svg class="ico ico-xl" id="mob-play-ico"><use href="#i-play"/></svg></button>
-          <button id="btn-mob-next" class="mob-tr-btn" title="Następna / Krok +"><svg class="ico ico-lg"><use href="#i-chev-r"/></svg></button>
+          <button id="btn-mob-next" class="mob-tr-btn" title="Krok w górę"><svg class="ico ico-lg"><use href="#i-chev-r"/></svg></button>
+          <button id="btn-mob-center-tune" class="btn btn-sm mob-center-btn" title="Wyśrodkuj widmo na częstotliwości"><svg class="ico"><use href="#i-crosshair"/></svg> Wyśrodkuj</button>
         </div>
 
-        <!-- Horizontal iOS Snap Mode Strip -->
-        <div class="mob-mode-strip" id="mob-mode-strip">
-          <button class="mob-pill active" data-mode="wfm">FM Radio</button>
-          <button class="mob-pill" data-mode="dab">DAB+</button>
-          <button class="mob-pill" data-mode="dmr">DMR</button>
-          <button class="mob-pill" data-mode="aprs">APRS 2m</button>
-          <button class="mob-pill" data-mode="fm">NFM</button>
-          <button class="mob-pill" data-mode="am">AM</button>
-          <button class="mob-pill" data-mode="usb">USB</button>
-          <button class="mob-pill" data-mode="lsb">LSB</button>
-          <button class="mob-pill" data-mode="cw">CW</button>
-          <button class="mob-pill" data-mode="m17">M17</button>
-          <button class="mob-pill" data-mode="ft8">FT8</button>
-          <button class="mob-pill" data-mode="ft4">FT4</button>
-          <button class="mob-pill" data-mode="rtty">RTTY</button>
-          <button class="mob-pill" data-mode="sstv">SSTV</button>
-          <button class="mob-pill" data-mode="adsb">ADS-B</button>
+        <!-- Mobile User Channel Group Pills (Ulubione first with bookmark icon + orange border/text!) -->
+        <div class="mob-ch-groups-strip" id="mob-ch-group-pills" role="tablist" aria-label="Grupy kanałów">
+          <button type="button" class="mob-grp-pill is-fav-pill active" data-gid="__fav__"><svg class="ico"><use href="#i-bookmark"/></svg><span>Ulubione</span></button>
         </div>
 
-        <!-- Quick iOS Disclosure Drawers for Advanced Controls -->
-        <div class="mob-quick-actions">
-          <button id="btn-mob-open-stations" class="mob-action-tile">
-            <svg class="ico"><use href="#i-stations"/></svg><span>Lista stacji FM & DAB+</span><svg class="ico ico-dim"><use href="#i-chev-r"/></svg>
+        <!-- Collapsible Mobile User Channels List -->
+        <div class="mob-ch-panel" id="mob-ch-panel">
+          <button type="button" class="mob-ch-panel-head" id="btn-mob-ch-collapse" aria-expanded="true">
+            <span id="mob-ch-panel-title">Kanały — Ulubione</span>
+            <svg class="ico" id="mob-ch-collapse-chev"><use href="#i-chev-d"/></svg>
           </button>
+          <div id="mob-ch-list" class="mob-ch-list">
+            <div class="mode-desc" style="padding:10px">Brak zapisanych kanałów — użyj gwiazdki u góry, aby dodać stację.</div>
+          </div>
+        </div>
+
+        <!-- Quick Disclosure Drawer for Audio, Modulation, Effects & Decoders -->
+        <div class="mob-quick-actions">
           <button id="btn-mob-toggle-deck" class="mob-action-tile">
-            <svg class="ico"><use href="#i-sliders"/></svg><span>Dźwięk, Filtry, SDR i Dekodery</span><svg class="ico ico-dim" id="mob-deck-chev"><use href="#i-chev-d"/></svg>
+            <svg class="ico"><use href="#i-sliders"/></svg><span>Dźwięk, Efekty, Modulacja i Dekodery</span><svg class="ico ico-dim" id="mob-deck-chev"><use href="#i-chev-d"/></svg>
           </button>
         </div>
       </section>
@@ -836,9 +838,18 @@
             <h3 class="title-with-ico"><svg class="ico"><use href="#i-antenna"/></svg> Odbiornik i Pasma</h3>
             <span class="pill" id="ds-active-badge">RTL-SDR</span>
           </div>
-          <div class="preset-select-row">
-            <select id="preset-select"></select>
-            <button id="btn-preset-apply" class="btn btn-sm btn-primary">Zastosuj</button>
+          <div class="band-picker" id="band-picker">
+            <button type="button" id="band-picker-trigger" class="band-picker-trigger" aria-haspopup="listbox" aria-expanded="false">
+              <span id="band-picker-label" class="band-picker-label">Wybierz pasmo…</span>
+              <svg class="ico band-picker-chev"><use href="#i-chev-d"/></svg>
+            </button>
+            <div id="band-picker-menu" class="band-picker-menu hidden" role="listbox" aria-label="Lista pasm radiowych">
+              <div class="band-picker-search-wrap">
+                <svg class="ico band-picker-search-ico"><use href="#i-search"/></svg>
+                <input id="band-picker-search" type="search" placeholder="Szukaj pasma, częstotliwości, trybu…" autocomplete="off" spellcheck="false" />
+              </div>
+              <div id="band-picker-list" class="band-picker-list"></div>
+            </div>
           </div>
           <div class="hw-grid">
             <div class="slider-row">
@@ -1223,6 +1234,14 @@
                     <input id="pre-dcs-code" type="number" value="23" style="width:76px;display:none" title="Kod DCS" />
                   </div>
                 </div>
+                <div class="form-row">
+                  <label>Oczekiwane wyjścia kanału</label>
+                  <div class="output-checks">
+                    <label class="chk"><input id="pre-out-voice" type="checkbox" checked /> Głos</label>
+                    <label class="chk"><input id="pre-out-data" type="checkbox" /> Dane</label>
+                    <label class="chk"><input id="pre-out-image" type="checkbox" /> Obrazek</label>
+                  </div>
+                </div>
               </div>
 
               <!-- Transmitter Location (for Broadcast FM, DAB+, Repeaters) -->
@@ -1578,7 +1597,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.5</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.6</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -1741,6 +1760,14 @@
                     <input id="usr-cust-dcs-code" type="number" value="23" style="width:76px;display:none" />
                   </div>
                 </div>
+                <div class="form-row">
+                  <label>Oczekiwane wyjścia (można zaznaczyć kilka)</label>
+                  <div class="output-checks">
+                    <label class="chk"><input id="usr-cust-out-voice" type="checkbox" checked /> Głos</label>
+                    <label class="chk"><input id="usr-cust-out-data" type="checkbox" /> Dane</label>
+                    <label class="chk"><input id="usr-cust-out-image" type="checkbox" /> Obrazek</label>
+                  </div>
+                </div>
               </div>
               <div class="settings-save-bar">
                 <button id="btn-usr-cust-add" type="button" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-plus"/></svg> <span class="rs-login-btn-label">Dodaj kanał do grupy</span></button>
@@ -1793,7 +1820,65 @@
             </div>
           </section>
 
-          <!-- USER PANE 3: ACCOUNT (Change Username & Password + Logout) -->
+          <!-- USER PANE 3: DISPLAY & SPECTRUM PREFERENCES (OpenWebRX Bookmarks + Mobile Waterfall Controls) -->
+          <section id="set-pane-display" class="unifi-set-pane hidden">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-sliders"/></svg> Spektrogram, Waterfall i Zakładki</h3>
+              </div>
+              <div class="set-row-switch">
+                <div>
+                  <strong>Zakładki zapisanych kanałów na spektrogramie</strong>
+                  <div class="mode-desc">Wyświetla Twoje zapisane kanały jako klikalne zakładki na osi częstotliwości (w stylu OpenWebRX)</div>
+                </div>
+                <label class="rs-switch"><input id="set-show-spec-bookmarks" type="checkbox" checked /><span class="rs-switch-track"></span></label>
+              </div>
+              <div class="unifi-form-grid" style="margin-top:6px">
+                <div class="form-row">
+                  <label>Paleta kolorów Waterfalla</label>
+                  <select id="set-wf-colormap">
+                    <option value="turbo" selected>Turbo</option>
+                    <option value="openwebrx">Klasyczna</option>
+                    <option value="viridis">Viridis</option>
+                    <option value="magma">Magma</option>
+                    <option value="gray">Monochrom</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label>Krok strojenia</label>
+                  <select id="set-wf-step">
+                    <option value="10">10 Hz</option>
+                    <option value="100">100 Hz</option>
+                    <option value="500">500 Hz</option>
+                    <option value="1000" selected>1 kHz</option>
+                    <option value="2500">2.5 kHz</option>
+                    <option value="5000">5 kHz</option>
+                    <option value="6250">6.25 kHz</option>
+                    <option value="12500">12.5 kHz</option>
+                    <option value="25000">25 kHz</option>
+                    <option value="100000">100 kHz</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label>Zoom widma (<span id="set-wf-zoom-val" class="tnum">1.0x</span>)</label>
+                  <input id="set-wf-zoom" type="range" min="1" max="16" step="0.5" value="1" />
+                </div>
+                <div class="form-row">
+                  <label>Poziom Min dB (<span id="set-wf-min-val" class="tnum">-98 dB</span>)</label>
+                  <input id="set-wf-min-db" type="range" min="-135" max="-30" value="-98" />
+                </div>
+                <div class="form-row">
+                  <label>Poziom Max dB (<span id="set-wf-max-val" class="tnum">-25 dB</span>)</label>
+                  <input id="set-wf-max-db" type="range" min="-70" max="-5" value="-25" />
+                </div>
+              </div>
+              <div class="settings-save-bar">
+                <button id="btn-set-wf-auto" type="button" class="btn btn-sm"><svg class="ico"><use href="#i-sparkles"/></svg> Auto-poziom dB</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- USER PANE 4: ACCOUNT (Change Username & Password + Logout) -->
           <section id="set-pane-account" class="unifi-set-pane hidden">
             <div class="card">
               <div class="card-header">
@@ -1841,6 +1926,7 @@
           <div class="unifi-nav-group">
             <div class="unifi-nav-heading">Użytkownik</div>
             <button type="button" class="unifi-nav-item" data-pane="my-channels"><svg class="ico"><use href="#i-star"/></svg><span>Moje grupy i kanały</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="display"><svg class="ico"><use href="#i-sliders"/></svg><span>Spektrogram i Widok</span></button>
             <button type="button" class="unifi-nav-item" data-pane="recording" id="unifi-nav-recording"><svg class="ico"><use href="#i-disc"/></svg><span>Nagrywanie</span></button>
             <button type="button" class="unifi-nav-item" data-pane="account"><svg class="ico"><use href="#i-user"/></svg><span>Konto</span></button>
           </div>
@@ -1863,7 +1949,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.5</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.6</div>
           </div>
         </aside>
       </div>
@@ -1916,6 +2002,87 @@
         <div class="oobe-modal-foot">
           <button id="btn-rec-paused-return" type="button" class="oobe-sec-btn"><svg class="ico"><use href="#i-radio"/></svg> Wróć na nagrywany kanał</button>
           <button id="btn-rec-paused-ok" type="button" class="rs-login-btn oobe-btn-inline"><span class="rs-login-btn-label">Rozumiem</span></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- SAVE CHANNEL TO GROUP MODAL (Opened from Star Button) -->
+    <div id="save-ch-modal" class="oobe-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="savech-title">
+      <div class="oobe-modal-frame">
+        <div class="oobe-modal-head">
+          <h3 id="savech-title" class="title-with-ico"><svg class="ico" style="color:var(--polsat-gold)"><use href="#i-star"/></svg> Zapisz kanał</h3>
+          <button id="btn-savech-close" type="button" class="oobe-icon-close" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="oobe-modal-body">
+          <!-- Step A: Shown only when user has NO channel groups yet -->
+          <div id="savech-first-group-step" class="hidden" style="display:flex;flex-direction:column;gap:10px">
+            <p class="mode-desc">Nie masz jeszcze żadnej grupy kanałów. Nadaj nazwę swojej pierwszej grupie, a następnie zapisz w niej kanał.</p>
+            <div class="form-row">
+              <label>Nazwa pierwszej grupy</label>
+              <input id="savech-first-group-name" type="text" placeholder="np. Moje FM, 2m Lokalne, Przemienniki" />
+            </div>
+            <div id="savech-first-group-msg" class="auth-msg"></div>
+            <div style="display:flex;justify-content:flex-end">
+              <button id="btn-savech-create-first-group" type="button" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-plus"/></svg> <span class="rs-login-btn-label">Utwórz grupę i przejdź dalej</span></button>
+            </div>
+          </div>
+
+          <!-- Step B: Main save channel form (auto-captures freq, mode, filter, tone) -->
+          <div id="savech-main-step" style="display:flex;flex-direction:column;gap:12px">
+            <div class="oobe-dev-card">
+              <svg class="ico ico-lg oobe-dev-ico"><use href="#i-radio"/></svg>
+              <div class="oobe-dev-meta">
+                <strong id="savech-freq-summary" class="tnum">100.000 MHz • WFM</strong>
+                <span id="savech-params-summary" class="tnum">Parametry odbioru zostaną zapisane automatycznie</span>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>Nazwa kanału</label>
+              <input id="savech-name" type="text" placeholder="np. RMF FM, Przemiennik SR9K" />
+            </div>
+            <div class="form-row">
+              <label>Grupa docelowa</label>
+              <div class="inline-field">
+                <select id="savech-group" style="flex:1"></select>
+                <button id="btn-savech-newgrp-toggle" type="button" class="btn btn-sm" title="Dodaj nową grupę"><svg class="ico"><use href="#i-plus"/></svg> Nowa</button>
+              </div>
+            </div>
+            <div id="savech-inline-newgrp" class="inline-field hidden">
+              <input id="savech-inline-newgrp-name" type="text" placeholder="Nazwa nowej grupy" style="flex:1" />
+              <button id="btn-savech-inline-newgrp-add" type="button" class="btn btn-sm btn-primary">Utwórz</button>
+            </div>
+            <div class="form-row">
+              <label>Oczekiwane wyjścia (można zaznaczyć kilka)</label>
+              <div class="output-checks">
+                <label class="chk"><input id="savech-out-voice" type="checkbox" checked /> Głos</label>
+                <label class="chk"><input id="savech-out-data" type="checkbox" /> Dane</label>
+                <label class="chk"><input id="savech-out-image" type="checkbox" /> Obrazek</label>
+              </div>
+            </div>
+            <label class="chk"><input id="savech-as-fav" type="checkbox" checked /> Dodaj także do zakładki Ulubione</label>
+            <div id="savech-msg" class="auth-msg"></div>
+          </div>
+        </div>
+        <div class="oobe-modal-foot" id="savech-foot">
+          <button id="btn-savech-cancel" type="button" class="oobe-sec-btn">Anuluj</button>
+          <button id="btn-savech-confirm" type="button" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-save"/></svg> <span class="rs-login-btn-label">Zapisz kanał</span></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- DELETE SAVED CHANNEL CONFIRMATION MODAL (Opened when clicking filled Star!) -->
+    <div id="del-ch-modal" class="oobe-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delch-title">
+      <div class="oobe-modal-frame oobe-modal-danger" style="max-width:420px">
+        <div class="oobe-modal-head">
+          <h3 id="delch-title" class="title-with-ico danger-zone-title"><svg class="ico ico-danger"><use href="#i-trash"/></svg> Usuń zapisany kanał</h3>
+          <button id="btn-delch-close" type="button" class="oobe-icon-close" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="oobe-modal-body">
+          <p class="reconf-warn-lead" id="delch-text">Czy na pewno chcesz usunąć kanał z listy ulubionych?</p>
+          <div class="delch-stack-actions">
+            <button id="btn-delch-yes" type="button" class="btn-danger-solid delch-full-btn">Tak, usuń kanał</button>
+            <button id="btn-delch-no" type="button" class="btn-white-solid delch-full-btn">Nie, nie chcę usuwać</button>
+          </div>
         </div>
       </div>
     </div>

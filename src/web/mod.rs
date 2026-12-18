@@ -16,10 +16,10 @@ use rustfft::num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU8, AtomicUsize, Ordering},
     Arc,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tracing::{debug, info};
 
@@ -288,6 +288,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/user/groups/{id}/reorder", post(api_user_reorder_group_channels))
         .route("/api/user/groups/{gid}/channels/{cid}", delete(api_user_delete_group_channel))
         .route("/api/user/channels/{cid}/favorite", post(api_user_toggle_channel_fav))
+        .route("/api/user/favorite-bands", get(api_user_get_favorite_bands).post(api_user_toggle_favorite_band))
         // Admin DMR Virtual Hotspot (BrandMeister / DMR+ / TGIF)
         .route("/api/dmr-hotspot/status", get(api_dmr_hotspot_status))
         .route("/api/admin/dmr-hotspot", post(api_admin_dmr_hotspot))
@@ -1676,6 +1677,62 @@ enum ClientMsg {
     DabSelect {
         sid: u32,
     },
+    /// Client-driven adaptive streaming quality tier ("high" | "medium" | "low")
+    NetQuality {
+        tier: String,
+    },
+    /// Lightweight RTT latency probe for adaptive bandwidth controller
+    Ping {
+        t: u64,
+    },
+}
+
+/// Peak-hold downsamples a binary waterfall frame (`0x01` + 20-byte header + N u8 bins) by `factor` (2 or 4).
+/// Preserves narrow carriers/signals cleanly while slashing bandwidth 2x-4x on weak connections!
+fn downsample_waterfall_frame(frame: &Bytes, factor: usize) -> Bytes {
+    if factor <= 1 || frame.len() <= 21 {
+        return frame.clone();
+    }
+    let bins = &frame[21..];
+    let out_bins = bins.len() / factor;
+    if out_bins < 64 {
+        return frame.clone();
+    }
+    let mut out = Vec::with_capacity(21 + out_bins);
+    out.extend_from_slice(&frame[..21]);
+    // Update fft_size field (bytes 13..17) so client renders exact downsampled bin count transparently!
+    out[13..17].copy_from_slice(&(out_bins as u32).to_le_bytes());
+    for chunk in bins.chunks_exact(factor) {
+        let mut mx = 0u8;
+        for &v in chunk {
+            if v > mx {
+                mx = v;
+            }
+        }
+        out.push(mx);
+    }
+    Bytes::from(out)
+}
+
+/// Encodes PCM samples with optional adaptive decimation (`tier`: 0 = 48kHz, 1 = 24kHz 2x, 2 = 16kHz 3x)
+/// into the binary audio frame (`flags` bits 3..4 carry the decimation code so the browser upsamples seamlessly!).
+fn append_adaptive_pcm_i16(frame: &mut Vec<u8>, pcm: &[i16], tier: u8) {
+    let step = match tier {
+        1 => 2usize, // 24 kHz (half bandwidth)
+        2 => 3usize, // 16 kHz (one-third bandwidth)
+        _ => 1usize, // 48 kHz (full power)
+    };
+    if step == 1 {
+        for &s in pcm {
+            frame.extend_from_slice(&s.to_le_bytes());
+        }
+    } else {
+        for chunk in pcm.chunks_exact(step) {
+            let sum: i32 = chunk.iter().map(|&v| v as i32).sum();
+            let avg = (sum / step as i32) as i16;
+            frame.extend_from_slice(&avg.to_le_bytes());
+        }
+    }
 }
 
 async fn handle_socket(socket: WebSocket, state: AppState) {
@@ -1704,6 +1761,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             "map_qth": state.map_store.get_qth(),
             "map_stations": state.map_store.list_stations(),
             "rtltcp_server": state.rtltcp_server.status(),
+            "active_recording": state.recorder.active_channel(),
             "client_count": clients,
         });
         let _ = out_tx.send(Message::Text(init_payload.to_string().into())).await;
@@ -1722,15 +1780,39 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let init_low = init_rx.low_cut_hz;
     let init_high = init_rx.high_cut_hz;
     let audio_muted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Per-client adaptive bandwidth tier: 0 = high (full power), 1 = medium (2x), 2 = low (4x WF / 3x audio)
+    let net_tier = Arc::new(AtomicU8::new(0));
 
-    // Task 1: Zero-copy shared FFT waterfall broadcast (`Bytes::clone` is just an atomic refcount bump!)
+    // Task 1: Adaptive FFT waterfall streamer with server-side peak-hold decimation, FPS cap & backpressure drop!
     let mut wf_rx = state.wf_tx.subscribe();
     let wf_out_tx = out_tx.clone();
+    let wf_tier = net_tier.clone();
     let wf_task = tokio::spawn(async move {
+        let mut last_sent = Instant::now() - Duration::from_secs(1);
         loop {
             match wf_rx.recv().await {
                 Ok(frame) => {
-                    let _ = wf_out_tx.try_send(Message::Binary(frame));
+                    // Backpressure guard: if writer queue is filling up, drop waterfall frame immediately
+                    // so audio & control traffic NEVER stall or freeze the user's browser!
+                    if wf_out_tx.capacity() < 44 {
+                        continue;
+                    }
+                    let tier = wf_tier.load(Ordering::Relaxed);
+                    let min_gap = match tier {
+                        1 => Duration::from_millis(70),  // ~14 FPS on medium link
+                        2 => Duration::from_millis(140), // ~7 FPS on weak link
+                        _ => Duration::ZERO,             // Full configured FPS on good link
+                    };
+                    if !min_gap.is_zero() && last_sent.elapsed() < min_gap {
+                        continue;
+                    }
+                    last_sent = Instant::now();
+                    let payload = match tier {
+                        1 => downsample_waterfall_frame(&frame, 2),
+                        2 => downsample_waterfall_frame(&frame, 4),
+                        _ => frame,
+                    };
+                    let _ = wf_out_tx.try_send(Message::Binary(payload));
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -1742,6 +1824,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let hw_state_ref = state.hw_state.clone();
     let sys_metrics_ref = state.sys_metrics.clone();
     let rtltcp_ref = state.rtltcp_server.clone();
+    let rec_ref = state.recorder.clone();
     let count_ref = state.client_count.clone();
     let mut events_rx = state.broadcast_store.events_tx.subscribe();
     let hw_out_tx = out_tx.clone();
@@ -1755,6 +1838,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         "hardware": hw_state_ref.read().clone(),
                         "sysmon": sys_metrics_ref.read().clone(),
                         "rtltcp_server": rtltcp_ref.status(),
+                        "active_recording": rec_ref.active_channel(),
                         "client_count": count_ref.load(Ordering::Relaxed),
                     });
                     if hw_out_tx
@@ -1783,6 +1867,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let dsp_rx_state = state.receiver_state.clone();
     let dsp_dirty = state.receiver_dirty.clone();
     let dsp_muted = audio_muted.clone();
+    let dsp_tier = net_tier.clone();
     let dsp_store = state.broadcast_store.clone();
     let dsp_logos = state.logos.clone();
     let dsp_map = state.map_store.clone();
@@ -2000,14 +2085,16 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     }
 
                     let send_pcm = !dsp_muted.load(Ordering::Relaxed);
+                    let tier = dsp_tier.load(Ordering::Relaxed).min(2);
                     dab_meter_div = dab_meter_div.wrapping_add(1);
                     if !dab_out.audio.is_empty() || dab_meter_div % 6 == 0 {
                         let mono_samples = dab_out.audio.len() / 2;
-                        let byte_len = if send_pcm { 6 + mono_samples * 2 } else { 6 };
+                        let step = match tier { 1 => 2, 2 => 3, _ => 1 };
+                        let byte_len = if send_pcm { 6 + (mono_samples / step) * 2 } else { 6 };
                         let mut frame = Vec::with_capacity(byte_len);
                         frame.push(AUDIO_FRAME_TAG);
                         frame.extend_from_slice(&dab_out.level_dbfs.to_le_bytes());
-                        let mut flags = 0u8;
+                        let mut flags = (tier & 0x03) << 3;
                         if dab.has_sync() {
                             flags |= (1 << 0) | (1 << 2); // SQL open + OFDM/FIC LOCK
                         }
@@ -2017,11 +2104,12 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         frame.push(flags);
                         if send_pcm && mono_samples > 0 {
                             let gain = params.volume * 32767.0;
-                            for lr in dab_out.audio.chunks_exact(2) {
-                                let m = ((lr[0] + lr[1]) * 0.5 * gain).clamp(-32768.0, 32767.0)
-                                    as i16;
-                                frame.extend_from_slice(&m.to_le_bytes());
-                            }
+                            let mono: Vec<i16> = dab_out
+                                .audio
+                                .chunks_exact(2)
+                                .map(|lr| ((lr[0] + lr[1]) * 0.5 * gain).clamp(-32768.0, 32767.0) as i16)
+                                .collect();
+                            append_adaptive_pcm_i16(&mut frame, &mono, tier);
                         }
                         let _ = dsp_out_tx.try_send(Message::Binary(frame.into()));
                     }
@@ -2166,11 +2254,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             let pcm_slice = ext_pcm.as_deref().unwrap_or(&out.audio_pcm);
             if !pcm_slice.is_empty() {
                 let send_pcm = !dsp_muted.load(Ordering::Relaxed);
-                let byte_len = if send_pcm { 6 + pcm_slice.len() * 2 } else { 6 };
+                let tier = dsp_tier.load(Ordering::Relaxed).min(2);
+                let step = match tier { 1 => 2, 2 => 3, _ => 1 };
+                let byte_len = if send_pcm { 6 + (pcm_slice.len() / step) * 2 } else { 6 };
                 let mut frame = Vec::with_capacity(byte_len);
                 frame.push(AUDIO_FRAME_TAG);
                 frame.extend_from_slice(&out.s_meter_db.to_le_bytes());
-                let mut flags = 0u8;
+                let mut flags = (tier & 0x03) << 3;
                 if out.squelch_open {
                     flags |= 1 << 0;
                 }
@@ -2182,9 +2272,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }
                 frame.push(flags);
                 if send_pcm {
-                    for &s in pcm_slice {
-                        frame.extend_from_slice(&s.to_le_bytes());
-                    }
+                    append_adaptive_pcm_i16(&mut frame, pcm_slice, tier);
                 }
                 let _ = dsp_out_tx.try_send(Message::Binary(frame.into()));
             }
@@ -2425,6 +2513,18 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         }
                     }
                     state.notify_receiver_changed(client_id);
+                }
+                Ok(ClientMsg::NetQuality { tier }) => {
+                    let code = match tier.to_ascii_lowercase().as_str() {
+                        "low" => 2u8,
+                        "medium" | "eco" => 1u8,
+                        _ => 0u8,
+                    };
+                    net_tier.store(code, Ordering::Relaxed);
+                }
+                Ok(ClientMsg::Ping { t }) => {
+                    let pong = serde_json::json!({ "type": "pong", "t": t });
+                    let _ = out_tx.try_send(Message::Text(pong.to_string().into()));
                 }
                 Err(e) => {
                     debug!("Invalid WS JSON message: {} ({})", e, txt);
@@ -2725,6 +2825,52 @@ async fn api_user_reorder_group_channels(
         .reorder_group_channels(&user.username, &group_id, &req.channel_ids)
     {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ToggleFavoriteBandReq {
+    band_id: String,
+}
+
+async fn api_user_get_favorite_bands(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    Json(serde_json::json!({
+        "ok": true,
+        "favorite_bands": state.auth.list_favorite_bands(&user.username),
+    }))
+    .into_response()
+}
+
+async fn api_user_toggle_favorite_band(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ToggleFavoriteBandReq>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state.auth.toggle_favorite_band(&user.username, &req.band_id) {
+        Ok(favorite_bands) => Json(serde_json::json!({
+            "ok": true,
+            "favorite_bands": favorite_bands,
+        }))
+        .into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),

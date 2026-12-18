@@ -71,6 +71,9 @@ pub struct PredefinedChannel {
     pub dcs_code: u16,
     #[serde(default)]
     pub dcs_inverted: bool,
+    /// Expected output actions: any subset of ["voice", "data", "image"]
+    #[serde(default)]
+    pub outputs: Vec<String>,
     #[serde(default)]
     pub notes: String,
     #[serde(default)]

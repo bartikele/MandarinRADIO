@@ -161,6 +161,10 @@ impl RecorderManager {
         mgr
     }
 
+    pub fn active_channel(&self) -> Option<String> {
+        self.active_channel.read().clone()
+    }
+
     pub fn user_overview(&self, username: &str, enabled: bool) -> UserRecordingOverview {
         self.purge_expired();
         let db = self.db.read();

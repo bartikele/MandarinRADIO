@@ -17,6 +17,8 @@
     highCutHz: 110000,
     modes: [],
     presets: [],
+    favoriteBands: [],
+    activeBandId: '',
     decoders: [],
     ctcssTones: [],
     dcsCodes: [],
@@ -64,6 +66,11 @@
     lastSpectrum: null,
     lastFftMinDb: -115,
     lastFftMaxDb: -5,
+    showSpecBookmarks: localStorage.getItem('rs_spec_bookmarks') !== '0',
+    netTier: 'high',
+    netRttMs: 0,
+    lastPingSentTs: 0,
+    activeRecordingCh: null,
     wfFrameCount: 0,
     wfFps: 0,
     lastWfDrawTs: 0,
@@ -568,6 +575,7 @@
     if (!sel) return;
     const opts = [
       ['my-channels', 'Moje grupy i kanały'],
+      ['display', 'Spektrogram i Widok'],
       ['recording', 'Nagrywanie'],
       ['account', 'Konto'],
     ];
@@ -705,16 +713,70 @@
   function freqToX(freqHz, width) { return ((freqHz - viewStartHz()) / visibleSpanHz()) * width; }
   function xToFreq(x, width) { return Math.round(viewStartHz() + (x / width) * visibleSpanHz()); }
 
+  function defaultOutputsForMode(mode) {
+    const m = String(mode || '').toLowerCase();
+    if (m === 'sstv') return ['image'];
+    if (['dmr', 'ysf', 'dstar', 'm17', 'p25', 'nxdn'].includes(m)) return ['voice', 'data'];
+    if (['aprs', 'ft8', 'ft4', 'rtty', 'psk31', 'pocsag', 'wspr', 'adsb', 'dig', 'data'].includes(m)) return ['data'];
+    return ['voice'];
+  }
+
+  function findSavedChannelForFreq(freqHz) {
+    const groups = state.userGroups || [];
+    const tol = (state.mode === 'wfm' || state.mode === 'dab') ? 25_000 : 3_000;
+    for (const g of groups) {
+      for (const c of (g.channels || [])) {
+        if (Math.abs((c.freq_hz || 0) - freqHz) <= tol) {
+          return { group: g, channel: c };
+        }
+      }
+    }
+    return null;
+  }
+
+  function updateTunerFavStar() {
+    const match = findSavedChannelForFreq(state.tuneFreqHz);
+    const saved = !!match;
+    if ($('btn-quick-bookmark')) {
+      $('btn-quick-bookmark').classList.toggle('is-saved', saved);
+      $('btn-quick-bookmark').title = saved
+        ? `Zapisany kanał: ${match.channel.name} — kliknij, aby usunąć`
+        : 'Zapisz kanał do grupy';
+    }
+    if ($('btn-mob-fav')) {
+      $('btn-mob-fav').classList.toggle('is-saved', saved);
+      $('btn-mob-fav').title = saved
+        ? `Zapisany kanał: ${match.channel.name} — kliknij, aby usunąć`
+        : 'Zapisz kanał do grupy';
+    }
+  }
+
+  function adjustSingleDigit(pos, delta) {
+    const digits = Math.max(0, Math.round(state.tuneFreqHz)).toString().padStart(10, '0').split('');
+    const cur = Number(digits[pos]) || 0;
+    // Manipulate ONLY this single digit (9 -> 0 on +1, 0 -> 9 on -1, zero carry/borrow!)
+    digits[pos] = String((cur + (delta > 0 ? 1 : 9)) % 10);
+    const nextHz = Math.max(100_000, Math.min(1_766_000_000, Number(digits.join(''))));
+    setTuneFreq(nextHz, false);
+  }
+
   // ---- Frequency Display & Mobile Player Sync ----
-  function renderFreqDigits() {
+  function renderFreqDigits(previewHz = null) {
     const container = $('freq-digits');
-    const str = Math.max(0, Math.round(state.tuneFreqHz)).toString().padStart(10, '0');
+    if (!container) return;
+    const valHz = previewHz != null ? previewHz : state.tuneFreqHz;
+    const rounded = Math.max(0, Math.round(valHz));
+    const str = rounded.toString().padStart(10, '0');
+    const sigLen = String(rounded).length;
     let html = '';
-    const powers = [1e9, 1e8, 1e7, 1e6, 1e5, 1e4, 1e3, 1e2, 1e1, 1];
     for (let i = 0; i < 10; i++) {
       if (i === 1 || i === 4 || i === 7) html += '<span class="fsep">.</span>';
-      const dim = i < 10 - String(Math.round(state.tuneFreqHz)).length ? ' style="opacity:0.26"' : '';
-      html += `<span class="fdigit" data-step="${powers[i]}"${dim}>${str[i]}</span>`;
+      const dim = i < 10 - sigLen ? ' style="opacity:0.26"' : '';
+      html += `<span class="fdigit" data-pos="${i}"${dim}>`
+        + `<span class="fdigit-zone fdigit-up" data-pos="${i}" data-dir="1" title="+1"><span class="fdigit-sign">+</span></span>`
+        + `<span class="fdigit-val">${str[i]}</span>`
+        + `<span class="fdigit-zone fdigit-dn" data-pos="${i}" data-dir="-1" title="-1"><span class="fdigit-sign">&minus;</span></span>`
+        + `</span>`;
     }
     html += '<span class="funit">Hz</span>';
     container.innerHTML = html;
@@ -722,29 +784,52 @@
     container.querySelectorAll('.fdigit').forEach((el) => {
       el.addEventListener('wheel', (e) => {
         e.preventDefault();
-        setTuneFreq(state.tuneFreqHz + (e.deltaY < 0 ? 1 : -1) * Number(el.dataset.step), false);
+        adjustSingleDigit(Number(el.dataset.pos), e.deltaY < 0 ? 1 : -1);
       }, { passive: false });
-      el.addEventListener('click', (e) => {
-        const step = Number(el.dataset.step);
-        const rect = el.getBoundingClientRect();
-        setTuneFreq(state.tuneFreqHz + (e.clientY < rect.top + rect.height / 2 ? step : -step), false);
-      });
+    });
+    container.querySelectorAll('.fdigit-zone').forEach((zone) => {
+      zone.onclick = (e) => {
+        e.stopPropagation();
+        adjustSingleDigit(Number(zone.dataset.pos), Number(zone.dataset.dir));
+      };
     });
 
-    updateMobileNowPlaying();
+    if (previewHz == null) {
+      updateTunerFavStar();
+      updateMobileNowPlaying();
+    }
   }
 
   function updateMobileNowPlaying() {
-    const mFreq = $('mob-freq-btn');
-    if (mFreq) {
+    const mFreq = $('mob-freq-inline');
+    if (mFreq && document.activeElement !== mFreq) {
       const mhz = state.tuneFreqHz / 1e6;
-      mFreq.textContent = mhz >= 1 ? `${mhz.toFixed(3)} MHz` : `${(state.tuneFreqHz / 1e3).toFixed(1)} kHz`;
+      mFreq.value = mhz >= 1 ? `${mhz.toFixed(3)} MHz` : `${(state.tuneFreqHz / 1e3).toFixed(1)} kHz`;
     }
 
     const titleEl = $('mob-station-title');
     const subEl = $('mob-station-sub');
     const logoEl = $('mob-station-logo');
     if (!titleEl || !subEl) return;
+
+    const savedMatch = findSavedChannelForFreq(state.tuneFreqHz);
+    if (savedMatch && savedMatch.channel) {
+      const ch = savedMatch.channel;
+      titleEl.textContent = ch.name;
+      const rdsTxt = (state.mode === 'wfm' && state.lastRds && (state.lastRds.rt || state.lastRds.ps))
+        ? `${state.lastRds.ps ? state.lastRds.ps.trim() + ' — ' : ''}${state.lastRds.rt || ''}`.trim()
+        : '';
+      subEl.textContent = rdsTxt || `${savedMatch.group.name} • ${String(ch.mode === 'fm' ? 'NFM' : ch.mode).toUpperCase()}`;
+      if (logoEl) {
+        if (ch.logo_url) {
+          logoEl.src = ch.logo_url;
+          logoEl.classList.remove('hidden');
+        } else {
+          logoEl.classList.add('hidden');
+        }
+      }
+      return;
+    }
 
     if (state.mode === 'dab') {
       const ens = state.activeDabChannel ? state.dabEnsembles[state.activeDabChannel] : null;
@@ -1147,7 +1232,9 @@
   // ---- Auth UI, Admin Users & Saved Channels ----
   function applyAuthUi(user) {
     state.user = user;
+    state.favoriteBands = (user && Array.isArray(user.favorite_bands)) ? [...user.favorite_bands] : [];
     const pillLbl = $('user-pill-label');
+    if (state.presets && state.presets.length) renderPresets(state.presets);
     if (user) {
       if (pillLbl) pillLbl.textContent = user.username;
       if ($('acc-role-badge')) $('acc-role-badge').textContent = user.role === 'admin' ? 'Administrator' : 'Użytkownik';
@@ -1977,6 +2064,51 @@
     rulerCtx.beginPath();
     rulerCtx.moveTo(xTune, h); rulerCtx.lineTo(xTune - 4, h - 7); rulerCtx.lineTo(xTune + 4, h - 7);
     rulerCtx.closePath(); rulerCtx.fill();
+
+    renderSpectrumBookmarks();
+  }
+
+  // ---- OpenWebRX-Style Saved Channel Bookmarks on Spectrum Axis ----
+  function renderSpectrumBookmarks() {
+    const el = $('spectrum-bookmarks');
+    if (!el) return;
+    if (!state.showSpecBookmarks) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    el.classList.remove('hidden');
+    const startHz = viewStartHz(), spanHz = visibleSpanHz();
+    const endHz = startHz + spanHz;
+    if (!spanHz || spanHz <= 0) return;
+
+    const allCh = [];
+    for (const g of (state.userGroups || [])) {
+      for (const c of (g.channels || [])) {
+        if (c.freq_hz >= startHz && c.freq_hz <= endHz) {
+          allCh.push(c);
+        }
+      }
+    }
+    if (!allCh.length) {
+      el.innerHTML = '';
+      return;
+    }
+
+    el.innerHTML = allCh.map((c) => {
+      const leftPct = ((c.freq_hz - startHz) / spanHz) * 100;
+      const isActive = Math.abs(c.freq_hz - state.tuneFreqHz) <= (c.mode === 'wfm' ? 25_000 : 3_000);
+      const modeLbl = String(c.mode === 'fm' ? 'NFM' : c.mode).toUpperCase();
+      return `<button type="button" class="spec-bm-tab ${isActive ? 'is-active' : ''}" data-bm-cid="${escapeHtml(c.id)}" style="left:${leftPct.toFixed(3)}%" title="${escapeHtml(c.name)} (${(c.freq_hz / 1e6).toFixed(3)} MHz • ${modeLbl})">${escapeHtml(c.name)}</button>`;
+    }).join('');
+
+    el.querySelectorAll('.spec-bm-tab').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const ch = allCh.find((x) => x.id === btn.dataset.bmCid);
+        if (ch) tuneUserChannel(ch);
+      };
+    });
   }
 
   // ---- Waterfall Mouse & Touch Gestures ----
@@ -2236,8 +2368,27 @@
 
     if (state.audioActive && state.audioNode && view.byteLength > 6) {
       const numSamples = (view.byteLength - 6) >> 1;
-      const f32 = new Float32Array(numSamples);
-      for (let i = 0; i < numSamples; i++) f32[i] = view.getInt16(6 + i * 2, true) / 32768.0;
+      const decTier = (flags >> 3) & 0x03;
+      const upFactor = decTier === 1 ? 2 : decTier === 2 ? 3 : 1;
+      let f32;
+      if (upFactor === 1) {
+        f32 = new Float32Array(numSamples);
+        for (let i = 0; i < numSamples; i++) f32[i] = view.getInt16(6 + i * 2, true) / 32768.0;
+      } else {
+        // Linear upsample 2x (24 kHz) or 3x (16 kHz) back to 48 kHz for crystal-clear adaptive playback
+        f32 = new Float32Array(numSamples * upFactor);
+        let prev = state._lastUpSample || 0;
+        for (let i = 0; i < numSamples; i++) {
+          const cur = view.getInt16(6 + i * 2, true) / 32768.0;
+          const base = i * upFactor;
+          for (let k = 0; k < upFactor; k++) {
+            const alpha = (k + 1) / upFactor;
+            f32[base + k] = prev + (cur - prev) * alpha;
+          }
+          prev = cur;
+        }
+        state._lastUpSample = prev;
+      }
       if (state.audioMode === 'worklet' && state.audioNode.port) {
         state.audioNode.port.postMessage(f32, [f32.buffer]);
       } else if (state.audioMode === 'script') {
@@ -2399,16 +2550,144 @@
     $('val-highcut').textContent = `${state.highCutHz >= 0 ? '+' : ''}${(state.highCutHz / 1000).toFixed(1)} kHz`;
   }
 
-  function renderPresets(presets) {
-    state.presets = presets;
-    const sel = $('preset-select');
-    sel.innerHTML = '';
-    presets.forEach((p, idx) => {
-      const opt = document.createElement('option');
-      opt.value = idx;
-      opt.textContent = `[${p.group}] ${p.name}`;
-      sel.appendChild(opt);
+  function formatBandFreqShort(hz) {
+    if (hz >= 1_000_000) return `${(hz / 1_000_000).toFixed(3)} MHz`;
+    return `${(hz / 1_000).toFixed(1)} kHz`;
+  }
+
+  function applyBandPreset(p) {
+    if (!p) return;
+    state.activeBandId = p.id || p.name;
+    if ($('band-picker-label')) $('band-picker-label').textContent = p.name;
+    sendJson({ type: 'hw', sample_rate: p.sample_rate });
+    setTuneFreq(p.tune_freq_hz, false);
+    sendJson({ type: 'tune', tune_freq_hz: p.tune_freq_hz, center_freq_hz: p.center_freq_hz });
+    selectMode(p.mode, { autoTune: false });
+    closeBandPicker();
+  }
+
+  function openBandPicker() {
+    const root = $('band-picker');
+    const menu = $('band-picker-menu');
+    const trig = $('band-picker-trigger');
+    if (!root || !menu) return;
+    root.classList.add('is-open');
+    menu.classList.remove('hidden');
+    if (trig) trig.setAttribute('aria-expanded', 'true');
+    renderBandPickerList($('band-picker-search') ? $('band-picker-search').value : '');
+    if ($('band-picker-search') && window.innerWidth > 820) {
+      setTimeout(() => { try { $('band-picker-search').focus(); } catch (_) { } }, 20);
+    }
+  }
+
+  function closeBandPicker() {
+    const root = $('band-picker');
+    const menu = $('band-picker-menu');
+    const trig = $('band-picker-trigger');
+    if (!root || !menu) return;
+    root.classList.remove('is-open');
+    menu.classList.add('hidden');
+    if (trig) trig.setAttribute('aria-expanded', 'false');
+  }
+
+  async function toggleFavoriteBand(bandId) {
+    if (!bandId) return;
+    const idx = state.favoriteBands.indexOf(bandId);
+    if (idx >= 0) state.favoriteBands.splice(idx, 1);
+    else state.favoriteBands.push(bandId);
+    renderBandPickerList($('band-picker-search') ? $('band-picker-search').value : '');
+    try {
+      const res = await apiFetch('/api/user/favorite-bands', {
+        method: 'POST',
+        body: JSON.stringify({ band_id: bandId }),
+      }).then((r) => r.json());
+      if (res && res.ok && Array.isArray(res.favorite_bands)) {
+        state.favoriteBands = res.favorite_bands;
+        renderBandPickerList($('band-picker-search') ? $('band-picker-search').value : '');
+      }
+    } catch (_) { }
+  }
+
+  function renderBandPickerList(query = '') {
+    const listEl = $('band-picker-list');
+    if (!listEl) return;
+    const q = String(query || '').trim().toLowerCase();
+    const favSet = new Set(state.favoriteBands || []);
+
+    const matches = (p) => {
+      if (!q) return true;
+      const modeLbl = String(p.mode === 'fm' ? 'nfm' : p.mode).toLowerCase();
+      const freqStr = formatBandFreqShort(p.tune_freq_hz).toLowerCase();
+      const hay = `${p.name} ${p.group} ${modeLbl} ${freqStr}`.toLowerCase();
+      return q.split(/\s+/).every((tok) => hay.includes(tok));
+    };
+
+    const filtered = (state.presets || []).filter(matches);
+    if (!filtered.length) {
+      listEl.innerHTML = '<div class="band-picker-empty">Nie znaleziono pasma dla podanego zapytania.</div>';
+      return;
+    }
+
+    const rowHtml = (p) => {
+      const id = p.id || p.name;
+      const isFav = favSet.has(id);
+      const isSel = state.activeBandId === id;
+      const modeDisp = String(p.mode === 'fm' ? 'NFM' : p.mode).toUpperCase();
+      return `<div class="band-picker-item ${isSel ? 'is-selected' : ''}" role="option" aria-selected="${isSel ? 'true' : 'false'}" data-band-id="${escapeHtml(id)}">
+        <div class="band-picker-item-main">
+          <span class="band-picker-item-name">${escapeHtml(p.name)}</span>
+          <span class="band-picker-item-meta tnum">${formatBandFreqShort(p.tune_freq_hz)} • ${escapeHtml(modeDisp)} • ${escapeHtml(p.group)}</span>
+        </div>
+        <button type="button" class="band-picker-star ${isFav ? 'is-fav' : ''}" data-fav-id="${escapeHtml(id)}" title="${isFav ? 'Usuń z ulubionych' : 'Dodaj do ulubionych'}">
+          ${ico('i-star')}
+        </button>
+      </div>`;
+    };
+
+    const favItems = filtered.filter((p) => favSet.has(p.id || p.name));
+    const otherItems = filtered.filter((p) => !favSet.has(p.id || p.name));
+
+    let html = '';
+    if (favItems.length) {
+      html += `<div class="band-picker-group is-fav">${ico('i-star')} <span>Ulubione (${favItems.length})</span></div>`;
+      html += favItems.map(rowHtml).join('');
+    }
+
+    // Group remaining bands cleanly by category
+    const groups = new Map();
+    for (const p of otherItems) {
+      if (!groups.has(p.group)) groups.set(p.group, []);
+      groups.get(p.group).push(p);
+    }
+    for (const [grp, items] of groups.entries()) {
+      html += `<div class="band-picker-group">${escapeHtml(grp)}</div>`;
+      html += items.map(rowHtml).join('');
+    }
+
+    listEl.innerHTML = html;
+
+    listEl.querySelectorAll('.band-picker-star').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        toggleFavoriteBand(btn.dataset.favId);
+      };
     });
+    listEl.querySelectorAll('.band-picker-item').forEach((row) => {
+      row.onclick = () => {
+        const p = (state.presets || []).find((x) => (x.id || x.name) === row.dataset.bandId);
+        if (p) applyBandPreset(p);
+      };
+    });
+  }
+
+  function renderPresets(presets) {
+    state.presets = presets || [];
+    if (!state.activeBandId && state.presets.length) {
+      const def = state.presets.find((p) => p.id === 'bc_fm') || state.presets[0];
+      state.activeBandId = def.id || def.name;
+      if ($('band-picker-label')) $('band-picker-label').textContent = def.name;
+    }
+    renderBandPickerList($('band-picker-search') ? $('band-picker-search').value : '');
   }
 
   function renderDecoders(decoders) {
@@ -2457,27 +2736,31 @@
     state.hardware = hw;
     state.centerFreqHz = hw.center_freq_hz;
     state.sampleRate = hw.sample_rate;
-    $('hw-device-name').textContent = hw.device_name;
-    $('hud-rate').textContent = hw.connected ? `${(hw.sample_rate / 1e6).toFixed(3)} MSPS` : 'OFFLINE';
+    if ($('hw-device-name')) $('hw-device-name').textContent = hw.device_name;
+    if ($('hud-rate')) $('hud-rate').textContent = hw.connected ? `${(hw.sample_rate / 1e6).toFixed(3)} MSPS` : 'OFFLINE';
 
     const dot = $('hw-status-dot');
     if (dot) dot.classList.toggle('offline', !hw.connected);
 
     const errBanner = $('hw-error-banner');
-    if (!hw.connected) {
-      errBanner.classList.remove('hidden');
-      $('hw-error-text').textContent = hw.error_message || 'Nie wykryto odbiornika RTL-SDR V3/V4.';
-    } else {
-      errBanner.classList.add('hidden');
+    if (errBanner) {
+      if (!hw.connected) {
+        errBanner.classList.remove('hidden');
+        if ($('hw-error-text')) $('hw-error-text').textContent = hw.error_message || 'Nie wykryto odbiornika RTL-SDR V3/V4.';
+      } else {
+        errBanner.classList.add('hidden');
+      }
     }
 
     const badge = $('brand-hw-badge');
-    if (!hw.connected) {
-      badge.textContent = 'OFFLINE';
-      badge.className = 'badge-hw badge-off';
-    } else {
-      badge.textContent = hw.is_blog_v4 ? 'V4' : 'V3';
-      badge.className = 'badge-hw';
+    if (badge) {
+      if (!hw.connected) {
+        badge.textContent = 'OFFLINE';
+        badge.className = 'badge-hw badge-off';
+      } else {
+        badge.textContent = hw.is_blog_v4 ? 'V4' : 'V3';
+        badge.className = 'badge-hw';
+      }
     }
 
     $('hw-gain-auto').checked = hw.gain_auto;
@@ -2489,7 +2772,48 @@
     $('hw-biastee').checked = hw.bias_tee;
     $('hw-direct-sampling').value = hw.direct_sampling;
     if (document.activeElement !== $('hw-ppm')) $('hw-ppm').value = hw.ppm;
-    $('ds-active-badge').textContent = formatBandPath(hw.rf_band_path);
+    if ($('ds-active-badge')) $('ds-active-badge').textContent = formatBandPath(hw.rf_band_path);
+  }
+
+  function updateActiveRecIndicator(chName) {
+    state.activeRecordingCh = chName || null;
+    const active = !!state.activeRecordingCh;
+    if ($('ind-rec')) {
+      $('ind-rec').classList.toggle('hidden', !active);
+      $('ind-rec').classList.toggle('on', active);
+      $('ind-rec').title = active ? `Nagrywanie w tle: ${state.activeRecordingCh}` : 'Bezczynny';
+    }
+    if ($('mob-ind-rec')) {
+      $('mob-ind-rec').classList.toggle('hidden', !active);
+      $('mob-ind-rec').classList.toggle('on', active);
+    }
+  }
+
+  function setNetQualityTier(tier) {
+    if (tier === state.netTier) return;
+    state.netTier = tier;
+    sendJson({ type: 'net_quality', tier });
+    if ($('hud-net')) {
+      $('hud-net').textContent = tier === 'high' ? 'HD' : tier === 'medium' ? 'ECO' : 'LOW';
+      $('hud-net').style.color = tier === 'high' ? '#4ade80' : tier === 'medium' ? '#ffb800' : '#ff6b63';
+    }
+  }
+
+  function evaluateNetworkQuality(rttMs) {
+    state.netRttMs = rttMs;
+    const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    const connSlow = conn && (conn.saveData || conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g');
+    const connMed = conn && conn.effectiveType === '3g';
+    let target = 'high';
+    if (connSlow || rttMs >= 290) target = 'low';
+    else if (connMed || rttMs >= 135) target = 'medium';
+    else if (rttMs < 95 && !connMed && !connSlow) target = 'high';
+    else target = state.netTier;
+    setNetQualityTier(target);
+    if ($('hud-net')) {
+      const lbl = state.netTier === 'high' ? 'HD' : state.netTier === 'medium' ? 'ECO' : 'LOW';
+      $('hud-net').textContent = `${lbl} ${Math.round(rttMs)}ms`;
+    }
   }
 
   // ---- System Resources Monitor ----
@@ -2895,6 +3219,15 @@
           if (msg.map_qth) state.mapQth = msg.map_qth;
           if (msg.map_stations) state.mapStations = msg.map_stations;
           if (msg.rtltcp_server) applyRtlTcpServerUi(msg.rtltcp_server);
+          updateActiveRecIndicator(msg.active_recording);
+          const conn0 = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+          if (conn0 && (conn0.saveData || conn0.effectiveType === '2g' || conn0.effectiveType === 'slow-2g')) {
+            setNetQualityTier('low');
+          } else if (conn0 && conn0.effectiveType === '3g') {
+            setNetQualityTier('medium');
+          } else {
+            sendJson({ type: 'net_quality', tier: 'high' });
+          }
           if (state.activeView === 'map') renderMap();
           if (msg.receiver) {
             applyServerReceiverState(msg.receiver);
@@ -2911,6 +3244,10 @@
           applyHardwareUi(msg.hardware);
           if (msg.sysmon) applySysmonUi(msg.sysmon);
           if (msg.rtltcp_server) applyRtlTcpServerUi(msg.rtltcp_server);
+          updateActiveRecIndicator(msg.active_recording);
+        } else if (msg.type === 'pong') {
+          const rtt = Math.max(1, Date.now() - Number(msg.t || Date.now()));
+          evaluateNetworkQuality(rtt);
         } else if (msg.type === 'rtltcp_state' && msg.rtltcp_server) {
           applyRtlTcpServerUi(msg.rtltcp_server);
         } else if (msg.type === 'rds') {
@@ -3229,18 +3566,33 @@
 
   // ---- Wire Mobile App Controls ----
   $('btn-mob-play').onclick = toggleAudio;
-  $('btn-mob-fav').onclick = () => quickSaveChannel(null, state.tuneFreqHz, state.mode, null);
-  $('mob-freq-btn').onclick = () => {
-    $('mob-freq-input').value = formatFreqShort(state.tuneFreqHz);
-    $('mob-freq-modal').classList.remove('hidden');
-    setTimeout(() => $('mob-freq-input').focus(), 50);
-  };
-  $('btn-mob-freq-close').onclick = () => $('mob-freq-modal').classList.add('hidden');
-  $('btn-mob-freq-go').onclick = () => {
-    const f = parseFreqInput($('mob-freq-input').value);
-    if (f) { setTuneFreq(f, true); $('mob-freq-modal').classList.add('hidden'); }
-  };
-  $('mob-freq-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-mob-freq-go').click(); });
+  $('btn-mob-fav').onclick = () => handleTunerStarClick();
+  if ($('btn-mob-center-tune')) {
+    $('btn-mob-center-tune').onclick = () => setTuneFreq(state.tuneFreqHz, true);
+  }
+  if ($('mob-freq-inline')) {
+    $('mob-freq-inline').addEventListener('focus', (e) => {
+      e.target.value = formatFreqShort(state.tuneFreqHz);
+      setTimeout(() => { try { e.target.select(); } catch (_) { } }, 10);
+    });
+    const commitMobFreq = () => {
+      const f = parseFreqInput($('mob-freq-inline').value);
+      if (f) setTuneFreq(f, true);
+      else updateMobileNowPlaying();
+    };
+    $('mob-freq-inline').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { commitMobFreq(); e.target.blur(); }
+    });
+    $('mob-freq-inline').addEventListener('blur', commitMobFreq);
+  }
+  if ($('btn-mob-freq-close')) $('btn-mob-freq-close').onclick = () => $('mob-freq-modal').classList.add('hidden');
+  if ($('btn-mob-freq-go')) {
+    $('btn-mob-freq-go').onclick = () => {
+      const f = parseFreqInput($('mob-freq-input').value);
+      if (f) { setTuneFreq(f, true); $('mob-freq-modal').classList.add('hidden'); }
+    };
+  }
+  if ($('mob-freq-input')) $('mob-freq-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-mob-freq-go').click(); });
   document.querySelectorAll('.mob-qf').forEach((b) => {
     b.onclick = () => {
       selectMode(b.dataset.m, { autoTune: false });
@@ -3274,16 +3626,15 @@
   $('btn-mob-prev').onclick = () => mobileStepStation(-1);
   $('btn-mob-next').onclick = () => mobileStepStation(1);
 
-  // Mobile horizontal quick mode pills
-  document.querySelectorAll('#mob-mode-strip .mob-pill').forEach((b) => {
-    b.onclick = () => {
-      const m = b.dataset.mode;
-      selectMode(m);
-      if (m === 'adsb') setTuneFreq(1_090_000_000, true);
+  if ($('btn-mob-ch-collapse')) {
+    $('btn-mob-ch-collapse').onclick = () => {
+      const panel = $('mob-ch-panel');
+      if (!panel) return;
+      const collapsed = panel.classList.toggle('is-collapsed');
+      $('btn-mob-ch-collapse').setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     };
-  });
-
-  $('btn-mob-open-stations').onclick = () => switchView('stations');
+  }
+  if ($('btn-mob-open-stations')) $('btn-mob-open-stations').onclick = () => switchView('stations');
   $('btn-mob-toggle-deck').onclick = () => {
     const deck = $('sdr-control-deck');
     const open = deck.classList.toggle('mob-deck-open');
@@ -3401,19 +3752,36 @@
 
   // ---- Wire Desktop Controls ----
   $('btn-audio-toggle').onclick = toggleAudio;
-  $('btn-step-down').onclick = () => setTuneFreq(state.tuneFreqHz - state.stepHz, false);
-  $('btn-step-up').onclick = () => setTuneFreq(state.tuneFreqHz + state.stepHz, false);
   $('btn-freq-go').onclick = () => {
     const f = parseFreqInput($('freq-direct-input').value);
     if (f) { setTuneFreq(f, true); $('freq-direct-input').value = ''; }
   };
-  $('freq-direct-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-freq-go').click(); });
-  $('step-select').onchange = (e) => { state.stepHz = Number(e.target.value); };
-  $('wf-zoom').oninput = (e) => { state.zoom = Number(e.target.value); $('wf-zoom-val').textContent = state.zoom.toFixed(1) + 'x'; drawRuler(); };
+  $('freq-direct-input').addEventListener('input', (e) => {
+    const raw = e.target.value.trim();
+    if (!raw) { renderFreqDigits(); return; }
+    const f = parseFreqInput(raw);
+    if (f) renderFreqDigits(f);
+  });
+  $('freq-direct-input').addEventListener('blur', () => {
+    if (!$('freq-direct-input').value.trim()) renderFreqDigits();
+  });
+  $('freq-direct-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') $('btn-freq-go').click();
+    else if (e.key === 'Escape') { $('freq-direct-input').value = ''; renderFreqDigits(); e.target.blur(); }
+  });
+  const syncWfControls = () => {
+    if ($('set-wf-colormap')) $('set-wf-colormap').value = state.colormapName;
+    if ($('set-wf-step')) $('set-wf-step').value = String(state.stepHz);
+    if ($('set-wf-zoom')) { $('set-wf-zoom').value = String(state.zoom); $('set-wf-zoom-val').textContent = state.zoom.toFixed(1) + 'x'; }
+    if ($('set-wf-min-db')) { $('set-wf-min-db').value = String(state.wfMinDb); $('set-wf-min-val').textContent = `${state.wfMinDb} dB`; }
+    if ($('set-wf-max-db')) { $('set-wf-max-db').value = String(state.wfMaxDb); $('set-wf-max-val').textContent = `${state.wfMaxDb} dB`; }
+  };
+  $('step-select').onchange = (e) => { state.stepHz = Number(e.target.value); syncWfControls(); };
+  $('wf-zoom').oninput = (e) => { state.zoom = Number(e.target.value); $('wf-zoom-val').textContent = state.zoom.toFixed(1) + 'x'; drawRuler(); syncWfControls(); };
   $('btn-center-tune').onclick = () => setTuneFreq(state.tuneFreqHz, true);
-  $('wf-colormap').onchange = (e) => { state.colormapName = e.target.value; buildColormap(e.target.value); };
-  $('wf-min-db').oninput = (e) => { state.wfMinDb = Number(e.target.value); $('wf-min-val').textContent = state.wfMinDb; };
-  $('wf-max-db').oninput = (e) => { state.wfMaxDb = Number(e.target.value); $('wf-max-val').textContent = state.wfMaxDb; };
+  $('wf-colormap').onchange = (e) => { state.colormapName = e.target.value; buildColormap(e.target.value); syncWfControls(); };
+  $('wf-min-db').oninput = (e) => { state.wfMinDb = Number(e.target.value); $('wf-min-val').textContent = state.wfMinDb; syncWfControls(); };
+  $('wf-max-db').oninput = (e) => { state.wfMaxDb = Number(e.target.value); $('wf-max-val').textContent = state.wfMaxDb; syncWfControls(); };
   $('btn-auto-level').onclick = () => {
     if (!state.lastSpectrum) return;
     let sum = 0, maxV = 0;
@@ -3424,7 +3792,23 @@
     if (state.wfMaxDb - state.wfMinDb < 20) state.wfMaxDb = state.wfMinDb + 25;
     $('wf-min-db').value = state.wfMinDb; $('wf-max-db').value = state.wfMaxDb;
     $('wf-min-val').textContent = state.wfMinDb; $('wf-max-val').textContent = state.wfMaxDb;
+    syncWfControls();
   };
+  // Settings -> Display & Mobile Waterfall Controls
+  if ($('set-show-spec-bookmarks')) {
+    $('set-show-spec-bookmarks').checked = state.showSpecBookmarks;
+    $('set-show-spec-bookmarks').onchange = (e) => {
+      state.showSpecBookmarks = e.target.checked;
+      localStorage.setItem('rs_spec_bookmarks', state.showSpecBookmarks ? '1' : '0');
+      renderSpectrumBookmarks();
+    };
+  }
+  if ($('set-wf-colormap')) $('set-wf-colormap').onchange = (e) => { $('wf-colormap').value = e.target.value; $('wf-colormap').dispatchEvent(new Event('change')); };
+  if ($('set-wf-step')) $('set-wf-step').onchange = (e) => { $('step-select').value = e.target.value; $('step-select').dispatchEvent(new Event('change')); };
+  if ($('set-wf-zoom')) $('set-wf-zoom').oninput = (e) => { $('wf-zoom').value = e.target.value; $('wf-zoom').dispatchEvent(new Event('input')); };
+  if ($('set-wf-min-db')) $('set-wf-min-db').oninput = (e) => { $('wf-min-db').value = e.target.value; $('wf-min-db').dispatchEvent(new Event('input')); };
+  if ($('set-wf-max-db')) $('set-wf-max-db').oninput = (e) => { $('wf-max-db').value = e.target.value; $('wf-max-db').dispatchEvent(new Event('input')); };
+  if ($('btn-set-wf-auto')) $('btn-set-wf-auto').onclick = () => $('btn-auto-level').click();
 
   $('ctl-volume').oninput = (e) => { const v = Number(e.target.value); $('val-volume').textContent = `${Math.round(v * 100)}%`; sendJson({ type: 'audio', volume: v }); };
   if ($('ctl-audio-gain')) $('ctl-audio-gain').oninput = (e) => {
@@ -3472,14 +3856,33 @@
     }
   };
 
-  $('btn-preset-apply').onclick = () => {
-    const p = state.presets[Number($('preset-select').value)];
-    if (!p) return;
-    sendJson({ type: 'hw', sample_rate: p.sample_rate });
-    setTuneFreq(p.tune_freq_hz, false);
-    sendJson({ type: 'tune', tune_freq_hz: p.tune_freq_hz, center_freq_hz: p.center_freq_hz });
-    selectMode(p.mode, { autoTune: false });
-  };
+  if ($('band-picker-trigger')) {
+    $('band-picker-trigger').onclick = (e) => {
+      e.stopPropagation();
+      const root = $('band-picker');
+      if (root && root.classList.contains('is-open')) closeBandPicker();
+      else openBandPicker();
+    };
+  }
+  if ($('band-picker-search')) {
+    $('band-picker-search').oninput = (e) => renderBandPickerList(e.target.value);
+    $('band-picker-search').onkeydown = (e) => {
+      if (e.key === 'Escape') closeBandPicker();
+      else if (e.key === 'Enter') {
+        const first = $('band-picker-list') && $('band-picker-list').querySelector('.band-picker-item');
+        if (first) first.click();
+      }
+    };
+  }
+  document.addEventListener('click', (e) => {
+    const root = $('band-picker');
+    if (root && root.classList.contains('is-open') && !root.contains(e.target)) {
+      closeBandPicker();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeBandPicker();
+  });
 
   $('hw-rate').onchange = (e) => sendJson({ type: 'hw', sample_rate: Number(e.target.value) });
   $('hw-gain-auto').onchange = (e) => { $('hw-gain').disabled = e.target.checked; sendJson({ type: 'hw', gain_auto: e.target.checked }); };
@@ -3606,7 +4009,194 @@
   };
 
   $('btn-user-pill').onclick = () => switchView('settings', 'account');
-  if ($('btn-quick-bookmark')) $('btn-quick-bookmark').onclick = () => switchView('settings', 'my-channels');
+  // ---- Star Button: Save Channel to Group Modal OR Delete Confirmation Modal ----
+  let pendingDeleteMatch = null;
+
+  function collectOutputs(vId, dId, iId) {
+    const out = [];
+    if ($(vId) && $(vId).checked) out.push('voice');
+    if ($(dId) && $(dId).checked) out.push('data');
+    if ($(iId) && $(iId).checked) out.push('image');
+    return out;
+  }
+  function applyOutputsCheckboxes(vId, dId, iId, outputs) {
+    const set = new Set(outputs || ['voice']);
+    if ($(vId)) $(vId).checked = set.has('voice');
+    if ($(dId)) $(dId).checked = set.has('data');
+    if ($(iId)) $(iId).checked = set.has('image');
+  }
+
+  function populateSaveChGroupDropdown(selectId = null) {
+    const sel = $('savech-group');
+    if (!sel) return;
+    const groups = state.userGroups || [];
+    sel.innerHTML = groups.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`).join('');
+    if (selectId && groups.some((g) => g.id === selectId)) sel.value = selectId;
+  }
+
+  function openSaveChannelModal() {
+    const modal = $('save-ch-modal');
+    if (!modal) return;
+    const groups = state.userGroups || [];
+    const modeLbl = String(state.mode === 'fm' ? 'NFM' : state.mode).toUpperCase();
+    const bwTxt = `${(state.lowCutHz / 1000).toFixed(1)} .. ${(state.highCutHz / 1000).toFixed(1)} kHz`;
+    const toneTxt = state.toneMode === 'ctcss' ? ` • CTCSS ${state.ctcssHz} Hz` : state.toneMode === 'dcs' ? ` • DCS ${state.dcsCode}` : '';
+    if ($('savech-freq-summary')) $('savech-freq-summary').textContent = `${(state.tuneFreqHz / 1e6).toFixed(3)} MHz • ${modeLbl}`;
+    if ($('savech-params-summary')) $('savech-params-summary').textContent = `Filtr: ${bwTxt}${toneTxt}`;
+
+    // Suggest channel name from live RDS or DAB+ service if available
+    let suggested = '';
+    if (state.mode === 'wfm' && state.lastRds && state.lastRds.ps && state.lastRds.ps.trim().length >= 2) {
+      suggested = state.lastRds.ps.trim();
+    } else if (state.mode === 'dab' && state.activeDabChannel && state.dabEnsembles[state.activeDabChannel]) {
+      const ens = state.dabEnsembles[state.activeDabChannel];
+      const svc = (ens.services || []).find((s) => s.sid === ens.active_sid);
+      if (svc) suggested = svc.name;
+    }
+    if ($('savech-name')) $('savech-name').value = suggested;
+    if ($('savech-msg')) $('savech-msg').textContent = '';
+    if ($('savech-first-group-msg')) $('savech-first-group-msg').textContent = '';
+    if ($('savech-inline-newgrp')) $('savech-inline-newgrp').classList.add('hidden');
+    applyOutputsCheckboxes('savech-out-voice', 'savech-out-data', 'savech-out-image', defaultOutputsForMode(state.mode));
+
+    const hasGroups = groups.length > 0;
+    $('savech-first-group-step').classList.toggle('hidden', hasGroups);
+    $('savech-first-group-step').style.display = hasGroups ? 'none' : 'flex';
+    $('savech-main-step').classList.toggle('hidden', !hasGroups);
+    $('savech-main-step').style.display = hasGroups ? 'flex' : 'none';
+    if ($('savech-foot')) $('savech-foot').classList.toggle('hidden', !hasGroups);
+    if (hasGroups) {
+      populateSaveChGroupDropdown();
+      setTimeout(() => { try { $('savech-name').focus(); } catch (_) { } }, 40);
+    } else {
+      if ($('savech-first-group-name')) $('savech-first-group-name').value = '';
+      setTimeout(() => { try { $('savech-first-group-name').focus(); } catch (_) { } }, 40);
+    }
+    modal.classList.remove('hidden');
+  }
+
+  function closeSaveChannelModal() {
+    if ($('save-ch-modal')) $('save-ch-modal').classList.add('hidden');
+  }
+
+  function openDeleteChannelModal(match) {
+    pendingDeleteMatch = match;
+    const modal = $('del-ch-modal');
+    if (!modal || !match) return;
+    if ($('delch-text')) {
+      $('delch-text').textContent = `Czy na pewno chcesz usunąć kanał „${match.channel.name}” z listy ulubionych?`;
+    }
+    modal.classList.remove('hidden');
+  }
+
+  function closeDeleteChannelModal() {
+    pendingDeleteMatch = null;
+    if ($('del-ch-modal')) $('del-ch-modal').classList.add('hidden');
+  }
+
+  function handleTunerStarClick() {
+    const match = findSavedChannelForFreq(state.tuneFreqHz);
+    if (match) openDeleteChannelModal(match);
+    else openSaveChannelModal();
+  }
+
+  if ($('btn-quick-bookmark')) $('btn-quick-bookmark').onclick = handleTunerStarClick;
+  if ($('btn-savech-close')) $('btn-savech-close').onclick = closeSaveChannelModal;
+  if ($('btn-savech-cancel')) $('btn-savech-cancel').onclick = closeSaveChannelModal;
+  if ($('save-ch-modal')) $('save-ch-modal').addEventListener('click', (e) => { if (e.target === $('save-ch-modal')) closeSaveChannelModal(); });
+  if ($('btn-delch-close')) $('btn-delch-close').onclick = closeDeleteChannelModal;
+  if ($('btn-delch-no')) $('btn-delch-no').onclick = closeDeleteChannelModal;
+  if ($('del-ch-modal')) $('del-ch-modal').addEventListener('click', (e) => { if (e.target === $('del-ch-modal')) closeDeleteChannelModal(); });
+
+  if ($('btn-savech-create-first-group')) {
+    $('btn-savech-create-first-group').onclick = async () => {
+      const name = ($('savech-first-group-name').value || '').trim();
+      if (!name) { $('savech-first-group-msg').textContent = 'Podaj nazwę pierwszej grupy.'; return; }
+      const res = await apiFetch('/api/user/groups', { method: 'POST', body: JSON.stringify({ name }) }).then((r) => r.json());
+      if (res && res.ok) {
+        await loadUserGroups();
+        populateSaveChGroupDropdown(res.group && res.group.id);
+        $('savech-first-group-step').classList.add('hidden');
+        $('savech-first-group-step').style.display = 'none';
+        $('savech-main-step').classList.remove('hidden');
+        $('savech-main-step').style.display = 'flex';
+        if ($('savech-foot')) $('savech-foot').classList.remove('hidden');
+        setTimeout(() => { try { $('savech-name').focus(); } catch (_) { } }, 40);
+      } else {
+        $('savech-first-group-msg').textContent = (res && res.message) || 'Nie udało się utworzyć grupy.';
+      }
+    };
+  }
+  if ($('btn-savech-newgrp-toggle')) {
+    $('btn-savech-newgrp-toggle').onclick = () => {
+      $('savech-inline-newgrp').classList.toggle('hidden');
+      if (!$('savech-inline-newgrp').classList.contains('hidden')) {
+        $('savech-inline-newgrp-name').value = '';
+        $('savech-inline-newgrp-name').focus();
+      }
+    };
+  }
+  if ($('btn-savech-inline-newgrp-add')) {
+    $('btn-savech-inline-newgrp-add').onclick = async () => {
+      const name = ($('savech-inline-newgrp-name').value || '').trim();
+      if (!name) return;
+      const res = await apiFetch('/api/user/groups', { method: 'POST', body: JSON.stringify({ name }) }).then((r) => r.json());
+      if (res && res.ok) {
+        await loadUserGroups();
+        populateSaveChGroupDropdown(res.group && res.group.id);
+        $('savech-inline-newgrp').classList.add('hidden');
+      }
+    };
+  }
+  if ($('btn-savech-confirm')) {
+    $('btn-savech-confirm').onclick = async () => {
+      const gid = $('savech-group') ? $('savech-group').value : '';
+      const name = ($('savech-name').value || '').trim();
+      if (!gid) { $('savech-msg').textContent = 'Wybierz grupę docelową.'; return; }
+      if (!name) { $('savech-msg').textContent = 'Podaj nazwę kanału.'; return; }
+      const outputs = collectOutputs('savech-out-voice', 'savech-out-data', 'savech-out-image');
+      const res = await apiFetch(`/api/user/groups/${encodeURIComponent(gid)}/channels`, {
+        method: 'POST',
+        body: JSON.stringify({
+          id: '',
+          name,
+          freq_hz: Math.round(state.tuneFreqHz),
+          mode: state.mode,
+          logo_url: '',
+          favorite: $('savech-as-fav') ? $('savech-as-fav').checked : true,
+          dmr_traffic: outputs.includes('data') && !outputs.includes('voice') ? 'data' : outputs.includes('voice') && !outputs.includes('data') ? 'voice' : 'auto',
+          tone_mode: state.toneMode || 'off',
+          ctcss_hz: state.ctcssHz || 88.5,
+          dcs_code: state.dcsCode || 23,
+          dcs_inverted: !!state.dcsInverted,
+          dab_channel: state.mode === 'dab' ? (state.activeDabChannel || null) : null,
+          dab_sid: null,
+          preset_id: null,
+          low_cut_hz: state.lowCutHz,
+          high_cut_hz: state.highCutHz,
+          outputs,
+          notes: '',
+          created_at: 0,
+        }),
+      }).then((r) => r.json());
+      if (res && res.ok) {
+        await loadUserGroups();
+        closeSaveChannelModal();
+      } else {
+        $('savech-msg').textContent = (res && res.message) || 'Błąd zapisu kanału.';
+      }
+    };
+  }
+  if ($('btn-delch-yes')) {
+    $('btn-delch-yes').onclick = async () => {
+      if (!pendingDeleteMatch) return;
+      const { group, channel } = pendingDeleteMatch;
+      await apiFetch(`/api/user/groups/${encodeURIComponent(group.id)}/channels/${encodeURIComponent(channel.id)}`, { method: 'DELETE' });
+      closeDeleteChannelModal();
+      await loadUserGroups();
+    };
+  }
+
   if ($('btn-manage-my-channels')) $('btn-manage-my-channels').onclick = () => switchView('settings', 'my-channels');
 
   // ---- UniFi Right-Sidebar Settings Navigation ----
@@ -3855,6 +4445,7 @@
         ctcss_hz: Number($('pre-ctcss-hz') && $('pre-ctcss-hz').value) || 88.5,
         dcs_code: Number($('pre-dcs-code') && $('pre-dcs-code').value) || 23,
         dcs_inverted: false,
+        outputs: collectOutputs('pre-out-voice', 'pre-out-data', 'pre-out-image'),
         notes: '',
         created_at: 0,
       };
@@ -3887,6 +4478,14 @@
 
   function tuneUserChannel(ch) {
     selectMode(ch.mode, { autoTune: false });
+    if (ch.low_cut_hz != null && ch.high_cut_hz != null) {
+      state.lowCutHz = Number(ch.low_cut_hz);
+      state.highCutHz = Number(ch.high_cut_hz);
+      if ($('ctl-lowcut')) $('ctl-lowcut').value = state.lowCutHz;
+      if ($('ctl-highcut')) $('ctl-highcut').value = state.highCutHz;
+      updateFilterLabels();
+      sendJson({ type: 'filter', low_cut_hz: state.lowCutHz, high_cut_hz: state.highCutHz });
+    }
     if (ch.tone_mode && ch.tone_mode !== 'off') {
       state.toneMode = ch.tone_mode;
       state.ctcssHz = ch.ctcss_hz || 88.5;
@@ -3899,7 +4498,11 @@
     if (ch.mode === 'dab' && ch.dab_channel) {
       probeDabChannel(ch.dab_channel, ch.freq_hz);
     }
-    if (!state.audioActive) toggleAudio();
+    // Honor saved per-channel expected outputs (voice / data / image)
+    const outs = (Array.isArray(ch.outputs) && ch.outputs.length) ? ch.outputs : defaultOutputsForMode(ch.mode);
+    if (outs.includes('data') && $('text-decoder-bar')) $('text-decoder-bar').classList.remove('hidden');
+    if (outs.includes('image') && $('sstv-viewer-bar')) $('sstv-viewer-bar').classList.remove('hidden');
+    if (outs.includes('voice') && !state.audioActive) toggleAudio();
   }
 
   function findScheduleForChannel(ch) {
@@ -4073,6 +4676,73 @@
     if (canDrag) {
       bindChannelDragDrop(listEl, state.activeGroupId, '.ch-row');
     }
+
+    // Also render Mobile User Channel Group Pills (Ulubione with bookmark icon + orange outline!) & Collapsible Channel List
+    const mobPillsEl = $('mob-ch-group-pills');
+    const mobListEl = $('mob-ch-list');
+    if (mobPillsEl) {
+      mobPillsEl.innerHTML = [
+        `<button type="button" class="mob-grp-pill is-fav-pill ${state.activeGroupId === '__fav__' ? 'active' : ''}" data-gid="__fav__">${ico('i-bookmark')}<span>Ulubione</span></button>`,
+        ...groups.map((g) => `<button type="button" class="mob-grp-pill ${state.activeGroupId === g.id ? 'active' : ''}" data-gid="${escapeHtml(g.id)}"><span>${escapeHtml(g.name)} (${(g.channels || []).length})</span></button>`),
+      ].join('');
+      mobPillsEl.querySelectorAll('.mob-grp-pill').forEach((b) => {
+        b.onclick = () => {
+          state.activeGroupId = b.dataset.gid;
+          if ($('mob-ch-panel')) $('mob-ch-panel').classList.remove('is-collapsed');
+          renderUserChannelsCard();
+        };
+      });
+    }
+    if ($('mob-ch-panel-title')) {
+      const grpObj = groups.find((g) => g.id === state.activeGroupId);
+      $('mob-ch-panel-title').textContent = state.activeGroupId === '__fav__'
+        ? `Kanały — Ulubione (${items.length})`
+        : `Kanały — ${grpObj ? grpObj.name : ''} (${items.length})`;
+    }
+    if (mobListEl) {
+      if (!items.length) {
+        mobListEl.innerHTML = state.activeGroupId === '__fav__'
+          ? '<div class="mode-desc" style="padding:10px">Brak ulubionych kanałów — dodaj stację gwiazdką u góry lub w grupie.</div>'
+          : '<div class="mode-desc" style="padding:10px">Brak kanałów w tej grupie.</div>';
+      } else {
+        mobListEl.innerHTML = items.map((c) => {
+          const activeSched = findScheduleForChannel(c);
+          const recBtnHtml = recEnabled
+            ? `<button type="button" class="btn btn-icon btn-sm ch-rec-btn ${activeSched ? 'is-rec' : ''}" data-cid="${escapeHtml(c.id)}" title="Nagrywanie">${ico('i-disc')}</button>`
+            : '';
+          return `<div class="ch-row" data-cid="${escapeHtml(c.id)}">
+            <div class="ch-row-left">
+              ${c.logo_url ? `<img src="${escapeHtml(c.logo_url)}" class="ch-logo" alt="" loading="lazy" decoding="async" />` : ''}
+              <div class="ch-meta">
+                <span class="ch-name">${escapeHtml(c.name)}</span>
+                <span class="ch-sub">${(c.freq_hz / 1e6).toFixed(3)} MHz • ${escapeHtml(c.mode === 'fm' ? 'nfm' : c.mode).toUpperCase()}</span>
+              </div>
+            </div>
+            <div class="tab-btns">
+              <button type="button" class="btn btn-icon btn-sm btn-primary ch-play-btn" data-cid="${escapeHtml(c.id)}" title="Słuchaj">${ico('i-play')}</button>
+              ${recBtnHtml}
+              <button type="button" class="btn btn-icon btn-sm ch-fav-btn ${c.favorite ? 'is-fav' : ''}" data-cid="${escapeHtml(c.id)}" title="Ulubione">${ico('i-star')}</button>
+            </div>
+          </div>`;
+        }).join('');
+        mobListEl.querySelectorAll('.ch-play-btn').forEach((b) => {
+          b.onclick = () => { const ch = items.find((x) => x.id === b.dataset.cid); if (ch) tuneUserChannel(ch); };
+        });
+        mobListEl.querySelectorAll('.ch-rec-btn').forEach((b) => {
+          b.onclick = () => { const ch = items.find((x) => x.id === b.dataset.cid); if (ch) openQuickRecModal(ch); };
+        });
+        mobListEl.querySelectorAll('.ch-fav-btn').forEach((b) => {
+          b.onclick = async () => {
+            await apiFetch(`/api/user/channels/${encodeURIComponent(b.dataset.cid)}/favorite`, { method: 'POST' });
+            await loadUserGroups();
+          };
+        });
+      }
+    }
+
+    updateTunerFavStar();
+    updateMobileNowPlaying();
+    renderSpectrumBookmarks();
   }
 
   function renderUserGroupsManage() {
@@ -4231,7 +4901,9 @@
           tone_mode: $('usr-cust-tone-mode') ? $('usr-cust-tone-mode').value : 'off',
           ctcss_hz: Number($('usr-cust-ctcss-hz') && $('usr-cust-ctcss-hz').value) || 88.5,
           dcs_code: Number($('usr-cust-dcs-code') && $('usr-cust-dcs-code').value) || 23,
-          dcs_inverted: false, dab_channel: null, dab_sid: null, preset_id: null, notes: '', created_at: 0,
+          dcs_inverted: false, dab_channel: null, dab_sid: null, preset_id: null,
+          outputs: collectOutputs('usr-cust-out-voice', 'usr-cust-out-data', 'usr-cust-out-image'),
+          notes: '', created_at: 0,
         }),
       }).then((r) => r.json());
       if (res.ok) {
@@ -4940,8 +5612,20 @@
   setInterval(() => {
     state.wfFps = state.wfFrameCount;
     state.wfFrameCount = 0;
-    $('hud-fps').textContent = String(state.wfFps);
+    if ($('hud-fps')) $('hud-fps').textContent = String(state.wfFps);
   }, 1000);
+
+  // Adaptive Bandwidth RTT probe every 3s (lowers WS traffic automatically on weak internet, full power on good net!)
+  setInterval(() => {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN && !document.hidden) {
+      state.lastPingSentTs = Date.now();
+      sendJson({ type: 'ping', t: state.lastPingSentTs });
+    }
+  }, 3000);
+
+  // Sync expected-output checkboxes when selecting modulation in Settings forms
+  if ($('pre-mode')) $('pre-mode').addEventListener('change', (e) => applyOutputsCheckboxes('pre-out-voice', 'pre-out-data', 'pre-out-image', defaultOutputsForMode(e.target.value)));
+  if ($('usr-cust-mode')) $('usr-cust-mode').addEventListener('change', (e) => applyOutputsCheckboxes('usr-cust-out-voice', 'usr-cust-out-data', 'usr-cust-out-image', defaultOutputsForMode(e.target.value)));
 
   renderFreqDigits();
   checkSession();

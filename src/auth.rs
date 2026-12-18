@@ -70,6 +70,14 @@ pub struct UserChannel {
     pub dab_sid: Option<String>,
     #[serde(default)]
     pub preset_id: Option<String>,
+    /// Saved filter bandwidth (auto-captured when saving from tuner)
+    #[serde(default)]
+    pub low_cut_hz: Option<f32>,
+    #[serde(default)]
+    pub high_cut_hz: Option<f32>,
+    /// Expected output actions for this channel: any subset of ["voice", "data", "image"]
+    #[serde(default)]
+    pub outputs: Vec<String>,
     #[serde(default)]
     pub notes: String,
     #[serde(default)]
@@ -99,6 +107,8 @@ struct StoredUser {
     bookmarks: Vec<SavedChannel>,
     #[serde(default)]
     groups: Vec<ChannelGroup>,
+    #[serde(default)]
+    favorite_bands: Vec<String>,
     created_at: u64,
 }
 
@@ -116,6 +126,7 @@ pub struct SessionUser {
     pub role: UserRole,
     pub bookmarks: Vec<SavedChannel>,
     pub groups: Vec<ChannelGroup>,
+    pub favorite_bands: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +168,7 @@ impl AuthManager {
                 password_hash: hash,
                 bookmarks: vec![],
                 groups: vec![],
+                favorite_bands: vec![],
                 created_at: now_secs(),
             });
             let _ = save_db(&db);
@@ -215,6 +227,7 @@ impl AuthManager {
                 role: user.role,
                 bookmarks: user.bookmarks.clone(),
                 groups: user.groups.clone(),
+                favorite_bands: user.favorite_bands.clone(),
             },
         ))
     }
@@ -255,6 +268,7 @@ impl AuthManager {
                 password_hash,
                 bookmarks: vec![],
                 groups: vec![],
+                favorite_bands: vec![],
                 created_at: now,
             });
             save_db(&db)?;
@@ -282,6 +296,7 @@ impl AuthManager {
                 role: UserRole::Admin,
                 bookmarks: vec![],
                 groups: vec![],
+                favorite_bands: vec![],
             },
         ))
     }
@@ -325,6 +340,7 @@ impl AuthManager {
             role: u.role,
             bookmarks: u.bookmarks.clone(),
             groups: u.groups.clone(),
+            favorite_bands: u.favorite_bands.clone(),
         })
     }
 
@@ -376,6 +392,7 @@ impl AuthManager {
             password_hash,
             bookmarks: vec![],
             groups: vec![],
+            favorite_bands: vec![],
             created_at,
         });
         save_db(&db)?;
@@ -675,6 +692,36 @@ impl AuthManager {
         }
         save_db(&db)?;
         Ok(())
+    }
+
+    pub fn list_favorite_bands(&self, username: &str) -> Vec<String> {
+        let db = self.db.read();
+        db.users
+            .iter()
+            .find(|u| u.username == username)
+            .map(|u| u.favorite_bands.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn toggle_favorite_band(&self, username: &str, band_id: &str) -> Result<Vec<String>> {
+        let clean = band_id.trim();
+        if clean.is_empty() || clean.len() > 64 {
+            bail!("Nieprawidłowy identyfikator pasma.");
+        }
+        let mut db = self.db.write();
+        let u = db
+            .users
+            .iter_mut()
+            .find(|u| u.username == username)
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono użytkownika."))?;
+        if let Some(pos) = u.favorite_bands.iter().position(|id| id == clean) {
+            u.favorite_bands.remove(pos);
+        } else {
+            u.favorite_bands.push(clean.to_string());
+        }
+        let out = u.favorite_bands.clone();
+        save_db(&db)?;
+        Ok(out)
     }
 }
 
