@@ -3637,7 +3637,7 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
     {
         let out = tokio::process::Command::new("sh")
             .arg("-c")
-            .arg("sudo -n /usr/bin/mandarinsdr-ctl update 2>&1 || sudo -n apt-get update && sudo -n apt-get install --only-upgrade -y mandarinsdr 2>&1")
+            .arg("sudo -n /usr/bin/mandarinsdr-ctl update 2>&1")
             .output()
             .await;
         match out {
@@ -3645,14 +3645,14 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
                 let log = String::from_utf8_lossy(&o.stdout).to_string()
                     + &String::from_utf8_lossy(&o.stderr);
                 let hint = if log.contains("no new privileges") {
-                    "Uprawnienia usługi wymagają jednorazowej aktualizacji z terminala: sudo apt update && sudo apt upgrade -y (po tej aktualizacji przycisk w panelu będzie już działał automatycznie!)."
+                    "Uprawnienia usługi wymagają jednorazowej aktualizacji z terminala: sudo dpkg --configure -a && sudo apt update && sudo apt upgrade -y"
                 } else {
-                    "Błąd aktualizacji APT — sprawdź uprawnienia lub uruchom w terminalu: sudo apt update && sudo apt upgrade -y"
+                    "Błąd aktualizacji APT — sprawdź uprawnienia lub uruchom w terminalu: sudo dpkg --configure -a && sudo apt update && sudo apt upgrade -y"
                 };
                 return Json(serde_json::json!({
                     "ok": o.status.success(),
                     "message": if o.status.success() {
-                        "Aktualizacja APT zakończona — serwer może się teraz automatycznie zrestartować."
+                        "Aktualizacja APT uruchomiona — serwer zrestartuje się automatycznie za kilkanaście sekund."
                     } else {
                         hint
                     },

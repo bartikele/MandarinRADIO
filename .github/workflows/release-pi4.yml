@@ -89,7 +89,7 @@ jobs:
           dpkg-deb --contents "$DEB_FILE"
 
       - name: Upload .deb artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mandarinsdr-pi4-arm64-deb
           path: |
@@ -98,7 +98,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ steps.ver.outputs.version }}
           name: RadioServer v${{ steps.ver.outputs.version }} (Raspberry Pi 4B ARM64)
@@ -114,7 +114,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Download built .deb & installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: mandarinsdr-pi4-arm64-deb
           path: dist
@@ -173,19 +173,20 @@ jobs:
           EOF
 
       - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Upload GitHub Pages APT artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v4
         with:
           name: github-pages-${{ github.run_attempt }}
           path: ./apt-repo
+          include-hidden-files: true
 
       - name: Wait for artifact indexing
         run: sleep 5
 
       - name: Deploy APT repository to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}

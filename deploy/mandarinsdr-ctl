@@ -27,18 +27,39 @@ get_lan_ip() {
 case "$CMD" in
     update|upgrade)
         require_root
+        # If triggered from inside mandarinsdr.service (Web UI), detach into a separate transient
+        # systemd unit so `systemctl restart mandarinsdr.service` during dpkg postinst never kills dpkg!
+        if [[ "${MANDARINSDR_DETACHED:-0}" != "1" ]] \
+           && [[ -z "${2:-}" ]] \
+           && grep -q "mandarinsdr\.service" /proc/self/cgroup 2>/dev/null \
+           && command -v systemd-run >/dev/null 2>&1; then
+            UNIT_NAME="mandarinsdr-updater-$(date +%s)"
+            echo "==> Uruchamianie aktualizacji w niezależnej usłudze systemd (${UNIT_NAME})..."
+            systemd-run --no-block --collect \
+                --unit="${UNIT_NAME}" \
+                --description="MandarinSDR APT Updater" \
+                --setenv="MANDARINSDR_DETACHED=1" \
+                /usr/bin/mandarinsdr-ctl update
+            echo "==> Aktualizacja uruchomiona w tle. Serwer zrestartuje się automatycznie za ok. 10-20 s."
+            exit 0
+        fi
+
+        export DEBIAN_FRONTEND=noninteractive
+        # Auto-recover if a previous dpkg run was interrupted
+        dpkg --configure -a || true
+
         if [[ -f "$APT_LIST" ]]; then
             echo "==> Aktualizowanie MandarinSDR przez APT..."
             apt-get update -o Dir::Etc::sourcelist="sources.list.d/mandarinsdr.list" \
                            -o Dir::Etc::sourceparts="-" \
                            -o APT::Get::List-Cleanup="0"
             apt-get install -y --only-upgrade mandarinsdr || apt-get install -y mandarinsdr
-            systemctl restart mandarinsdr.service
+            systemctl restart --no-block mandarinsdr.service
             echo "==> Gotowe! Zainstalowana wersja: $(mandarinsdr --version 2>/dev/null || dpkg-query -W -f='${Version}\n' mandarinsdr 2>/dev/null || echo unknown)"
         elif [[ -n "${2:-}" && -f "${2:-}" ]]; then
             echo "==> Instalacja lokalnego pakietu ${2}..."
             apt-get install -y --reinstall "$(realpath "$2")"
-            systemctl restart mandarinsdr.service
+            systemctl restart --no-block mandarinsdr.service
         else
             echo "Brak skonfigurowanego repozytorium APT ($APT_LIST)."
             echo "Użyj:"

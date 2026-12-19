@@ -110,7 +110,7 @@ fi
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     systemctl daemon-reload
     systemctl enable mandarinsdr.service
-    systemctl restart mandarinsdr.service
+    systemctl restart --no-block mandarinsdr.service
     IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
     echo ""
     echo "=========================================================="
