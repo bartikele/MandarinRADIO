@@ -531,10 +531,11 @@
   state.replayActiveSeg = null;
   state.dmrHotspot = null;
   state.adminDabSubs = [];
+  state.adminFeedback = [];
 
   function openSettingsPane(paneName) {
     const isAdmin = !!(state.user && state.user.role === 'admin');
-    const adminPanes = ['presets', 'dmr-hotspot', 'users', 'receiver', 'fft', 'opmode', 'resources', 'manage'];
+    const adminPanes = ['presets', 'dmr-hotspot', 'users', 'feedback', 'receiver', 'fft', 'opmode', 'resources', 'manage'];
     if (!isAdmin && adminPanes.includes(paneName)) {
       paneName = 'my-channels';
     }
@@ -555,6 +556,8 @@
       loadDmrHotspotStatus();
     } else if (paneName === 'users' && isAdmin) {
       loadAdminUsers();
+    } else if (paneName === 'feedback' && isAdmin) {
+      loadAdminFeedback();
     } else if (paneName === 'receiver') {
       refreshUsbDevices();
     } else if (paneName === 'resources') {
@@ -588,6 +591,7 @@
         ['presets', 'Administracja: Predefiniowane kanały'],
         ['dmr-hotspot', 'Administracja: DMR Virtual Hotspot'],
         ['users', 'Administracja: Użytkownicy'],
+        ['feedback', 'Administracja: Zgłoszenia i pomysły'],
         ['receiver', 'Administracja: Konfiguracja odbiornika'],
         ['fft', 'Administracja: Silnik FFT i Waterfall'],
         ['opmode', 'Administracja: Tryb pracy odbiornika'],
@@ -1247,6 +1251,7 @@
       const isAdmin = user.role === 'admin';
       if ($('unifi-nav-admin-group')) $('unifi-nav-admin-group').classList.toggle('hidden', !isAdmin);
       if ($('admin-users-card')) $('admin-users-card').classList.toggle('hidden', !isAdmin);
+      if ($('admin-feedback-card')) $('admin-feedback-card').classList.toggle('hidden', !isAdmin);
       if ($('map-admin-qth-card')) $('map-admin-qth-card').classList.toggle('hidden', !isAdmin);
       if ($('btn-map-clear')) $('btn-map-clear').classList.toggle('hidden', !isAdmin);
       if ($('admin-danger-zone')) $('admin-danger-zone').classList.toggle('hidden', !isAdmin);
@@ -1258,7 +1263,10 @@
       loadPresetsCatalog();
       loadDmrHotspotStatus();
       loadRecordingsData();
-      if (isAdmin) loadAdminUsers();
+      if (isAdmin) {
+        loadAdminUsers();
+        loadAdminFeedback();
+      }
     }
     updateBookmarkPreview();
   }
@@ -1367,6 +1375,112 @@
           loadAdminUsers();
         };
       });
+    } catch (_) { }
+  }
+
+  function formatFeedbackTime(unixSec) {
+    if (!unixSec) return '—';
+    try {
+      return new Date(unixSec * 1000).toLocaleString('pl-PL', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch (_) {
+      return String(unixSec);
+    }
+  }
+
+  function updateFeedbackBadge(count) {
+    const badge = $('adm-fb-nav-badge');
+    if (badge) {
+      badge.textContent = String(count);
+      badge.classList.toggle('hidden', count <= 0);
+    }
+    if ($('adm-fb-count')) {
+      $('adm-fb-count').textContent = String(count);
+    }
+  }
+
+  function renderAdminFeedback() {
+    const el = $('adm-fb-list');
+    if (!el) return;
+    const filter = $('adm-fb-filter') ? $('adm-fb-filter').value : 'all';
+    const allItems = Array.isArray(state.adminFeedback) ? state.adminFeedback : [];
+    updateFeedbackBadge(allItems.length);
+
+    const items = filter === 'all' ? allItems : allItems.filter((it) => it.kind === filter);
+    if (!items.length) {
+      const emptyTxt = filter === 'bug'
+        ? 'Brak zgłoszonych błędów.'
+        : filter === 'suggestion'
+          ? 'Brak propozycji zmian.'
+          : 'Brak zgłoszeń od użytkowników.';
+      el.innerHTML = `<div class="mode-desc" style="padding:12px 0">${emptyTxt}</div>`;
+      return;
+    }
+
+    el.innerHTML = items.map((it) => {
+      const isBug = it.kind === 'bug';
+      const kindCls = isBug ? 'is-bug' : 'is-suggestion';
+      const kindIco = isBug ? 'i-bug' : 'i-lightbulb';
+      const kindLbl = isBug ? 'Błąd' : 'Propozycja zmiany';
+      const titleHtml = it.title ? `<div class="fb-item-title">${escapeHtml(it.title)}</div>` : '';
+      const deviceChip = it.device
+        ? `<span class="fb-meta-chip">${escapeHtml(it.device)}</span>`
+        : '';
+      const verChip = it.app_version
+        ? `<span class="fb-meta-chip tnum">v${escapeHtml(it.app_version)}</span>`
+        : '';
+      return `
+        <article class="fb-item-card">
+          <div class="fb-item-head">
+            <div class="fb-item-head-left">
+              <div class="fb-item-top-row">
+                <span class="fb-kind-pill ${kindCls}">${ico(kindIco)} ${kindLbl}</span>
+                ${titleHtml}
+              </div>
+              <div class="fb-item-meta">
+                <span class="fb-meta-chip">${ico('i-user')} <strong>${escapeHtml(it.username || '—')}</strong></span>
+                <span class="fb-meta-chip tnum">${ico('i-clock')} ${escapeHtml(formatFeedbackTime(it.created_at))}</span>
+                ${deviceChip}
+                ${verChip}
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm btn-danger adm-del-fb" data-id="${escapeHtml(it.id)}" title="Usuń zgłoszenie">${ico('i-trash')} Usuń</button>
+          </div>
+          <div class="fb-item-body">${escapeHtml(it.message || '')}</div>
+        </article>
+      `;
+    }).join('');
+
+    el.querySelectorAll('.adm-del-fb').forEach((btn) => {
+      btn.onclick = async () => {
+        if (!confirm('Czy na pewno usunąć to zgłoszenie?')) return;
+        btn.disabled = true;
+        try {
+          const r = await apiFetch(`/api/admin/feedback/${encodeURIComponent(btn.dataset.id)}`, {
+            method: 'DELETE',
+          }).then((x) => x.json());
+          if ($('adm-fb-msg')) $('adm-fb-msg').textContent = (r && r.message) || '';
+          await loadAdminFeedback();
+        } catch (_) {
+          btn.disabled = false;
+          if ($('adm-fb-msg')) $('adm-fb-msg').textContent = 'Nie udało się usunąć zgłoszenia.';
+        }
+      };
+    });
+  }
+
+  async function loadAdminFeedback() {
+    if (!state.user || state.user.role !== 'admin') return;
+    try {
+      const res = await apiFetch('/api/admin/feedback').then((r) => r.json());
+      if (!res || !res.ok) return;
+      state.adminFeedback = Array.isArray(res.items) ? res.items : [];
+      renderAdminFeedback();
     } catch (_) { }
   }
 
@@ -3630,6 +3744,136 @@
         btn.classList.remove('is-loading');
       }
     };
+  }
+
+  // ---- Wire User Feedback Modal (Report Bug / Propose Change) ----
+  let activeFeedbackKind = 'bug';
+  let fbCloseTimer = null;
+
+  function setFeedbackKind(kind) {
+    activeFeedbackKind = kind === 'suggestion' ? 'suggestion' : 'bug';
+    document.querySelectorAll('.fb-kind-btn').forEach((b) => {
+      const active = b.dataset.kind === activeFeedbackKind;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    if ($('fb-title')) {
+      $('fb-title').placeholder = activeFeedbackKind === 'bug'
+        ? 'np. Problem z dźwiękiem po przełączeniu stacji'
+        : 'np. Dodanie szybkiego przełącznika głośności';
+    }
+    if ($('fb-message')) {
+      $('fb-message').placeholder = activeFeedbackKind === 'bug'
+        ? 'Opisz dokładnie, co nie działa i jak to odtworzyć...'
+        : 'Opisz swój pomysł lub proponowaną zmianę w systemie...';
+    }
+  }
+
+  function updateFeedbackCharCount() {
+    const ta = $('fb-message');
+    const cnt = $('fb-char-count');
+    if (ta && cnt) cnt.textContent = `${ta.value.length} / 2000`;
+  }
+
+  function closeFeedbackModal() {
+    if (fbCloseTimer) { clearTimeout(fbCloseTimer); fbCloseTimer = null; }
+    if ($('feedback-modal')) $('feedback-modal').classList.add('hidden');
+  }
+
+  function openFeedbackModal(defaultKind = 'bug') {
+    if (fbCloseTimer) { clearTimeout(fbCloseTimer); fbCloseTimer = null; }
+    setFeedbackKind(defaultKind);
+    if ($('fb-title')) $('fb-title').value = '';
+    if ($('fb-message')) $('fb-message').value = '';
+    updateFeedbackCharCount();
+    if ($('fb-sender-name')) $('fb-sender-name').textContent = (state.user && state.user.username) || '—';
+    if ($('fb-msg')) {
+      $('fb-msg').textContent = '';
+      $('fb-msg').classList.remove('fb-msg-ok');
+    }
+    if ($('btn-fb-submit')) $('btn-fb-submit').disabled = false;
+    if ($('feedback-modal')) $('feedback-modal').classList.remove('hidden');
+    requestAnimationFrame(() => { if ($('fb-message')) $('fb-message').focus(); });
+  }
+
+  if ($('btn-feedback-open')) {
+    $('btn-feedback-open').onclick = () => openFeedbackModal('bug');
+  }
+  if ($('btn-fb-close')) $('btn-fb-close').onclick = closeFeedbackModal;
+  if ($('btn-fb-cancel')) $('btn-fb-cancel').onclick = closeFeedbackModal;
+  if ($('feedback-modal')) {
+    $('feedback-modal').addEventListener('click', (e) => {
+      if (e.target === $('feedback-modal')) closeFeedbackModal();
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('feedback-modal') && !$('feedback-modal').classList.contains('hidden')) {
+      closeFeedbackModal();
+    }
+  });
+  document.querySelectorAll('.fb-kind-btn').forEach((btn) => {
+    btn.onclick = () => setFeedbackKind(btn.dataset.kind);
+  });
+  if ($('fb-message')) {
+    $('fb-message').addEventListener('input', updateFeedbackCharCount);
+  }
+  if ($('feedback-form')) {
+    $('feedback-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msgEl = $('fb-msg');
+      const submitBtn = $('btn-fb-submit');
+      const title = ($('fb-title') ? $('fb-title').value : '').trim();
+      const message = ($('fb-message') ? $('fb-message').value : '').trim();
+      if (msgEl) {
+        msgEl.textContent = '';
+        msgEl.classList.remove('fb-msg-ok');
+      }
+      if (message.length < 3) {
+        if (msgEl) msgEl.textContent = 'Wpisz opis zgłoszenia (minimum 3 znaki).';
+        return;
+      }
+      if (submitBtn) submitBtn.disabled = true;
+      const isMobile = window.matchMedia && window.matchMedia('(max-width: 820px)').matches;
+      const device = isMobile ? 'Telefon' : 'Komputer';
+      try {
+        const res = await apiFetch('/api/feedback', {
+          method: 'POST',
+          body: JSON.stringify({
+            kind: activeFeedbackKind,
+            title,
+            message,
+            device,
+          }),
+        }).then((r) => r.json());
+        if (res && res.ok) {
+          if (msgEl) {
+            msgEl.textContent = res.message || 'Dziękujemy! Zgłoszenie zostało zapisane.';
+            msgEl.classList.add('fb-msg-ok');
+          }
+          if (state.user && state.user.role === 'admin') {
+            loadAdminFeedback();
+          }
+          fbCloseTimer = setTimeout(() => {
+            closeFeedbackModal();
+          }, 950);
+        } else {
+          if (msgEl) msgEl.textContent = (res && res.message) || 'Nie udało się wysłać zgłoszenia.';
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      } catch (_) {
+        if (msgEl) msgEl.textContent = 'Błąd połączenia z serwerem.';
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  }
+  if ($('btn-adm-fb-refresh')) {
+    $('btn-adm-fb-refresh').onclick = () => {
+      if ($('adm-fb-msg')) $('adm-fb-msg').textContent = '';
+      loadAdminFeedback();
+    };
+  }
+  if ($('adm-fb-filter')) {
+    $('adm-fb-filter').onchange = renderAdminFeedback;
   }
 
   // ---- Wire Admin Danger Zone: Reconfigure Server ----

@@ -3619,3 +3619,290 @@ html {
 .mgr-ch-row:hover {
   border-color: #2a2e38;
 }
+
+/* ============================================================================
+   USER FEEDBACK (BUG REPORT & CHANGE SUGGESTION) — TOPBAR, MODAL & ADMIN LIST
+   ============================================================================ */
+.top-feedback-btn {
+  border: 1px solid rgba(255, 140, 0, 0.28);
+  background: rgba(255, 140, 0, 0.08);
+  color: #f5f5f7;
+  padding: 6px 11px;
+}
+.top-feedback-btn .ico {
+  color: var(--mandarin);
+}
+.top-feedback-btn:hover {
+  background: rgba(255, 140, 0, 0.16);
+  border-color: rgba(255, 140, 0, 0.5);
+  color: #ffffff;
+}
+.fb-modal-frame {
+  max-width: 520px;
+}
+.fb-kind-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.fb-kind-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #2b2f38;
+  background: #14161a;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--sans);
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.fb-kind-btn .ico {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.fb-kind-btn strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #e4e4e7;
+}
+.fb-kind-btn span {
+  display: block;
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 1px;
+}
+.fb-kind-btn:hover {
+  border-color: #3f4452;
+  background: #1a1d24;
+}
+.fb-kind-btn.is-bug.active {
+  border-color: rgba(255, 69, 58, 0.65);
+  background: rgba(255, 69, 58, 0.12);
+  color: #ffd3d0;
+}
+.fb-kind-btn.is-bug.active .ico {
+  color: var(--red);
+}
+.fb-kind-btn.is-bug.active strong {
+  color: #ffffff;
+}
+.fb-kind-btn.is-suggestion.active {
+  border-color: rgba(255, 140, 0, 0.7);
+  background: rgba(255, 140, 0, 0.13);
+  color: #ffe3bf;
+}
+.fb-kind-btn.is-suggestion.active .ico {
+  color: var(--polsat-gold);
+}
+.fb-kind-btn.is-suggestion.active strong {
+  color: #ffffff;
+}
+.fb-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fb-char-count {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.fb-textarea {
+  width: 100%;
+  min-height: 112px;
+  max-height: 280px;
+  resize: vertical;
+  background: #101216;
+  border: 1px solid #2b2f38;
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.5;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.fb-textarea:focus {
+  border-color: var(--mandarin);
+  box-shadow: 0 0 0 3px rgba(255, 140, 0, 0.14);
+}
+.fb-textarea::placeholder {
+  color: var(--text-3);
+}
+.fb-sender-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.fb-sender-note .ico {
+  color: var(--text-3);
+}
+.fb-sender-note strong {
+  color: var(--text);
+}
+.auth-msg.fb-msg-ok {
+  color: var(--green);
+}
+
+/* Admin Sidebar Count Badge */
+.fb-nav-badge {
+  margin-left: auto;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 140, 0, 0.2);
+  border: 1px solid rgba(255, 140, 0, 0.45);
+  color: var(--polsat-gold);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.unifi-nav-item.active .fb-nav-badge {
+  background: #09090b;
+  border-color: #09090b;
+  color: var(--polsat-gold);
+}
+
+/* Admin Feedback List Cards */
+.fb-admin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.fb-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #111318;
+  border: 1px solid #242833;
+  transition: border-color 0.15s ease;
+}
+.fb-item-card:hover {
+  border-color: #343a49;
+}
+.fb-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.fb-item-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.fb-item-top-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.fb-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+.fb-kind-pill .ico {
+  width: 12px;
+  height: 12px;
+}
+.fb-kind-pill.is-bug {
+  background: rgba(255, 69, 58, 0.14);
+  border-color: rgba(255, 69, 58, 0.35);
+  color: #ff6961;
+}
+.fb-kind-pill.is-suggestion {
+  background: rgba(255, 140, 0, 0.14);
+  border-color: rgba(255, 140, 0, 0.38);
+  color: var(--polsat-gold);
+}
+.fb-item-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #f5f5f7;
+  word-break: break-word;
+}
+.fb-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.fb-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fb-meta-chip .ico {
+  width: 12px;
+  height: 12px;
+  color: var(--text-3);
+}
+.fb-item-body {
+  font-size: 13px;
+  line-height: 1.5;
+  color: #e4e4e7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #0b0c10;
+  border: 1px solid #1e212a;
+}
+
+@media (max-width: 820px) {
+  .top-right-actions {
+    gap: 5px;
+  }
+  .top-feedback-btn {
+    padding: 6px 9px;
+    font-size: 11.5px;
+  }
+  #btn-user-pill {
+    padding: 6px 8px;
+    font-size: 11.5px;
+    max-width: 112px;
+  }
+  #user-pill-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fb-kind-switch {
+    grid-template-columns: 1fr;
+  }
+  .fb-item-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .fb-item-head .adm-del-fb {
+    align-self: flex-end;
+  }
+}

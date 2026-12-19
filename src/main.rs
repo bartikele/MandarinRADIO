@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod driver_win;
 mod dsp;
+mod feedback;
 mod logos;
 mod map;
 mod presets;
@@ -26,6 +27,7 @@ use crate::auth::AuthManager;
 use crate::config::{AppConfig, BackendMode, HardwareModel};
 use crate::driver_win::{inspect_driver_status, install_winusb_driver_auto};
 use crate::dsp::waterfall::run_waterfall_engine;
+use crate::feedback::FeedbackStore;
 use crate::logos::StationLogoManager;
 use crate::map::MapStore;
 use crate::presets::PresetStore;
@@ -345,6 +347,7 @@ async fn main() -> Result<()> {
     let broadcast_store = Arc::new(BroadcastStore::new());
     let logos = Arc::new(StationLogoManager::new());
     let preset_store = Arc::new(PresetStore::load_or_new());
+    let feedback_store = Arc::new(FeedbackStore::load_or_new());
     let recorder_mgr = Arc::new(RecorderManager::load_or_new());
     let map_store = Arc::new(MapStore::load_or_new(
         cfg.server_lat,
@@ -487,6 +490,7 @@ async fn main() -> Result<()> {
         logos,
         map_store,
         preset_store,
+        feedback_store,
         recorder: recorder_mgr,
         sstv_gallery: Arc::new(RwLock::new(Vec::new())),
         provision_state: Arc::new(RwLock::new(web::ProvisionState::default())),

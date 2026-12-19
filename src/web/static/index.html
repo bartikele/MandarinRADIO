@@ -162,6 +162,15 @@
     <symbol id="i-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
       <line x1="5" y1="12" x2="19" y2="12"/>
     </symbol>
+    <symbol id="i-message" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="9" y1="10" x2="15" y2="10"/><line x1="12" y1="7" x2="12" y2="13"/>
+    </symbol>
+    <symbol id="i-bug" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="8" y="6" width="8" height="14" rx="4"/><path d="M10 6V4a2 2 0 0 1 4 0v2"/><path d="M19 10h-3"/><path d="M8 10H5"/><path d="M20 14h-4"/><path d="M8 14H4"/><path d="M19 18h-3"/><path d="M8 18H5"/>
+    </symbol>
+    <symbol id="i-lightbulb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2v.3h6v-.3c0-.8.4-1.5 1-2A7 7 0 0 0 12 2z"/>
+    </symbol>
   </svg>
 
   <!-- FULL-SCREEN RADIOSERVER (UNIFI DARK MODE) INTRO & MINIMALIST LOGIN GATE -->
@@ -439,7 +448,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.9 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.10 - by Mandarin<sup>&copy;</sup> 2026</span>
       </div>
     </footer>
   </div>
@@ -486,6 +495,10 @@
         </nav>
 
         <div class="top-right-actions">
+          <button id="btn-feedback-open" type="button" class="btn btn-ghost top-feedback-btn" title="Zgłoś błąd lub zaproponuj zmianę" aria-label="Zgłoś błąd lub zaproponuj zmianę">
+            <svg class="ico"><use href="#i-message"/></svg>
+            <span class="top-feedback-label">Zgłoś</span>
+          </button>
           <button id="btn-audio-toggle" class="btn btn-primary desktop-only">
             <svg class="ico" id="audio-btn-ico"><use href="#i-play"/></svg>
             <span id="audio-btn-label">Słuchaj</span>
@@ -1352,6 +1365,29 @@
             </div>
           </section>
 
+          <!-- ADMIN PANE: USER FEEDBACK (BUG REPORTS & SUGGESTIONS) -->
+          <section id="set-pane-feedback" class="unifi-set-pane hidden">
+            <div class="card" id="admin-feedback-card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-message"/></svg> Zgłoszenia błędów i propozycje zmian</h3>
+                <div class="tab-btns">
+                  <span class="pill tnum" id="adm-fb-count">0</span>
+                  <select id="adm-fb-filter" class="compact-sel" aria-label="Filtruj zgłoszenia">
+                    <option value="all">Wszystkie</option>
+                    <option value="bug">Tylko błędy</option>
+                    <option value="suggestion">Tylko propozycje</option>
+                  </select>
+                  <button id="btn-adm-fb-refresh" type="button" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Odśwież</button>
+                </div>
+              </div>
+              <p class="mode-desc">Lista zgłoszeń błędów oraz propozycji zmian wysłanych przez użytkowników z górnego paska (komputer i telefon).</p>
+              <span id="adm-fb-msg" class="status-note"></span>
+              <div id="adm-fb-list" class="fb-admin-list">
+                <div class="mode-desc" style="padding:12px 0">Brak zgłoszeń.</div>
+              </div>
+            </div>
+          </section>
+
           <!-- ADMIN PANE 4: RECEIVER HARDWARE CONFIG -->
           <section id="set-pane-receiver" class="unifi-set-pane hidden">
             <div class="card">
@@ -1595,7 +1631,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.9</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.10</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -1935,6 +1971,7 @@
             <button type="button" class="unifi-nav-item" data-pane="presets"><svg class="ico"><use href="#i-layers"/></svg><span>Predefiniowane kanały</span></button>
             <button type="button" class="unifi-nav-item" data-pane="dmr-hotspot"><svg class="ico"><use href="#i-globe"/></svg><span>DMR Virtual Hotspot</span></button>
             <button type="button" class="unifi-nav-item" data-pane="users"><svg class="ico"><use href="#i-users"/></svg><span>Użytkownicy</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="feedback"><svg class="ico"><use href="#i-message"/></svg><span>Zgłoszenia</span><span id="adm-fb-nav-badge" class="fb-nav-badge tnum hidden">0</span></button>
             <button type="button" class="unifi-nav-item" data-pane="receiver"><svg class="ico"><use href="#i-antenna"/></svg><span>Konfiguracja odbiornika</span></button>
             <button type="button" class="unifi-nav-item" data-pane="fft"><svg class="ico"><use href="#i-sliders"/></svg><span>Silnik FFT i Waterfall</span></button>
             <button type="button" class="unifi-nav-item" data-pane="opmode"><svg class="ico"><use href="#i-network"/></svg><span>Tryb pracy odbiornika</span></button>
@@ -1947,7 +1984,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.9</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.10</div>
           </div>
         </aside>
       </div>
@@ -2082,6 +2119,63 @@
             <button id="btn-delch-no" type="button" class="btn-white-solid delch-full-btn">Nie, nie chcę usuwać</button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- REPORT BUG / PROPOSE CHANGE MODAL (Accessible from Top Bar on Desktop & Mobile) -->
+    <div id="feedback-modal" class="oobe-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="fb-modal-title">
+      <div class="oobe-modal-frame fb-modal-frame">
+        <div class="oobe-modal-head">
+          <h3 id="fb-modal-title" class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-message"/></svg> Zgłoś błąd lub zaproponuj zmianę</h3>
+          <button id="btn-fb-close" type="button" class="oobe-icon-close" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+        <form id="feedback-form" novalidate>
+          <div class="oobe-modal-body">
+            <div class="fb-kind-switch" role="radiogroup" aria-label="Typ zgłoszenia">
+              <button type="button" class="fb-kind-btn is-bug active" data-kind="bug" aria-pressed="true">
+                <svg class="ico"><use href="#i-bug"/></svg>
+                <div>
+                  <strong>Zgłoś błąd</strong>
+                  <span>Coś nie działa poprawnie</span>
+                </div>
+              </button>
+              <button type="button" class="fb-kind-btn is-suggestion" data-kind="suggestion" aria-pressed="false">
+                <svg class="ico"><use href="#i-lightbulb"/></svg>
+                <div>
+                  <strong>Zaproponuj zmianę</strong>
+                  <span>Pomysł lub ulepszenie</span>
+                </div>
+              </button>
+            </div>
+
+            <div class="form-row">
+              <label for="fb-title">Temat (opcjonalnie)</label>
+              <input id="fb-title" type="text" maxlength="120" placeholder="np. Problem z dźwiękiem po przełączeniu stacji" autocomplete="off" />
+            </div>
+
+            <div class="form-row">
+              <div class="fb-label-row">
+                <label for="fb-message">Opis</label>
+                <span id="fb-char-count" class="fb-char-count tnum">0 / 2000</span>
+              </div>
+              <textarea id="fb-message" class="fb-textarea" rows="5" maxlength="2000" placeholder="Opisz dokładnie, co się wydarzyło lub co warto zmienić..."></textarea>
+            </div>
+
+            <div class="fb-sender-note">
+              <svg class="ico"><use href="#i-user"/></svg>
+              <span>Zgłoszenie zostanie zapisane z Twoim loginem (<strong id="fb-sender-name">—</strong>) oraz datą wysłania.</span>
+            </div>
+
+            <div id="fb-msg" class="auth-msg" role="status" aria-live="polite"></div>
+          </div>
+          <div class="oobe-modal-foot">
+            <button id="btn-fb-cancel" type="button" class="oobe-sec-btn">Anuluj</button>
+            <button id="btn-fb-submit" type="submit" class="rs-login-btn oobe-btn-inline">
+              <svg class="ico"><use href="#i-check"/></svg>
+              <span class="rs-login-btn-label">Wyślij zgłoszenie</span>
+            </button>
+          </div>
+        </form>
       </div>
     </div>
 

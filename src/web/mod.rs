@@ -40,6 +40,7 @@ use crate::dsp::{
     tone::{CTCSS_TONES, DCS_CODES},
     IQ_LUT,
 };
+use crate::feedback::{FeedbackKind, FeedbackStore};
 use crate::logos::StationLogoManager;
 use crate::map::MapStore;
 use crate::presets::{PredefinedChannel, PresetStore};
@@ -230,6 +231,7 @@ pub struct AppState {
     pub logos: Arc<StationLogoManager>,
     pub map_store: Arc<MapStore>,
     pub preset_store: Arc<PresetStore>,
+    pub feedback_store: Arc<FeedbackStore>,
     pub recorder: Arc<RecorderManager>,
     pub sstv_gallery: Arc<RwLock<Vec<SstvDecodedImage>>>,
     pub provision_state: Arc<RwLock<ProvisionState>>,
@@ -278,6 +280,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/admin/users", get(api_admin_list_users).post(api_admin_create_user))
         .route("/api/admin/users/{username}", delete(api_admin_delete_user))
         .route("/api/admin/reconfigure", post(api_admin_reconfigure))
+        // User Bug Reports & Feature Suggestions (submit by any user; list/delete by Admin)
+        .route("/api/feedback", post(api_submit_feedback))
+        .route("/api/admin/feedback", get(api_admin_list_feedback))
+        .route("/api/admin/feedback/{id}", delete(api_admin_delete_feedback))
         // Admin Predefined Channel Catalog & User Channel Groups / Favorites
         .route("/api/presets/catalog", get(api_presets_catalog))
         .route("/api/admin/presets", post(api_admin_upsert_preset))
@@ -1081,6 +1087,7 @@ async fn api_admin_reconfigure(State(state): State<AppState>, headers: HeaderMap
     state.auth.wipe_all();
     state.broadcast_store.clear_all();
     state.preset_store.clear_all();
+    state.feedback_store.clear_all();
     state.recorder.clear_all();
     state.map_store.reset_all(&state.broadcast_store.events_tx);
     state.sstv_gallery.write().clear();
@@ -1170,6 +1177,109 @@ async fn api_admin_delete_user(
     match state.auth.delete_user(&username) {
         Ok(()) => Json(serde_json::json!({ "ok": true, "message": format!("Usunięto użytkownika '{}'.", username) })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response(),
+    }
+}
+
+// ---- User Feedback (Bug Reports & Change Suggestions) ----
+
+#[derive(Deserialize)]
+struct SubmitFeedbackReq {
+    kind: FeedbackKind,
+    #[serde(default)]
+    title: String,
+    message: String,
+    #[serde(default)]
+    device: String,
+}
+
+async fn api_submit_feedback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SubmitFeedbackReq>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state
+        .feedback_store
+        .submit(&user.username, req.kind, req.title, req.message, req.device)
+    {
+        Ok(item) => {
+            info!(
+                "Nowe zgłoszenie ({:?}) od użytkownika '{}' (id={})",
+                item.kind, item.username, item.id
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "message": "Dziękujemy! Twoje zgłoszenie zostało zapisane.",
+                "item": item,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_admin_list_feedback(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "items": state.feedback_store.list(),
+    }))
+    .into_response()
+}
+
+async fn api_admin_delete_feedback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    match state.feedback_store.delete(&id) {
+        Ok(()) => Json(serde_json::json!({
+            "ok": true,
+            "message": "Zgłoszenie zostało usunięte.",
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
