@@ -1403,9 +1403,66 @@ input[type="range"] { accent-color: var(--mandarin); cursor: pointer; }
   #text-decoder-bar { padding: 12px; border-radius: 18px; }
   .td-output { min-height: 96px; max-height: 190px; }
 
-  /* Hide 3-column control deck on phone until user taps the "Dźwięk, Filtry, SDR" drawer! */
-  #sdr-control-deck { display: none; grid-template-columns: 1fr; }
-  #sdr-control-deck.mob-deck-open { display: grid; }
+  /* Full-screen animated overlay sheet for "Dźwięk, Efekty, Modulacja i Dekodery" on phones! */
+  body.mob-deck-locked { overflow: hidden; }
+  #sdr-control-deck {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    background: rgba(9, 10, 14, 0.97);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 0 12px calc(env(safe-area-inset-bottom, 16px) + 28px);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(38px) scale(0.985);
+    transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.28s;
+  }
+  #sdr-control-deck.mob-deck-open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translateY(0) scale(1);
+  }
+  .mob-deck-sheet-header {
+    display: flex !important;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    margin: 0 -12px 4px;
+    padding: calc(env(safe-area-inset-top, 10px) + 12px) 14px 12px;
+    background: rgba(13, 15, 20, 0.94);
+    backdrop-filter: blur(16px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .mob-deck-sheet-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #f4f4f6;
+    min-width: 0;
+  }
+  .mob-deck-sheet-title span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mob-deck-close-btn {
+    flex-shrink: 0;
+    border-radius: 999px;
+    padding: 6px 12px;
+  }
 
   /* iOS NOW PLAYING CARD */
   .mobile-player-card {
@@ -4060,6 +4117,263 @@ html {
   }
 }
 
+.mob-deck-sheet-header { display: none; }
+
+/* APRS STATION CARDS (APRS.fi-style live cards with telemetry, weather & map link) */
+.aprs-station-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.aprs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(305px, 1fr));
+  gap: 10px;
+}
+.aprs-card {
+  background: #12141b;
+  border: 1px solid #262b38;
+  border-radius: 12px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+.aprs-card.is-fresh {
+  border-color: rgba(10, 132, 255, 0.6);
+  background: linear-gradient(180deg, rgba(10, 132, 255, 0.1), #12141b 55%);
+  box-shadow: 0 0 18px rgba(10, 132, 255, 0.12);
+}
+.aprs-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.aprs-call-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.aprs-sym-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(10, 132, 255, 0.18);
+  border: 1px solid rgba(10, 132, 255, 0.42);
+  color: #7cc4ff;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: var(--mono);
+  flex-shrink: 0;
+}
+.aprs-call {
+  font-size: 14px;
+  font-weight: 750;
+  color: #ffffff;
+  letter-spacing: 0.2px;
+  font-family: var(--mono);
+}
+.aprs-type-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #c7cedd;
+  white-space: nowrap;
+}
+.aprs-time-range {
+  font-size: 10.5px;
+  color: #8f98ab;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.aprs-loc-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #d6deed;
+}
+.aprs-dist-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(48, 209, 88, 0.14);
+  border: 1px solid rgba(48, 209, 88, 0.35);
+  color: #6ce892;
+}
+.aprs-via-chip {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 159, 10, 0.12);
+  border: 1px solid rgba(255, 159, 10, 0.3);
+  color: #ffc56c;
+  font-family: var(--mono);
+}
+.aprs-telem-box {
+  background: rgba(8, 10, 15, 0.72);
+  border: 1px solid #222838;
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.aprs-telem-head {
+  font-size: 10px;
+  font-weight: 700;
+  color: #7cc4ff;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+.aprs-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.aprs-telem-chip {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(10, 132, 255, 0.12);
+  border: 1px solid rgba(10, 132, 255, 0.28);
+  color: #dbeaff;
+  font-family: var(--mono);
+}
+.aprs-telem-chip b { color: #7cc4ff; font-weight: 700; }
+.aprs-wx-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 140, 0, 0.14);
+  border: 1px solid rgba(255, 140, 0, 0.32);
+  color: #ffd085;
+}
+.aprs-batt-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(48, 209, 88, 0.14);
+  border: 1px solid rgba(48, 209, 88, 0.32);
+  color: #72e894;
+}
+.aprs-comment {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #e4e8f0;
+  word-break: break-word;
+}
+.aprs-comment a { color: #66b2ff; text-decoration: underline; }
+.aprs-status-line {
+  font-size: 11px;
+  color: #9ba5b8;
+  border-left: 2px solid rgba(255, 140, 0, 0.45);
+  padding-left: 7px;
+  word-break: break-word;
+}
+.aprs-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid #1e2330;
+  padding-top: 7px;
+  margin-top: auto;
+}
+.aprs-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* APRS.fi-style Map Markers, Labels & RF Signal Lines */
+.map-chk { font-size: 11.5px; white-space: nowrap; }
+.aprs-map-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  transform: translate(-11px, -11px);
+}
+.aprs-pin-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 800;
+  font-family: var(--mono);
+  color: #ffffff;
+  flex-shrink: 0;
+}
+.aprs-pin-label {
+  background: rgba(255, 255, 255, 0.94);
+  color: #111318;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.aprs-pin-label.is-highlighted {
+  background: #ff8c00;
+  color: #0b0c10;
+  border-color: #ffffff;
+  box-shadow: 0 0 12px rgba(255, 140, 0, 0.85);
+}
+.aprs-popup {
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 220px;
+  max-width: 310px;
+}
+.aprs-popup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+  padding-bottom: 4px;
+}
+.aprs-popup-telem {
+  margin-top: 5px;
+  padding: 4px 6px;
+  background: rgba(10, 132, 255, 0.1);
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+@media (max-width: 600px) {
+  .aprs-grid { grid-template-columns: 1fr; }
+}
+
 /* ISM 433 / LPD433 WIRELESS WEATHER & TELEMETRY SENSORS PANEL */
 .ism433-sensor-bar {
   display: flex;
@@ -4068,7 +4382,7 @@ html {
 }
 .ism433-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
   gap: 10px;
 }
 .ism433-card {
@@ -4289,16 +4603,20 @@ html {
 }
 .adv-wb-body {
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
-  min-height: 520px;
-  max-height: 76vh;
+  grid-template-columns: 350px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 76vh;
+  min-height: 540px;
+  max-height: 820px;
 }
 .adv-catalog-pane {
   border-right: 1px solid #222630;
   background: #0c0e13;
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-height: 0;
+  overflow: hidden;
 }
 .adv-search-row {
   display: flex;
@@ -4306,6 +4624,7 @@ html {
   gap: 8px;
   padding: 10px;
   border-bottom: 1px solid #1c202a;
+  flex-shrink: 0;
 }
 .adv-search-row input {
   flex: 1;
@@ -4321,9 +4640,12 @@ html {
   flex-wrap: wrap;
   gap: 4px;
   padding: 8px 10px;
-  max-height: 148px;
+  max-height: 132px;
+  flex-shrink: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   border-bottom: 1px solid #1c202a;
+  scrollbar-width: thin;
 }
 .adv-cat-pill {
   padding: 3px 8px;
@@ -4347,8 +4669,11 @@ html {
   font-weight: 600;
 }
 .adv-feat-list {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 8px;
   display: flex;
   flex-direction: column;
@@ -4397,11 +4722,86 @@ html {
 }
 .adv-stage-pane {
   padding: 14px;
+  height: 100%;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  min-height: 0;
+}
+.adv-hw-banner {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(255, 159, 10, 0.12);
+  border: 1px solid rgba(255, 159, 10, 0.45);
+  color: #ffd58a;
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.adv-media-box {
+  background: #10131a;
+  border: 1px solid rgba(10, 132, 255, 0.35);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.adv-media-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 360px;
+  background: #06080c;
+  border: 1px solid #202635;
+  border-radius: 9px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#adv-media-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background: #06080c;
+}
+.adv-media-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.adv-media-overlay {
+  position: absolute;
+  inset: auto 10px 10px 10px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: rgba(7, 9, 14, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cfd6e4;
+  font-size: 11.5px;
+  font-family: var(--mono);
+  pointer-events: none;
+  text-align: center;
+}
+.adv-media-audiobar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.adv-media-quick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .adv-empty-stage {
   margin: auto;

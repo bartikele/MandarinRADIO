@@ -63,10 +63,90 @@ pub struct AdvFeatureSpec {
     pub low_cut_hz: f32,
     pub high_cut_hz: f32,
     pub sample_rate_hint: u32,
+    /// True physical channel width of this RF standard in Hz (e.g. 8_000_000 for DVB-T2, 12_500 for DMR)
+    pub native_bw_hz: u32,
+    /// Optional human-readable warning when channel width (>2.56 MHz) or frequency (>1.766 GHz) exceeds RTL-SDR hardware limits
+    pub hw_limit_note: Option<&'static str>,
     pub codec_id: Option<&'static str>,
     pub has_visual: bool,
     pub visual_kind: &'static str,
     pub params: Vec<AdvParamSpec>,
+}
+
+fn adjust_channel_profile(
+    id: &'static str,
+    profile: &'static str,
+    freq: u64,
+    lo: f32,
+    hi: f32,
+    sr: u32,
+) -> (f32, f32, u32, u32, Option<&'static str>) {
+    // True standard channel bandwidths + realistic RTL-SDR (max 2.56 MSPS / 1.766 GHz) operating profile
+    let (new_lo, new_hi, new_sr, native_bw, bw_note): (f32, f32, u32, u32, Option<&'static str>) = match id {
+        "tv_dvb" | "tv_auto" | "tv_dvbc" | "tv_dvbc2" | "tv_dvbnip" => (
+            -1_000_000.0,
+            1_000_000.0,
+            2_560_000,
+            8_000_000,
+            Some("Kanał natywny 8.0 MHz (DVB-T/T2/C) przekracza pasmo RTL-SDR (maks. 2.56 MHz). Dostępny jest podgląd wycinka widma/pilotów; pełne wideo DVB-T2 wymaga SDR ≥ 8 MHz lub natywnego tunera DVB."),
+        ),
+        "tv_atsc" | "tv_atsc3" | "tv_isdbt" | "tv_dvbsh" => (
+            -1_000_000.0,
+            1_000_000.0,
+            2_560_000,
+            6_000_000,
+            Some("Kanał natywny 6.0 MHz przekracza pasmo RTL-SDR (maks. 2.56 MHz). Dostępny jest podgląd wycinka widma i pilotów nośnej."),
+        ),
+        "tv_dvbs2" | "tv_isdbs" | "sat_himawari" | "sat_goes_grb" => (
+            -1_000_000.0,
+            1_000_000.0,
+            2_560_000,
+            20_000_000,
+            Some("Transponder satelitarny (10–30 MHz) przekracza pasmo RTL-SDR (maks. 2.56 MHz) — podgląd fragmentu widma/konstelacji."),
+        ),
+        "tv_analog" => (
+            -1_000_000.0,
+            1_000_000.0,
+            2_560_000,
+            6_000_000,
+            Some("Analogowy kanał TV PAL/NTSC ma 6–8 MHz (RTL-SDR: 2.56 MHz). Obraz dekodowany jest w niższej rozdzielczości B&W; fonię TV odbierzesz klikając +5.5 / +6.5 MHz w ramce monitora."),
+        ),
+        "tv_fpv_analog" => (
+            -1_000_000.0,
+            1_000_000.0,
+            2_560_000,
+            16_000_000,
+            Some("Analogowe FPV FM zajmuje ~16 MHz (RTL-SDR: 2.56 MHz), a pasmo 5.8 GHz wymaga konwertera w dół (głowica RTL-SDR pracuje do 1.766 GHz)."),
+        ),
+        "tv_isdbtsb" => (-220_000.0, 220_000.0, 2_048_000, 430_000, None),
+        "net_wifi" | "net_espnow" | "rc_wfb_openhd" | "v2x_cv2x" => (
+            -1_000_000.0,
+            1_000_000.0,
+            2_560_000,
+            20_000_000,
+            Some("Kanał 10–20 MHz (2.4 / 5.8 GHz) przekracza pasmo (2.56 MHz) oraz zakres częstotliwości (1.766 GHz) standardowego RTL-SDR — wymagany konwerter lub szerokopasmowy SDR."),
+        ),
+        "cr_5g_nr" | "cr_cell_towers" => (
+            -1_000_000.0,
+            1_000_000.0,
+            2_560_000,
+            5_000_000,
+            Some("Nośna LTE/5G (5–20 MHz) jest szersza niż 2.56 MHz RTL-SDR — tryb analizuje centralny blok PSS/SSS/SSB (~1.4–2.5 MHz)."),
+        ),
+        "sl_noaa_apt" => (-20_000.0, 20_000.0, 2_048_000, 40_000, None),
+        "hi_sstv" => (200.0, 2_800.0, 2_048_000, 2_600, None),
+        _ if profile == "lora" => (-62_500.0, 62_500.0, 2_048_000, 125_000, None),
+        _ => {
+            let bw = (hi - lo).abs().round().max(100.0) as u32;
+            let note = if freq > 1_766_000_000 {
+                Some("Częstotliwość > 1.766 GHz wykracza poza zakres głowicy R82xx w RTL-SDR (wymagany konwerter LNB/downconverter lub inny SDR).")
+            } else {
+                None
+            };
+            (lo, hi, sr, bw, note)
+        }
+    };
+    (new_lo, new_hi, new_sr, native_bw, bw_note)
 }
 
 fn p_num(key: &'static str, label: &'static str, min: f64, max: f64, step: f64, unit: &'static str, def: f64, help: &'static str) -> AdvParamSpec {
@@ -304,7 +384,9 @@ fn default_params_for(engine: AdvEngineKind, profile: &str) -> Vec<AdvParamSpec>
 }
 
 macro_rules! feat {
-    ($id:expr, $name:expr, $cat_id:expr, $cat_name:expr, $desc:expr, $eng:expr, $prof:expr, $freq:expr, $mode:expr, $lo:expr, $hi:expr, $sr:expr, $codec:expr, $vis:expr, $vk:expr) => {
+    ($id:expr, $name:expr, $cat_id:expr, $cat_name:expr, $desc:expr, $eng:expr, $prof:expr, $freq:expr, $mode:expr, $lo:expr, $hi:expr, $sr:expr, $codec:expr, $vis:expr, $vk:expr) => {{
+        let (adj_lo, adj_hi, adj_sr, native_bw, hw_note) =
+            adjust_channel_profile($id, $prof, $freq, $lo, $hi, $sr);
         AdvFeatureSpec {
             id: $id,
             name: $name,
@@ -315,15 +397,17 @@ macro_rules! feat {
             profile: $prof,
             default_freq_hz: $freq,
             default_mode: $mode,
-            low_cut_hz: $lo,
-            high_cut_hz: $hi,
-            sample_rate_hint: $sr,
+            low_cut_hz: adj_lo,
+            high_cut_hz: adj_hi,
+            sample_rate_hint: adj_sr,
+            native_bw_hz: native_bw,
+            hw_limit_note: hw_note,
             codec_id: $codec,
             has_visual: $vis,
             visual_kind: $vk,
             params: default_params_for($eng, $prof),
         }
-    };
+    }};
 }
 
 pub fn build_catalog() -> Vec<AdvFeatureSpec> {

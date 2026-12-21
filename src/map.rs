@@ -17,19 +17,88 @@ use crate::dsp::digital::DigitalMessage;
 const MAP_STATIONS_FILE: &str = "mandarinsdr_map_stations.json";
 const MAX_STORED_STATIONS: usize = 250;
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AprsTelemetryDefs {
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub units: Vec<String>,
+    /// Up to 5 channels of (a, b, c) quadratic coefficients: val = a*v^2 + b*v + c
+    #[serde(default)]
+    pub eqns: Vec<[f64; 3]>,
+    #[serde(default)]
+    pub raw_values: Vec<f64>,
+    #[serde(default)]
+    pub raw_seq: Option<u16>,
+    #[serde(default)]
+    pub raw_bits: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetryChannelVal {
+    pub label: String,
+    pub value: f64,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AprsTelemetry {
+    pub seq: u16,
+    pub timestamp_ms: u64,
+    pub channels: Vec<TelemetryChannelVal>,
+    #[serde(default)]
+    pub bits: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AprsWeather {
+    pub temp_c: Option<f32>,
+    pub humidity_pct: Option<u8>,
+    pub pressure_hpa: Option<f32>,
+    pub wind_dir_deg: Option<u16>,
+    pub wind_ms: Option<f32>,
+    pub wind_gust_ms: Option<f32>,
+    pub rain_1h_mm: Option<f32>,
+    pub rain_24h_mm: Option<f32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StationFix {
     pub callsign: String,
     pub protocol: String,
     pub freq_hz: u64,
+    #[serde(default = "default_true")]
+    pub has_position: bool,
     pub lat: f64,
     pub lon: f64,
     pub qth_grid: String,
     pub altitude_m: Option<i32>,
     pub via_path: Option<String>,
     pub comment: String,
+    #[serde(default)]
+    pub status_text: String,
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub symbol_name: String,
+    #[serde(default)]
+    pub voltage_v: Option<f32>,
+    #[serde(default)]
+    pub weather: Option<AprsWeather>,
+    #[serde(default)]
+    pub telemetry: Option<AprsTelemetry>,
+    #[serde(default)]
+    pub telemetry_defs: Option<AprsTelemetryDefs>,
+    #[serde(default)]
+    pub track: Vec<[f64; 2]>,
     pub distance_km: Option<f64>,
     pub bearing_deg: Option<f64>,
+    #[serde(default)]
+    pub first_seen_ms: u64,
     pub last_seen_ms: u64,
     pub hits: u32,
 }
@@ -67,8 +136,13 @@ impl MapStore {
 
         if let (Some(sla), Some(slo)) = (qth.lat, qth.lon) {
             for fix in map.values_mut() {
-                fix.distance_km = Some(round1(haversine_km(sla, slo, fix.lat, fix.lon)));
-                fix.bearing_deg = Some(round1(initial_bearing_deg(sla, slo, fix.lat, fix.lon)));
+                if fix.first_seen_ms == 0 {
+                    fix.first_seen_ms = fix.last_seen_ms;
+                }
+                if fix.has_position {
+                    fix.distance_km = Some(round1(haversine_km(sla, slo, fix.lat, fix.lon)));
+                    fix.bearing_deg = Some(round1(initial_bearing_deg(sla, slo, fix.lat, fix.lon)));
+                }
             }
         }
         if !map.is_empty() {
@@ -127,12 +201,14 @@ impl MapStore {
         {
             let mut map = self.stations.write();
             for fix in map.values_mut() {
-                if let (Some(sla), Some(slo)) = (new_qth.lat, new_qth.lon) {
-                    fix.distance_km = Some(round1(haversine_km(sla, slo, fix.lat, fix.lon)));
-                    fix.bearing_deg = Some(round1(initial_bearing_deg(sla, slo, fix.lat, fix.lon)));
-                } else {
-                    fix.distance_km = None;
-                    fix.bearing_deg = None;
+                if fix.has_position {
+                    if let (Some(sla), Some(slo)) = (new_qth.lat, new_qth.lon) {
+                        fix.distance_km = Some(round1(haversine_km(sla, slo, fix.lat, fix.lon)));
+                        fix.bearing_deg = Some(round1(initial_bearing_deg(sla, slo, fix.lat, fix.lon)));
+                    } else {
+                        fix.distance_km = None;
+                        fix.bearing_deg = None;
+                    }
                 }
             }
             save_map(&map);
@@ -163,14 +239,27 @@ impl MapStore {
     }
 
     /// Inspects any decoded `DigitalMessage` (APRS, FT8, WSPR, M17, PSK31, RTTY, CW, etc.)
-    /// and if it contains a valid geographic position or Maidenhead QTH locator, records it
-    /// on the map and broadcasts it live!
+    /// and updates or inserts the station record (position, APRS telemetry, weather, status, track)
+    /// and broadcasts live `map_fix` updates over WebSocket!
     pub fn ingest_digital_message(
         &self,
         msg: &DigitalMessage,
         freq_hz: u64,
         events_tx: &broadcast::Sender<serde_json::Value>,
     ) -> Option<StationFix> {
+        if msg.kind != "decode" {
+            return None;
+        }
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        // Rich APRS handler: supports position, telemetry (T#, PARM/UNIT/EQNS), weather, status & comments
+        if msg.protocol.eq_ignore_ascii_case("APRS") {
+            return self.ingest_aprs_message(msg, freq_hz, now_ms, events_tx);
+        }
+
         let parsed = parse_position_from_message(msg)?;
         let qth = self.qth.read().clone();
         let (dist, brg) = match (qth.lat, qth.lon) {
@@ -180,25 +269,25 @@ impl MapStore {
             ),
             _ => (None, None),
         };
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
 
         let key = parsed.callsign.to_ascii_uppercase();
         let fix = {
             let mut map = self.stations.write();
             let prev = map.get(&key).cloned();
             let prev_hits = prev.as_ref().map(|f| f.hits).unwrap_or(0);
+            let first_seen = prev
+                .as_ref()
+                .map(|f| if f.first_seen_ms > 0 { f.first_seen_ms } else { f.last_seen_ms })
+                .unwrap_or(now_ms);
             // Never overwrite an exact Maidenhead/APRS fix with an approximate DXCC centroid!
             let keep_prev_coords = parsed.is_approx
                 && prev
                     .as_ref()
-                    .map(|p| !p.comment.contains("[~DXCC"))
+                    .map(|p| p.has_position && !p.comment.contains("[~DXCC"))
                     .unwrap_or(false);
             let (final_lat, final_lon, final_grid, final_dist, final_brg) = if keep_prev_coords {
-                let p = prev.unwrap();
-                (p.lat, p.lon, p.qth_grid, p.distance_km, p.bearing_deg)
+                let p = prev.as_ref().unwrap();
+                (p.lat, p.lon, p.qth_grid.clone(), p.distance_km, p.bearing_deg)
             } else {
                 (
                     (parsed.lat * 10_000.0).round() / 10_000.0,
@@ -214,20 +303,229 @@ impl MapStore {
                 callsign: key.clone(),
                 protocol: msg.protocol.clone(),
                 freq_hz,
+                has_position: true,
                 lat: final_lat,
                 lon: final_lon,
                 qth_grid: final_grid,
-                altitude_m: parsed.altitude_m,
-                via_path: msg.target.clone(),
+                altitude_m: parsed.altitude_m.or_else(|| prev.as_ref().and_then(|p| p.altitude_m)),
+                via_path: msg.target.clone().or_else(|| prev.as_ref().and_then(|p| p.via_path.clone())),
                 comment: parsed.comment,
+                status_text: prev.as_ref().map(|p| p.status_text.clone()).unwrap_or_default(),
+                symbol: prev.as_ref().map(|p| p.symbol.clone()).unwrap_or_default(),
+                symbol_name: prev.as_ref().map(|p| p.symbol_name.clone()).unwrap_or_default(),
+                voltage_v: prev.as_ref().and_then(|p| p.voltage_v),
+                weather: prev.as_ref().and_then(|p| p.weather.clone()),
+                telemetry: prev.as_ref().and_then(|p| p.telemetry.clone()),
+                telemetry_defs: prev.as_ref().and_then(|p| p.telemetry_defs.clone()),
+                track: prev.as_ref().map(|p| p.track.clone()).unwrap_or_default(),
                 distance_km: final_dist,
                 bearing_deg: final_brg,
+                first_seen_ms: first_seen,
                 last_seen_ms: now_ms,
                 hits: prev_hits + 1,
             };
             map.insert(key, entry.clone());
 
             // Evict oldest entries if above cap
+            if map.len() > MAX_STORED_STATIONS {
+                if let Some(oldest_k) = map
+                    .iter()
+                    .min_by_key(|(_, v)| v.last_seen_ms)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_k);
+                }
+            }
+            save_map(&map);
+            entry
+        };
+
+        let _ = events_tx.send(serde_json::json!({
+            "type": "map_fix",
+            "fix": fix,
+        }));
+        Some(fix)
+    }
+
+    fn ingest_aprs_message(
+        &self,
+        msg: &DigitalMessage,
+        freq_hz: u64,
+        now_ms: u64,
+        events_tx: &broadcast::Sender<serde_json::Value>,
+    ) -> Option<StationFix> {
+        let info = msg.text.trim();
+        if info.is_empty() {
+            return None;
+        }
+        let pos_opt = parse_aprs_position_full(info);
+        let src_call = pos_opt
+            .as_ref()
+            .and_then(|p| p.obj_name.clone())
+            .or_else(|| msg.source.clone())
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())?;
+
+        // Check if this packet defines telemetry PARM/UNIT/EQNS for a target callsign
+        let telem_def_update = parse_aprs_telemetry_defs(info);
+        let key = telem_def_update
+            .as_ref()
+            .map(|(target_call, _)| target_call.clone())
+            .unwrap_or_else(|| src_call.clone());
+
+        let telem_vals = parse_aprs_telemetry_frame(info);
+        let wx_update = parse_aprs_weather(info);
+        let voltage_update = extract_voltage_v(info);
+        let is_status = info.starts_with('>');
+        let qth = self.qth.read().clone();
+
+        let fix = {
+            let mut map = self.stations.write();
+            let mut entry = map.get(&key).cloned().unwrap_or_else(|| StationFix {
+                callsign: key.clone(),
+                protocol: "APRS".to_string(),
+                freq_hz,
+                has_position: false,
+                lat: 0.0,
+                lon: 0.0,
+                qth_grid: String::new(),
+                altitude_m: None,
+                via_path: None,
+                comment: String::new(),
+                status_text: String::new(),
+                symbol: String::new(),
+                symbol_name: String::new(),
+                voltage_v: None,
+                weather: None,
+                telemetry: None,
+                telemetry_defs: None,
+                track: Vec::new(),
+                distance_km: None,
+                bearing_deg: None,
+                first_seen_ms: now_ms,
+                last_seen_ms: now_ms,
+                hits: 0,
+            });
+
+            entry.protocol = "APRS".to_string();
+            entry.freq_hz = freq_hz;
+            if entry.first_seen_ms == 0 {
+                entry.first_seen_ms = now_ms;
+            }
+            entry.last_seen_ms = now_ms;
+            entry.hits = entry.hits.saturating_add(1);
+            if let Some(ref via) = msg.target {
+                if !via.is_empty() {
+                    entry.via_path = Some(via.clone());
+                }
+            }
+            if let Some(v) = voltage_update {
+                entry.voltage_v = Some(v);
+            }
+
+            // Update position + symbol + track
+            if let Some(pos) = pos_opt {
+                let lat = (pos.lat * 10_000.0).round() / 10_000.0;
+                let lon = (pos.lon * 10_000.0).round() / 10_000.0;
+                if entry.has_position {
+                    let moved_km = haversine_km(entry.lat, entry.lon, lat, lon);
+                    if moved_km >= 0.05 {
+                        if entry.track.is_empty() {
+                            entry.track.push([entry.lat, entry.lon]);
+                        }
+                        entry.track.push([lat, lon]);
+                        if entry.track.len() > 30 {
+                            entry.track.remove(0);
+                        }
+                    }
+                } else {
+                    entry.track.push([lat, lon]);
+                }
+                entry.has_position = true;
+                entry.lat = lat;
+                entry.lon = lon;
+                entry.qth_grid = lat_lon_to_maidenhead(lat, lon);
+                if pos.alt_m.is_some() {
+                    entry.altitude_m = pos.alt_m;
+                }
+                if !pos.symbol.is_empty() {
+                    entry.symbol = pos.symbol;
+                    entry.symbol_name = pos.symbol_name;
+                }
+                if !pos.comment.is_empty() {
+                    entry.comment = pos.comment;
+                }
+                if let (Some(sla), Some(slo)) = (qth.lat, qth.lon) {
+                    entry.distance_km = Some(round1(haversine_km(sla, slo, lat, lon)));
+                    entry.bearing_deg = Some(round1(initial_bearing_deg(sla, slo, lat, lon)));
+                }
+            } else if !entry.has_position {
+                // Fallback: extract Maidenhead locator from status/comment if present
+                if let Some((lat, lon, grid)) = extract_maidenhead_from_text(info) {
+                    entry.has_position = true;
+                    entry.lat = (lat * 10_000.0).round() / 10_000.0;
+                    entry.lon = (lon * 10_000.0).round() / 10_000.0;
+                    entry.qth_grid = grid;
+                    if let (Some(sla), Some(slo)) = (qth.lat, qth.lon) {
+                        entry.distance_km = Some(round1(haversine_km(sla, slo, entry.lat, entry.lon)));
+                        entry.bearing_deg = Some(round1(initial_bearing_deg(sla, slo, entry.lat, entry.lon)));
+                    }
+                }
+            }
+
+            // Update status text (`>...`)
+            if is_status {
+                let st = info[1..].trim();
+                if !st.is_empty() {
+                    entry.status_text = st.chars().take(180).collect();
+                }
+            } else if telem_def_update.is_none()
+                && telem_vals.is_none()
+                && wx_update.is_none()
+                && !info.starts_with(['!', '=', '/', '@', ';'])
+                && entry.comment.is_empty()
+            {
+                entry.comment = info.chars().take(180).collect();
+            }
+
+            // Update weather metrics
+            if let Some(wx) = wx_update {
+                entry.weather = Some(wx);
+                if entry.symbol_name.is_empty() {
+                    entry.symbol = "/_".to_string();
+                    entry.symbol_name = "Stacja pogodowa".to_string();
+                }
+            }
+
+            // Update telemetry definitions (PARM / UNIT / EQNS)
+            if let Some((_, def_kind)) = telem_def_update {
+                let defs = entry.telemetry_defs.get_or_insert_with(AprsTelemetryDefs::default);
+                match def_kind {
+                    TelemDefKind::Parm(labels) => defs.labels = labels,
+                    TelemDefKind::Unit(units) => defs.units = units,
+                    TelemDefKind::Eqns(eqns) => defs.eqns = eqns,
+                }
+                if let Some(seq) = defs.raw_seq {
+                    entry.telemetry = Some(build_aprs_telemetry(
+                        seq,
+                        &defs.raw_values,
+                        &defs.raw_bits,
+                        defs,
+                        now_ms,
+                    ));
+                }
+            }
+
+            // Update live telemetry frame (`T#seq,a1,a2,a3,a4,a5,bits`)
+            if let Some((seq, vals, bits)) = telem_vals {
+                let defs = entry.telemetry_defs.get_or_insert_with(AprsTelemetryDefs::default);
+                defs.raw_seq = Some(seq);
+                defs.raw_values = vals.clone();
+                defs.raw_bits = bits.clone();
+                entry.telemetry = Some(build_aprs_telemetry(seq, &vals, &bits, defs, now_ms));
+            }
+
+            map.insert(key, entry.clone());
             if map.len() > MAX_STORED_STATIONS {
                 if let Some(oldest_k) = map
                     .iter()
@@ -334,12 +632,38 @@ fn parse_position_from_message(msg: &DigitalMessage) -> Option<ParsedPos> {
     None
 }
 
-/// Parses standard APRS position payloads:
-/// - `!DDMM.mmN/DDDMM.mmE...` or `=DDMM.mmN/...`
-/// - `/HHMMSShDDMM.mmN/...` or `@HHMMSShDDMM.mmN/...`
-/// - `;OBJECT   *HHMMSShDDMM.mmN/...`
-/// - Compressed Base91: `!/YYYYXXXX$csT`
-pub fn parse_aprs_position(info: &str) -> Option<(f64, f64, Option<i32>, String, Option<String>)> {
+struct ParsedAprsFull {
+    lat: f64,
+    lon: f64,
+    alt_m: Option<i32>,
+    comment: String,
+    obj_name: Option<String>,
+    symbol: String,
+    symbol_name: String,
+}
+
+fn aprs_symbol_name(tbl: char, code: char) -> &'static str {
+    match (tbl, code) {
+        (_, '#') => "Digipeater",
+        (_, '&') => "Bramka IGate / LoRa",
+        (_, '_') => "Stacja pogodowa",
+        ('/', '-') => "Baza / Dom",
+        ('/', '>') | ('\\', '>') => "Samochód",
+        ('/', 'k') | ('/', 'u') => "Pojazd / Ciężarówka",
+        ('/', '[') => "Pieszy / Ręczniak",
+        ('/', 'b') => "Rower",
+        ('/', 'O') => "Balon / Sonda",
+        ('/', '\'') | ('/', '^') => "Samolot",
+        ('/', 's') | ('/', 'Y') => "Statek / Jacht",
+        ('/', 'r') => "Przemiennik",
+        ('/', 'I') => "TCP/IP / IGate",
+        ('/', 'n') | ('\\', 'n') => "Węzeł sieci",
+        (_, 'L') => "LoRa APRS",
+        _ => "Stacja APRS",
+    }
+}
+
+fn parse_aprs_position_full(info: &str) -> Option<ParsedAprsFull> {
     let b = info.as_bytes();
     if b.len() < 14 {
         return None;
@@ -352,10 +676,9 @@ pub fn parse_aprs_position(info: &str) -> Option<(f64, f64, Option<i32>, String,
             if info.len() < 8 {
                 return None;
             }
-            &info[8..] // skip 7-char timestamp (HHMMSSh / DDHHMMz)
+            &info[8..]
         }
         b';' => {
-            // APRS Object: `;` + 9-char name + `*` or `_` + 7-char timestamp + position
             if info.len() < 18 {
                 return None;
             }
@@ -373,45 +696,51 @@ pub fn parse_aprs_position(info: &str) -> Option<(f64, f64, Option<i32>, String,
         return None;
     }
 
-    // Extract optional altitude `/A=xxxxxx` (feet -> meters)
     let alt_m = info.find("/A=").and_then(|pos| {
         info.get(pos + 3..pos + 9)
             .and_then(|s| s.parse::<i32>().ok())
             .map(|ft| (ft as f64 * 0.3048).round() as i32)
     });
 
-    // Case A: Uncompressed DDMM.mmN / DDDMM.mmE (19 bytes minimum: 8 lat + 1 sym_tbl + 9 lon + 1 sym_code)
+    // Case A: Uncompressed DDMM.mmN / DDDMM.mmE
     if bb.len() >= 19 && bb[0].is_ascii_digit() && bb[1].is_ascii_digit() && bb[4] == b'.' {
         let lat_deg: f64 = body[0..2].parse().ok()?;
         let lat_min: f64 = body[2..7].parse().ok()?;
-        let lat_hemi = bb[7];
         let mut lat = lat_deg + lat_min / 60.0;
-        match lat_hemi {
+        match bb[7] {
             b'N' | b'n' => {}
             b'S' | b's' => lat = -lat,
             _ => return None,
         }
-
         if bb[14] != b'.' {
             return None;
         }
         let lon_deg: f64 = body[9..12].parse().ok()?;
         let lon_min: f64 = body[12..17].parse().ok()?;
-        let lon_hemi = bb[17];
         let mut lon = lon_deg + lon_min / 60.0;
-        match lon_hemi {
+        match bb[17] {
             b'E' | b'e' => {}
             b'W' | b'w' => lon = -lon,
             _ => return None,
         }
-
         if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
-            let comment = body.get(19..).unwrap_or("").trim().chars().take(120).collect();
-            return Some((lat, lon, alt_m, comment, obj_name));
+            let tbl = bb[8] as char;
+            let code = bb[18] as char;
+            let raw_c = body.get(19..).unwrap_or("").trim();
+            let comment = raw_c.chars().take(180).collect();
+            return Some(ParsedAprsFull {
+                lat,
+                lon,
+                alt_m,
+                comment,
+                obj_name,
+                symbol: format!("{}{}", tbl, code),
+                symbol_name: aprs_symbol_name(tbl, code).to_string(),
+            });
         }
     }
 
-    // Case B: Compressed Base91 (`/YYYYXXXX$csT`, 13 bytes)
+    // Case B: Compressed Base91 (`/YYYYXXXX$csT`)
     if bb.len() >= 13 && matches!(bb[0], b'/' | b'\\' | b'A'..=b'Z' | b'0'..=b'9') {
         let y = &bb[1..5];
         let x = &bb[5..9];
@@ -427,13 +756,230 @@ pub fn parse_aprs_position(info: &str) -> Option<(f64, f64, Option<i32>, String,
             let lat = 90.0 - yv / 380_926.0;
             let lon = -180.0 + xv / 190_463.0;
             if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
-                let comment = body.get(13..).unwrap_or("").trim().chars().take(120).collect();
-                return Some((lat, lon, alt_m, comment, obj_name));
+                let tbl = bb[0] as char;
+                let code = bb[9] as char;
+                let comment = body.get(13..).unwrap_or("").trim().chars().take(180).collect();
+                return Some(ParsedAprsFull {
+                    lat,
+                    lon,
+                    alt_m,
+                    comment,
+                    obj_name,
+                    symbol: format!("{}{}", tbl, code),
+                    symbol_name: aprs_symbol_name(tbl, code).to_string(),
+                });
             }
         }
     }
 
     None
+}
+
+enum TelemDefKind {
+    Parm(Vec<String>),
+    Unit(Vec<String>),
+    Eqns(Vec<[f64; 3]>),
+}
+
+fn parse_aprs_telemetry_defs(info: &str) -> Option<(String, TelemDefKind)> {
+    // Format: `:CALLSIGN :PARM.a,b,c,d,e` / `UNIT.` / `EQNS.`
+    if !info.starts_with(':') || info.len() < 16 {
+        return None;
+    }
+    if info.as_bytes().get(10) != Some(&b':') {
+        return None;
+    }
+    let target = info[1..10].trim().to_ascii_uppercase();
+    if target.is_empty() {
+        return None;
+    }
+    let rest = &info[11..];
+    if let Some(body) = rest.strip_prefix("PARM.") {
+        let labels: Vec<String> = body
+            .split(',')
+            .take(5)
+            .map(|s| s.trim().to_string())
+            .collect();
+        return Some((target, TelemDefKind::Parm(labels)));
+    }
+    if let Some(body) = rest.strip_prefix("UNIT.") {
+        let units: Vec<String> = body
+            .split(',')
+            .take(5)
+            .map(|s| s.trim().to_string())
+            .collect();
+        return Some((target, TelemDefKind::Unit(units)));
+    }
+    if let Some(body) = rest.strip_prefix("EQNS.") {
+        let nums: Vec<f64> = body
+            .split(',')
+            .map(|s| s.trim().parse::<f64>().unwrap_or(0.0))
+            .collect();
+        let mut eqns = Vec::with_capacity(5);
+        for ch in 0..5 {
+            let a = nums.get(ch * 3).copied().unwrap_or(0.0);
+            let b = nums.get(ch * 3 + 1).copied().unwrap_or(1.0);
+            let c = nums.get(ch * 3 + 2).copied().unwrap_or(0.0);
+            eqns.push([a, b, c]);
+        }
+        return Some((target, TelemDefKind::Eqns(eqns)));
+    }
+    None
+}
+
+fn parse_aprs_telemetry_frame(info: &str) -> Option<(u16, Vec<f64>, String)> {
+    let body = info.strip_prefix("T#")?;
+    let parts: Vec<&str> = body.split(',').collect();
+    if parts.len() < 6 {
+        return None;
+    }
+    let seq = parts[0].trim().parse::<u16>().unwrap_or(0);
+    let mut vals = Vec::with_capacity(5);
+    for p in &parts[1..6] {
+        vals.push(p.trim().parse::<f64>().unwrap_or(0.0));
+    }
+    let bits = parts
+        .get(6)
+        .map(|s| s.trim().chars().take(8).collect::<String>())
+        .unwrap_or_default();
+    Some((seq, vals, bits))
+}
+
+fn build_aprs_telemetry(
+    seq: u16,
+    raw_vals: &[f64],
+    bits: &str,
+    defs: &AprsTelemetryDefs,
+    now_ms: u64,
+) -> AprsTelemetry {
+    let mut channels = Vec::with_capacity(5);
+    for (i, &v) in raw_vals.iter().take(5).enumerate() {
+        let label = defs
+            .labels
+            .get(i)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("Ch{}", i + 1));
+        let unit = defs.units.get(i).cloned().unwrap_or_default();
+        let [a, b, c] = defs.eqns.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+        let scaled = a * v * v + b * v + c;
+        let rounded = (scaled * 100.0).round() / 100.0;
+        channels.push(TelemetryChannelVal {
+            label,
+            value: rounded,
+            unit,
+        });
+    }
+    AprsTelemetry {
+        seq,
+        timestamp_ms: now_ms,
+        channels,
+        bits: bits.to_string(),
+    }
+}
+
+fn parse_aprs_weather(info: &str) -> Option<AprsWeather> {
+    // Look for APRS weather pattern `_...c...s...g...t...` or `.../...g...t...`
+    let has_wx_tokens = info.contains("t")
+        && (info.contains("g") || info.contains("b") || info.contains("h") || info.starts_with('_'));
+    if !has_wx_tokens {
+        return None;
+    }
+    let parse_n = |tag: char, n: usize| -> Option<i32> {
+        let bytes = info.as_bytes();
+        for i in 0..bytes.len().saturating_sub(n) {
+            if bytes[i] == tag as u8 {
+                let slice = &info[i + 1..i + 1 + n];
+                if slice.bytes().all(|c| c.is_ascii_digit() || c == b'-') {
+                    if let Ok(v) = slice.parse::<i32>() {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        None
+    };
+
+    let temp_f = parse_n('t', 3);
+    let hum = parse_n('h', 2).map(|h| if h == 0 { 100 } else { h.clamp(1, 100) as u8 });
+    let baro = parse_n('b', 5).map(|b| b as f32 / 10.0).filter(|&p| (850.0..=1100.0).contains(&p));
+    let wind_dir = parse_n('c', 3).filter(|&d| (0..=360).contains(&d)).map(|d| d as u16);
+    let wind_mph = parse_n('s', 3);
+    let gust_mph = parse_n('g', 3);
+    let rain_1h = parse_n('r', 3).map(|r| ((r as f32 * 0.254) * 10.0).round() / 10.0);
+    let rain_24h = parse_n('p', 3).map(|r| ((r as f32 * 0.254) * 10.0).round() / 10.0);
+
+    let temp_c = temp_f
+        .map(|f| (((f as f32 - 32.0) * 5.0 / 9.0) * 10.0).round() / 10.0)
+        .filter(|&c| (-60.0..=70.0).contains(&c));
+    let wind_ms = wind_mph.map(|m| ((m as f32 * 0.44704) * 10.0).round() / 10.0);
+    let wind_gust_ms = gust_mph.map(|m| ((m as f32 * 0.44704) * 10.0).round() / 10.0);
+
+    // Require at least 2 weather fields (e.g. temp + hum/pressure/wind) to avoid false matches in comments
+    let count = [
+        temp_c.is_some(),
+        hum.is_some(),
+        baro.is_some(),
+        wind_ms.is_some(),
+        gust_mph.is_some(),
+    ]
+    .iter()
+    .filter(|&&x| x)
+    .count();
+    if count < 2 {
+        return None;
+    }
+
+    Some(AprsWeather {
+        temp_c,
+        humidity_pct: hum,
+        pressure_hpa: baro,
+        wind_dir_deg: wind_dir,
+        wind_ms,
+        wind_gust_ms,
+        rain_1h_mm: rain_1h,
+        rain_24h_mm: rain_24h,
+    })
+}
+
+fn extract_voltage_v(info: &str) -> Option<f32> {
+    // Matches `Batt=4.22V`, `Bat: 12.6V`, `V_Bat=3.95V`, `4.22V`
+    let bytes = info.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'V' || bytes[i] == b'v' {
+            let mut start = i;
+            let mut has_dot = false;
+            while start > 0 {
+                let c = bytes[start - 1];
+                if c.is_ascii_digit() {
+                    start -= 1;
+                } else if c == b'.' && !has_dot {
+                    has_dot = true;
+                    start -= 1;
+                } else {
+                    break;
+                }
+            }
+            if has_dot && start < i {
+                if let Ok(v) = info[start..i].parse::<f32>() {
+                    if (2.0..=32.0).contains(&v) {
+                        return Some((v * 100.0).round() / 100.0);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses standard APRS position payloads:
+/// - `!DDMM.mmN/DDDMM.mmE...` or `=DDMM.mmN/...`
+/// - `/HHMMSShDDMM.mmN/...` or `@HHMMSShDDMM.mmN/...`
+/// - `;OBJECT   *HHMMSShDDMM.mmN/...`
+/// - Compressed Base91: `!/YYYYXXXX$csT`
+pub fn parse_aprs_position(info: &str) -> Option<(f64, f64, Option<i32>, String, Option<String>)> {
+    let p = parse_aprs_position_full(info)?;
+    Some((p.lat, p.lon, p.alt_m, p.comment, p.obj_name))
 }
 
 /// Converts a 4- or 6-character Maidenhead QTH locator (e.g. "JO82", "JO82lj") to center `(lat, lon)`.
@@ -774,5 +1320,46 @@ mod tests {
         assert_eq!(pos_dxcc.callsign, "DL1XYZ");
         assert!(pos_dxcc.is_approx);
         assert!(pos_dxcc.comment.contains("Niemcy"));
+
+        // Rich APRS telemetry + PARM/UNIT/EQNS + voltage + status merging for SP3KAU-2!
+        let (tx, _rx) = broadcast::channel(16);
+        let store = MapStore {
+            stations: RwLock::new(HashMap::new()),
+            qth: RwLock::new(ServerQth {
+                lat: Some(52.4064),
+                lon: Some(16.9252),
+                name: "Test QTH".into(),
+                grid: Some("JO82lj".into()),
+            }),
+        };
+        let m_pos = DigitalMessage::with_meta(
+            "APRS",
+            Some("SP3KAU-2".into()),
+            Some("APRS via WIDE1-1*".into()),
+            "!5213.78N/01655.51E#Klub LOK LoRa APRS Digi Batt=4.22V",
+            None,
+        );
+        let f1 = store.ingest_digital_message(&m_pos, 144_800_000, &tx).unwrap();
+        assert!(f1.has_position);
+        assert_eq!(f1.symbol_name, "Digipeater");
+        assert_eq!(f1.voltage_v, Some(4.22));
+
+        let m_parm = DigitalMessage::with_meta("APRS", Some("SP3KAU-2".into()), None, ":SP3KAU-2 :PARM.TX,RX,Digi,V_Bat,V_Ext", None);
+        let m_unit = DigitalMessage::with_meta("APRS", Some("SP3KAU-2".into()), None, ":SP3KAU-2 :UNIT.Count,Count,Count,VDC,VDC", None);
+        let m_tel = DigitalMessage::with_meta("APRS", Some("SP3KAU-2".into()), None, "T#042,492,939,126,0,0,00000000", None);
+        let m_st = DigitalMessage::with_meta("APRS", Some("SP3KAU-2".into()), None, ">System booted at 13:11:54Z W1 TX&RX 434.855MHz 1200bps", None);
+        store.ingest_digital_message(&m_parm, 144_800_000, &tx);
+        store.ingest_digital_message(&m_unit, 144_800_000, &tx);
+        store.ingest_digital_message(&m_tel, 144_800_000, &tx);
+        let f2 = store.ingest_digital_message(&m_st, 144_800_000, &tx).unwrap();
+        assert_eq!(f2.hits, 5);
+        assert!(f2.has_position);
+        assert!(f2.status_text.contains("System booted"));
+        let tel = f2.telemetry.expect("telemetry parsed");
+        assert_eq!(tel.channels[0].label, "TX");
+        assert_eq!(tel.channels[0].value, 492.0);
+        assert_eq!(tel.channels[0].unit, "Count");
+        assert_eq!(tel.channels[2].label, "Digi");
+        assert_eq!(tel.channels[2].value, 126.0);
     }
 }

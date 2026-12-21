@@ -448,7 +448,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.13 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.14 - by Mandarin<sup>&copy;</sup> 2026</span>
       </div>
     </footer>
   </div>
@@ -805,6 +805,26 @@
         </div>
       </section>
 
+      <!-- LIVE APRS STATIONS, TELEMETRY & WEATHER CARDS (Auto-shown in APRS mode or 144.75–144.85 MHz) -->
+      <section id="aprs-station-bar" class="broadcast-bar aprs-station-bar hidden">
+        <div class="td-header">
+          <div class="td-title-wrap">
+            <svg class="ico"><use href="#i-radio"/></svg>
+            <span class="pill pill-accent">APRS</span>
+            <strong>Odebrane Stacje APRS — Lokalizacje, Telemetria i Pogoda</strong>
+            <span class="pill tnum" id="aprs-count-pill">0 stacji</span>
+            <span class="mode-desc" id="aprs-status-text">Multi-Slicer 1200 baud AFSK (144.800 MHz EU) — znaki aktualizują się na bieżąco…</span>
+          </div>
+          <div class="td-actions">
+            <button id="btn-aprs-tune-eu" class="btn btn-sm btn-primary" title="Nastrój na 144.800 MHz (APRS 2m EU)">144.800 EU</button>
+            <button id="btn-aprs-open-map" class="btn btn-sm" title="Otwórz mapę APRS z liniami sygnału RF"><svg class="ico"><use href="#i-pin"/></svg> Mapa APRS</button>
+          </div>
+        </div>
+        <div id="aprs-station-grid" class="aprs-grid">
+          <div class="td-placeholder">Oczekiwanie na ramki APRS (144.800 MHz, 1200 baud AFSK) — każda stacja z lokalizacją, telemetrią i pogodą pojawi się tu jako karta z przyciskiem „Pokaż na mapie”…</div>
+        </div>
+      </section>
+
       <!-- LIVE ISM 433 / LPD433 WIRELESS WEATHER & TELEMETRY SENSORS (Auto-shown in ISM 433 mode or 433.05–434.79 MHz) -->
       <section id="ism433-sensor-bar" class="broadcast-bar ism433-sensor-bar hidden">
         <div class="td-header">
@@ -880,6 +900,37 @@
                 </div>
               </div>
 
+              <!-- Hardware Channel Bandwidth / RTL-SDR Limit Notice -->
+              <div id="adv-hw-banner" class="adv-hw-banner hidden"></div>
+
+              <!-- Dedicated TV / Video / SSTV / Weather Satellite Image & Audio Monitor Frame -->
+              <div id="adv-media-box" class="adv-media-box hidden">
+                <div class="adv-box-head">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span class="pill pill-accent" id="adv-media-std-pill">OBRAZ / TV</span>
+                    <strong id="adv-media-title">Podgląd obrazu i dźwięku na żywo</strong>
+                    <span class="pill tnum" id="adv-media-sync-pill">Oczekiwanie na sygnał…</span>
+                  </div>
+                  <div class="adv-box-actions">
+                    <button id="btn-adv-media-clear" type="button" class="btn btn-sm" title="Wyczyść bufor obrazu">Wyczyść obraz</button>
+                    <button id="btn-adv-media-save" type="button" class="btn btn-sm" title="Zapisz bieżący kadr jako PNG"><svg class="ico"><use href="#i-save"/></svg> Zapisz PNG</button>
+                    <button id="btn-adv-media-fs" type="button" class="btn btn-sm" title="Pełny ekran podglądu">Pełny ekran</button>
+                  </div>
+                </div>
+                <div class="adv-media-viewport" id="adv-media-viewport">
+                  <canvas id="adv-media-canvas" width="640" height="360"></canvas>
+                  <img id="adv-media-img" class="adv-media-img hidden" alt="Odebrany obraz SSTV / Sat / TV" />
+                  <div id="adv-media-overlay" class="adv-media-overlay">
+                    <span id="adv-media-overlay-text">Oczekiwanie na synchronizację obrazu (PAL / NTSC / SSTV / APT / DVB)…</span>
+                  </div>
+                </div>
+                <div class="adv-media-audiobar">
+                  <button id="btn-adv-media-audio" type="button" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-volume"/></svg> <span id="adv-media-audio-lbl">Włącz dźwięk</span></button>
+                  <div class="adv-media-quick" id="adv-media-quick-btns"></div>
+                  <span class="mode-desc tnum" id="adv-media-info" style="margin-left:auto"></span>
+                </div>
+              </div>
+
               <!-- Dynamic Per-Function Parameter Configurator -->
               <div class="adv-config-box">
                 <div class="adv-box-head">
@@ -919,8 +970,17 @@
         </div>
       </section>
 
-      <!-- 3-COLUMN CONTROL DECK (Always shown on Desktop; expandable drawer on Mobile!) -->
-      <section class="deck" id="sdr-control-deck">
+      <!-- 3-COLUMN CONTROL DECK (Always shown on Desktop; full-screen animated modal overlay on Mobile!) -->
+      <section class="deck" id="sdr-control-deck" aria-label="Dźwięk, Efekty, Modulacja i Dekodery">
+        <div class="mob-deck-sheet-header">
+          <div class="mob-deck-sheet-title">
+            <svg class="ico"><use href="#i-sliders"/></svg>
+            <span>Dźwięk, Efekty, Modulacja i Dekodery</span>
+          </div>
+          <button type="button" id="btn-mob-close-deck" class="btn btn-sm btn-primary mob-deck-close-btn" aria-label="Zamknij panel">
+            <svg class="ico"><use href="#i-x"/></svg> Zamknij
+          </button>
+        </div>
         <div class="card">
           <div class="card-header">
             <h3 class="title-with-ico"><svg class="ico"><use href="#i-sliders"/></svg> Modulacja i Audio</h3>
@@ -1237,6 +1297,13 @@
               <span class="pill pill-accent" id="map-dx-pill">Rekord DX: —</span>
             </div>
             <div class="map-quick-btns">
+              <label class="chk map-chk" title="Pokaż linie kierunku i zasięgu sygnału RF"><input id="ctl-map-rf-lines" type="checkbox" checked /> Linie RF</label>
+              <label class="chk map-chk" title="Pokaż etykiety znaków w stylu aprs.fi"><input id="ctl-map-labels" type="checkbox" checked /> Etykiety</label>
+              <select id="map-tile-style" class="compact-sel" title="Styl podkładu mapy">
+                <option value="osm" selected>APRS.fi (OSM)</option>
+                <option value="dark">Ciemna RF</option>
+                <option value="topo">Topograficzna</option>
+              </select>
               <button id="btn-map-tune-aprs" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-radio"/></svg> 2m APRS</button>
               <button id="btn-map-tune-ft8" class="btn btn-sm" title="20m FT8 (14.074 MHz USB)">FT8</button>
               <button id="btn-map-tune-ft4" class="btn btn-sm" title="20m FT4 (14.080 MHz USB)">FT4</button>
@@ -1789,7 +1856,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.13</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.14</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -2200,7 +2267,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.13</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.14</div>
           </div>
         </aside>
       </div>

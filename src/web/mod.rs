@@ -2659,14 +2659,38 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             }
 
             // Stream live ISM 433 / LPD433 wireless weather & telemetry sensor readings
+            // Deduplicates same physical sensor (e.g. 2E CH1) in place and preserves existing metrics!
             for reading in digital.take_ism433_updates() {
                 let updated = {
                     let mut list = dsp_ism433.write();
-                    if let Some(pos) = list.iter().position(|s| s.key == reading.key) {
-                        let prev_count = list[pos].count;
+                    let pos_opt = list.iter().position(|s| {
+                        s.key == reading.key
+                            || (s.channel.is_some()
+                                && s.channel == reading.channel
+                                && s.sensor_id.eq_ignore_ascii_case(&reading.sensor_id))
+                    });
+                    if let Some(pos) = pos_opt {
+                        let prev = list.remove(pos);
                         let mut merged = reading.clone();
-                        merged.count = prev_count.saturating_add(1);
-                        list.remove(pos);
+                        merged.count = prev.count.saturating_add(1);
+                        if merged.temperature_c.is_none() {
+                            merged.temperature_c = prev.temperature_c;
+                        }
+                        if merged.humidity_pct.is_none() {
+                            merged.humidity_pct = prev.humidity_pct;
+                        }
+                        if merged.pressure_hpa.is_none() {
+                            merged.pressure_hpa = prev.pressure_hpa;
+                        }
+                        if merged.wind_ms.is_none() {
+                            merged.wind_ms = prev.wind_ms;
+                        }
+                        if merged.rain_mm.is_none() {
+                            merged.rain_mm = prev.rain_mm;
+                        }
+                        if merged.battery_ok.is_none() {
+                            merged.battery_ok = prev.battery_ok;
+                        }
                         list.insert(0, merged.clone());
                         merged
                     } else {

@@ -55,6 +55,12 @@
     mapQth: { lat: null, lon: null, name: 'MandarinSDR QTH', grid: null },
     mapStations: [],
     mapFilter: 'all',
+    mapShowRfLines: true,
+    mapShowLabels: true,
+    mapTileStyle: 'osm',
+    mapTileLayer: null,
+    mapHighlightCall: null,
+    mapMarkersByCall: {},
     sstvImages: [],
     sstvActiveId: null,
     sstvLoaded: false,
@@ -622,6 +628,7 @@
   function switchView(viewName, settingsPane = null) {
     if (viewName === 'accounts') { viewName = 'settings'; settingsPane = settingsPane || 'account'; }
     if (viewName === 'monitor') { viewName = 'settings'; settingsPane = settingsPane || 'resources'; }
+    if (typeof setMobileDeckOpen === 'function') setMobileDeckOpen(false);
     state.activeView = viewName;
     document.querySelectorAll('.nav-tab').forEach((b) => {
       b.classList.toggle('active', b.dataset.view === viewName);
@@ -1273,6 +1280,7 @@
     $('dab-ensemble-bar').classList.toggle('hidden', !isDabBand);
     updateTextDecoderBar();
     updateSstvViewerBar();
+    updateAprsStationBar();
     updateIsm433SensorBar();
     syncActiveBandForFreq(f, state.mode);
 
@@ -1914,7 +1922,28 @@
     });
   }
 
-  // ---- Interactive Amateur Radio & RF Distance Map (OpenStreetMap via Leaflet + Offline Radar Fallback) ----
+  // ---- Interactive APRS.fi-Style RF Distance Map (OpenStreetMap / Dark / Topo via Leaflet) ----
+  function applyMapTileLayer(map, style) {
+    if (!map || !window.L) return;
+    if (state.mapTileLayer) {
+      try { map.removeLayer(state.mapTileLayer); } catch (_) {}
+      state.mapTileLayer = null;
+    }
+    const s = style || state.mapTileStyle || 'osm';
+    let url = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+    let attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+    let maxZoom = 19;
+    if (s === 'dark') {
+      url = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+      attr = '&copy; OpenStreetMap &copy; CARTO';
+    } else if (s === 'topo') {
+      url = 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png';
+      attr = '&copy; OpenStreetMap &copy; OpenTopoMap';
+      maxZoom = 17;
+    }
+    state.mapTileLayer = L.tileLayer(url, { maxZoom, attribution: attr }).addTo(map);
+  }
+
   function ensureMapInit() {
     const container = $('rf-map-container');
     if (!container) return;
@@ -1922,7 +1951,10 @@
       ensureLeafletLoaded().then((ok) => {
         if (ok) {
           ensureMapInit();
-          if (typeof renderMapStations === 'function') renderMapStations();
+          renderMap();
+          if (state.mapHighlightCall) {
+            focusStationOnMap(state.mapHighlightCall, false);
+          }
         } else if ($('rf-map-fallback')) {
           $('rf-map-fallback').classList.remove('hidden');
         }
@@ -1934,10 +1966,7 @@
       const lon = state.mapQth.lon ?? 19.0;
       const zoom = state.mapQth.lat != null ? 8 : 6;
       const map = L.map(container, { zoomControl: true, attributionControl: true }).setView([lat, lon], zoom);
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
-      }).addTo(map);
+      applyMapTileLayer(map, state.mapTileStyle);
       state.leafletLayer = L.layerGroup().addTo(map);
       state.leafletMap = map;
 
@@ -2039,11 +2068,12 @@
       mainMeta.textContent = `${active.mode_name} • ${active.width}×${active.height} • Sync ${active.quality_pct}% • ${fMhz} MHz • ${ts}`;
       mainMeta.classList.remove('hidden');
     }
-    if (dlBtn) {
-      dlBtn.href = active.png_data_url;
-      dlBtn.download = `mandarinsdr-${active.short_name || 'sstv'}-${fMhz}MHz.png`;
-      dlBtn.classList.remove('hidden');
+    if ($('btn-sstv-download')) {
+      $('btn-sstv-download').href = active.png_data_url;
+      $('btn-sstv-download').download = `mandarinsdr-${active.short_name || 'sstv'}-${fMhz}MHz.png`;
+      $('btn-sstv-download').classList.remove('hidden');
     }
+    if (typeof syncAdvancedSstvFrame === 'function') syncAdvancedSstvFrame();
 
     strip.innerHTML = state.sstvImages.map((img) => {
       const sel = img.id === active.id ? ' active' : '';
@@ -2069,6 +2099,107 @@
     return '#bf5af2';
   }
 
+  function aprsSymbolBadge(sym, proto) {
+    const code = sym && sym.length >= 2 ? sym[1] : '';
+    if (code === '#') return { glyph: '★', bg: '#2e7d32' }; // Digipeater (green star like aprs.fi)
+    if (code === '&') return { glyph: 'IG', bg: '#0277bd' }; // IGate / LoRa gateway
+    if (code === '_') return { glyph: 'WX', bg: '#00838f' }; // Weather station
+    if (code === '-') return { glyph: 'H', bg: '#5e35b1' }; // House / Base
+    if (code === '>' || code === 'k' || code === 'u') return { glyph: 'M', bg: '#d84315' }; // Mobile / Car
+    if (code === 'O') return { glyph: 'B', bg: '#c2185b' }; // Balloon
+    if (code === "'" || code === '^') return { glyph: '✈', bg: '#f57c00' }; // Aircraft
+    if (code === '[') return { glyph: 'P', bg: '#6a1b9a' }; // Pedestrian
+    if (code === 's' || code === 'Y') return { glyph: '⛵', bg: '#00695c' }; // Boat
+    if (code === 'r') return { glyph: 'R', bg: '#1565c0' }; // Repeater
+    const p = (proto || '').toUpperCase();
+    if (p === 'FT8' || p === 'FT4' || p === 'WSPR') return { glyph: 'FT', bg: '#2e7d32' };
+    if (p === 'RTTY') return { glyph: 'RT', bg: '#ef6c00' };
+    return { glyph: 'A', bg: protoColor(proto) };
+  }
+
+  function formatDateTimePl(tsMs) {
+    if (!tsMs) return '—';
+    const d = new Date(Number(tsMs));
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function linkifySafeText(raw) {
+    const esc = escapeHtml(raw || '');
+    return esc
+      .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, '<a href="mailto:$1">$1</a>');
+  }
+
+  function formatAprsTelemetryLine(tel) {
+    if (!tel || !Array.isArray(tel.channels) || !tel.channels.length) return '';
+    return tel.channels
+      .map((c) => `${c.label}: ${Number(c.value)}${c.unit ? ' ' + c.unit : ''}`)
+      .join(', ');
+  }
+
+  function buildAprsPopupHtml(s) {
+    const firstStr = formatDateTimePl(s.first_seen_ms || s.last_seen_ms);
+    const lastStr = formatDateTimePl(s.last_seen_ms);
+    const telStr = formatAprsTelemetryLine(s.telemetry);
+    const wxParts = [];
+    if (s.weather) {
+      if (s.weather.temp_c != null) wxParts.push(`${s.weather.temp_c.toFixed(1)} °C`);
+      if (s.weather.humidity_pct != null) wxParts.push(`${s.weather.humidity_pct}% RH`);
+      if (s.weather.pressure_hpa != null) wxParts.push(`${s.weather.pressure_hpa.toFixed(1)} hPa`);
+      if (s.weather.wind_ms != null) wxParts.push(`Wiatr ${s.weather.wind_ms.toFixed(1)} m/s`);
+    }
+    return `<div class="aprs-popup">
+      <div class="aprs-popup-head">
+        <strong>${escapeHtml(s.callsign)}</strong>
+        <span style="font-size:11px;opacity:0.75">${escapeHtml(s.symbol_name || s.protocol)} • ×${s.hits || 1}</span>
+      </div>
+      <div style="font-size:11px;opacity:0.75">${escapeHtml(firstStr)} — ${escapeHtml(lastStr)}</div>
+      <div>QTH: <b>${escapeHtml(s.qth_grid || '—')}</b> (${Number(s.lat).toFixed(4)}, ${Number(s.lon).toFixed(4)})</div>
+      ${s.distance_km != null ? `<div>Dystans RF: <b>${s.distance_km.toFixed(1)} km</b> • Azymut: <b>${Math.round(s.bearing_deg || 0)}° ${compassDir(s.bearing_deg)}</b></div>` : ''}
+      ${s.altitude_m != null ? `<div>Wysokość: <b>${s.altitude_m} m n.p.m.</b></div>` : ''}
+      ${s.via_path ? `<div>Ścieżka RF: <code>${escapeHtml(s.via_path)}</code></div>` : ''}
+      ${s.voltage_v != null ? `<div>Zasilanie: <b>${Number(s.voltage_v).toFixed(2)} V</b></div>` : ''}
+      ${wxParts.length ? `<div class="aprs-popup-telem">Pogoda: ${escapeHtml(wxParts.join(' • '))}</div>` : ''}
+      ${telStr ? `<div class="aprs-popup-telem">Telemetria #${s.telemetry.seq}: ${escapeHtml(telStr)}</div>` : ''}
+      ${s.comment ? `<div style="margin-top:4px">${linkifySafeText(s.comment)}</div>` : ''}
+      ${s.status_text ? `<div style="margin-top:3px;font-size:11px;opacity:0.8">Status: ${linkifySafeText(s.status_text)}</div>` : ''}
+    </div>`;
+  }
+
+  function extractHeardDigis(viaPath) {
+    if (!viaPath) return [];
+    const idx = viaPath.indexOf(' via ');
+    if (idx < 0) return [];
+    return viaPath.slice(idx + 5).split(',')
+      .map((t) => t.trim())
+      .filter((t) => t.endsWith('*'))
+      .map((t) => t.replace(/\*+$/, '').toUpperCase())
+      .filter((t) => t && !t.startsWith('WIDE') && !t.startsWith('RELAY') && !t.startsWith('TRACE'));
+  }
+
+  function focusStationOnMap(callsign, switchTab = true) {
+    const key = String(callsign || '').toUpperCase();
+    const st = (state.mapStations || []).find((x) => String(x.callsign || '').toUpperCase() === key && x.has_position !== false);
+    if (!st) return;
+    state.mapHighlightCall = key;
+    if (switchTab && state.activeView !== 'map') {
+      switchView('map');
+    }
+    ensureMapInit();
+    renderMap();
+    setTimeout(() => {
+      if (state.leafletMap) {
+        state.leafletMap.invalidateSize();
+        state.leafletMap.flyTo([st.lat, st.lon], 11, { duration: 0.65 });
+        const mk = state.mapMarkersByCall && state.mapMarkersByCall[key];
+        if (mk && typeof mk.openPopup === 'function') {
+          setTimeout(() => { try { mk.openPopup(); } catch (_) {} }, 450);
+        }
+      }
+    }, 120);
+  }
+
   function renderMap() {
     const qth = state.mapQth || {};
     const hasQth = qth.lat != null && qth.lon != null;
@@ -2080,7 +2211,11 @@
       if (qth.name) $('qth-name-input').value = qth.name;
     }
 
-    const filtered = state.mapStations.filter((s) => {
+    const positionedAll = (state.mapStations || []).filter((s) => s.has_position !== false && Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lon)));
+    const byCall = new Map();
+    for (const s of positionedAll) byCall.set(String(s.callsign || '').toUpperCase(), s);
+
+    const filtered = positionedAll.filter((s) => {
       if (state.mapFilter === 'all') return true;
       if (state.mapFilter === 'FT8') return s.protocol === 'FT8' || s.protocol === 'FT4' || s.protocol === 'WSPR';
       if (state.mapFilter === 'RTTY') return s.protocol === 'RTTY';
@@ -2100,35 +2235,34 @@
       listEl.innerHTML = filtered.map((s) => {
         const distTxt = s.distance_km != null ? `${s.distance_km.toFixed(1)} km • ${Math.round(s.bearing_deg || 0)}° ${compassDir(s.bearing_deg)}` : s.qth_grid;
         const ago = formatTimeAgo(s.last_seen_ms);
+        const hiCls = state.mapHighlightCall === String(s.callsign || '').toUpperCase() ? ' is-selected' : '';
         return `
-          <div class="scan-row map-st-row" data-lat="${s.lat}" data-lon="${s.lon}" style="cursor:pointer">
+          <div class="scan-row map-st-row${hiCls}" data-call="${escapeHtml(s.callsign)}" data-lat="${s.lat}" data-lon="${s.lon}" style="cursor:pointer">
             <div class="scan-info">
-              <div><span class="scan-freq">${escapeHtml(s.callsign)}</span> <span class="pill" style="color:${protoColor(s.protocol)}">${escapeHtml(s.protocol)}</span></div>
+              <div><span class="scan-freq">${escapeHtml(s.callsign)}</span> <span class="pill" style="color:${protoColor(s.protocol)}">${escapeHtml(s.symbol_name || s.protocol)}</span> <span class="mode-desc tnum">×${s.hits || 1}</span></div>
               <div class="scan-sub">${escapeHtml(distTxt)} • ${escapeHtml(s.qth_grid)} • ${(s.freq_hz / 1e6).toFixed(3)} MHz</div>
               ${s.via_path ? `<div class="tool-hint">Trasa: ${escapeHtml(s.via_path)} • ${ago}</div>` : `<div class="tool-hint">${escapeHtml(s.comment || '')} • ${ago}</div>`}
             </div>
           </div>`;
       }).join('');
       listEl.querySelectorAll('.map-st-row').forEach((row) => {
-        row.onclick = () => {
-          if (state.leafletMap) {
-            state.leafletMap.flyTo([Number(row.dataset.lat), Number(row.dataset.lon)], 10, { duration: 0.6 });
-          }
-        };
+        row.onclick = () => focusStationOnMap(row.dataset.call, false);
       });
     }
 
-    // Render Leaflet layers
+    // Render APRS.fi-style Leaflet layers
+    state.mapMarkersByCall = {};
     if (state.leafletMap && state.leafletLayer) {
       state.leafletLayer.clearLayers();
       if (hasQth) {
         for (const rKm of [25, 50, 100, 250]) {
           L.circle([qth.lat, qth.lon], {
             radius: rKm * 1000,
-            color: 'rgba(10, 132, 255, 0.42)',
-            weight: 1.25,
+            color: 'rgba(10, 132, 255, 0.34)',
+            weight: 1.15,
             dashArray: '5 6',
             fill: false,
+            interactive: false,
           }).addTo(state.leafletLayer);
         }
         const qthIcon = L.divIcon({
@@ -2137,40 +2271,87 @@
           iconSize: [34, 34],
           iconAnchor: [17, 17],
         });
-        L.marker([qth.lat, qth.lon], { icon: qthIcon })
-          .bindPopup(`<strong>${escapeHtml(qth.name || 'MandarinSDR QTH')}</strong><br/>Lokator: ${escapeHtml(qth.grid || '')}<br/>${qth.lat.toFixed(4)}, ${qth.lon.toFixed(4)}`)
+        L.marker([qth.lat, qth.lon], { icon: qthIcon, zIndexOffset: 900 })
+          .bindPopup(`<strong>${escapeHtml(qth.name || 'MandarinSDR QTH')}</strong><br/>Odbiornik SDR • Lokator: ${escapeHtml(qth.grid || '')}<br/>${qth.lat.toFixed(4)}, ${qth.lon.toFixed(4)}`)
           .addTo(state.leafletLayer);
       }
 
       for (const s of filtered) {
-        const col = protoColor(s.protocol);
-        if (hasQth) {
-          L.polyline([[qth.lat, qth.lon], [s.lat, s.lon]], {
-            color: col, weight: 2.5, opacity: 0.85, dashArray: '6 5',
+        const callKey = String(s.callsign || '').toUpperCase();
+        const isHi = state.mapHighlightCall === callKey;
+        const col = isHi ? '#ff8c00' : protoColor(s.protocol);
+
+        // 1. Moving station track breadcrumb trail (aprs.fi style)
+        if (Array.isArray(s.track) && s.track.length >= 2) {
+          L.polyline(s.track, {
+            color: col,
+            weight: isHi ? 3.5 : 2.2,
+            opacity: 0.9,
           }).addTo(state.leafletLayer);
+        }
+
+        // 2. RF Propagation / Signal Path Lines (Station -> Digipeater -> QTH or Direct Station -> QTH)
+        if (state.mapShowRfLines && hasQth) {
+          const digiCalls = extractHeardDigis(s.via_path);
+          const resolvedDigis = digiCalls.map((dc) => byCall.get(dc)).filter(Boolean);
+          if (resolvedDigis.length) {
+            // Multi-hop RF path: Station -> Digi(s) -> Receiver QTH
+            const pts = [[s.lat, s.lon], ...resolvedDigis.map((d) => [d.lat, d.lon]), [qth.lat, qth.lon]];
+            L.polyline(pts, {
+              color: isHi ? '#ff8c00' : '#ff9f0a',
+              weight: isHi ? 3.5 : 2.3,
+              opacity: isHi ? 0.96 : 0.8,
+              dashArray: '8 5',
+            })
+              .bindTooltip(`Tor RF: ${s.callsign} → ${resolvedDigis.map((d) => d.callsign).join(' → ')} → QTH`, { sticky: true })
+              .addTo(state.leafletLayer);
+          } else {
+            // Direct RF line: Station -> Receiver QTH
+            L.polyline([[qth.lat, qth.lon], [s.lat, s.lon]], {
+              color: col,
+              weight: isHi ? 3.6 : 2.2,
+              opacity: isHi ? 0.98 : 0.78,
+              dashArray: isHi ? null : '6 5',
+            })
+              .bindTooltip(
+                `${s.callsign} → QTH${s.distance_km != null ? ` (${s.distance_km.toFixed(1)} km • ${Math.round(s.bearing_deg || 0)}° ${compassDir(s.bearing_deg)})` : ''}`,
+                { sticky: true }
+              )
+              .addTo(state.leafletLayer);
+          }
+
           if (s.distance_km != null && s.distance_km >= 0.5) {
             const midLat = (qth.lat + s.lat) / 2;
             const midLon = (qth.lon + s.lon) / 2;
             const dIcon = L.divIcon({
               className: '',
               html: `<span class="map-dist-badge">${s.distance_km.toFixed(1)} km</span>`,
-              iconSize: [60, 18],
-              iconAnchor: [30, 9],
+              iconSize: [64, 18],
+              iconAnchor: [32, 9],
             });
             L.marker([midLat, midLon], { icon: dIcon, interactive: false }).addTo(state.leafletLayer);
           }
         }
-        const popup = `
-          <strong>${escapeHtml(s.callsign)}</strong> (${escapeHtml(s.protocol)})<br/>
-          QTH: ${escapeHtml(s.qth_grid)} (${s.lat.toFixed(4)}, ${s.lon.toFixed(4)})<br/>
-          ${s.distance_km != null ? `Dystans: <b>${s.distance_km.toFixed(1)} km</b> • Azymut: <b>${Math.round(s.bearing_deg || 0)}° ${compassDir(s.bearing_deg)}</b><br/>` : ''}
-          ${s.altitude_m != null ? `Wysokość: ${s.altitude_m} m<br/>` : ''}
-          ${s.via_path ? `Ścieżka: ${escapeHtml(s.via_path)}<br/>` : ''}
-          ${s.comment ? escapeHtml(s.comment) : ''}
-        `;
-        L.circleMarker([s.lat, s.lon], {
-          radius: 7.5, color: '#141416', weight: 2, fillColor: col, fillOpacity: 0.95,
-        }).bindPopup(popup).addTo(state.leafletLayer);
+
+        // 3. APRS.fi-style Symbol Marker + Permanent Callsign Tag
+        const sym = aprsSymbolBadge(s.symbol, s.protocol);
+        const labelHtml = state.mapShowLabels
+          ? `<span class="aprs-pin-label${isHi ? ' is-highlighted' : ''}">${escapeHtml(s.callsign)}</span>`
+          : '';
+        const pinIcon = L.divIcon({
+          className: '',
+          html: `<div class="aprs-map-pin"><span class="aprs-pin-dot" style="background:${isHi ? '#ff8c00' : sym.bg}">${escapeHtml(sym.glyph)}</span>${labelHtml}</div>`,
+          iconSize: [22, 22],
+          iconAnchor: [0, 0],
+        });
+        const marker = L.marker([s.lat, s.lon], {
+          icon: pinIcon,
+          zIndexOffset: isHi ? 850 : 200,
+        })
+          .bindPopup(buildAprsPopupHtml(s), { maxWidth: 330 })
+          .addTo(state.leafletLayer);
+        marker.on('click', () => { state.mapHighlightCall = callKey; });
+        state.mapMarkersByCall[callKey] = marker;
       }
     } else {
       renderFallbackMap(filtered);
@@ -2666,6 +2847,7 @@
     if (btn) btn.classList.toggle('active', active);
     if (mBtn) mBtn.classList.toggle('active', active);
     if (mIc) mIc.innerHTML = active ? '<use href="#i-stop"/>' : '<use href="#i-play"/>';
+    if (typeof syncAdvancedMediaAudioBtn === 'function') syncAdvancedMediaAudioBtn();
   }
 
   function initScriptFallbackAudio(ctx) {
@@ -3393,6 +3575,115 @@
     return `${Math.floor(min / 60)} h temu`;
   }
 
+  function updateAprsStationBar() {
+    const bar = $('aprs-station-bar');
+    if (!bar) return;
+    const f = state.tuneFreqHz;
+    const inAprs = (f >= 144_750_000 && f <= 144_850_000)
+      || (f >= 432_450_000 && f <= 432_550_000)
+      || (f >= 433_750_000 && f <= 433_800_000);
+    const show = state.mode === 'aprs' || inAprs;
+    bar.classList.toggle('hidden', !show);
+    if (show) renderAprsStations();
+  }
+
+  function renderAprsStations() {
+    const grid = $('aprs-station-grid');
+    if (!grid) return;
+    const list = (state.mapStations || [])
+      .filter((s) => String(s.protocol || '').toUpperCase() === 'APRS')
+      .sort((a, b) => (b.last_seen_ms || 0) - (a.last_seen_ms || 0));
+
+    if ($('aprs-count-pill')) {
+      const n = list.length;
+      const word = n === 1 ? 'stacja' : (n >= 2 && n <= 4 ? 'stacje' : 'stacji');
+      $('aprs-count-pill').textContent = `${n} ${word}`;
+    }
+    if (!list.length) {
+      grid.innerHTML = '<div class="td-placeholder">Oczekiwanie na ramki APRS (144.800 MHz, 1200 baud AFSK) — każda stacja z lokalizacją, telemetrią i pogodą pojawi się tu jako karta z przyciskiem „Pokaż na mapie”…</div>';
+      return;
+    }
+
+    const now = Date.now();
+    grid.innerHTML = list.slice(0, 48).map((s) => {
+      const fresh = s.last_seen_ms && (now - Number(s.last_seen_ms)) < 20_000;
+      const sym = aprsSymbolBadge(s.symbol, s.protocol);
+      const firstStr = formatDateTimePl(s.first_seen_ms || s.last_seen_ms);
+      const lastStr = formatDateTimePl(s.last_seen_ms);
+      const hasPos = s.has_position !== false && Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lon));
+      const distBadge = hasPos && s.distance_km != null
+        ? `<span class="aprs-dist-chip tnum">${s.distance_km.toFixed(1)} km • ${Math.round(s.bearing_deg || 0)}° ${compassDir(s.bearing_deg)}</span>`
+        : '';
+      const locText = hasPos
+        ? `<span class="tnum">${escapeHtml(s.qth_grid || '')} (${Number(s.lat).toFixed(4)}, ${Number(s.lon).toFixed(4)})${s.altitude_m != null ? ` • ${s.altitude_m} m` : ''}</span>`
+        : '<span class="mode-desc">Oczekiwanie na ramkę pozycji GPS</span>';
+      const viaBadge = s.via_path
+        ? `<span class="aprs-via-chip" title="Ścieżka digipeaterów">${escapeHtml(s.via_path)}</span>`
+        : '';
+
+      const wxChips = [];
+      if (s.weather) {
+        if (s.weather.temp_c != null) wxChips.push(`<span class="aprs-wx-chip tnum">${s.weather.temp_c.toFixed(1)} °C</span>`);
+        if (s.weather.humidity_pct != null) wxChips.push(`<span class="aprs-wx-chip tnum">${s.weather.humidity_pct}% RH</span>`);
+        if (s.weather.pressure_hpa != null) wxChips.push(`<span class="aprs-wx-chip tnum">${s.weather.pressure_hpa.toFixed(1)} hPa</span>`);
+        if (s.weather.wind_ms != null) wxChips.push(`<span class="aprs-wx-chip tnum">Wiatr ${s.weather.wind_ms.toFixed(1)} m/s</span>`);
+        if (s.weather.rain_1h_mm != null && s.weather.rain_1h_mm > 0) wxChips.push(`<span class="aprs-wx-chip tnum">Deszcz ${s.weather.rain_1h_mm.toFixed(1)} mm</span>`);
+      }
+      if (s.voltage_v != null) {
+        wxChips.push(`<span class="aprs-batt-chip tnum">Batt ${Number(s.voltage_v).toFixed(2)} V</span>`);
+      }
+
+      let telemHtml = '';
+      if (s.telemetry && Array.isArray(s.telemetry.channels) && s.telemetry.channels.length) {
+        const tChips = s.telemetry.channels.map((c) => (
+          `<span class="aprs-telem-chip"><b>${escapeHtml(c.label)}:</b> ${escapeHtml(String(c.value))}${c.unit ? ' ' + escapeHtml(c.unit) : ''}</span>`
+        )).join('');
+        telemHtml = `<div class="aprs-telem-box">
+          <div class="aprs-telem-head">
+            <span>Telemetria #${escapeHtml(String(s.telemetry.seq ?? 0))} (${escapeHtml(formatDateTimePl(s.telemetry.timestamp_ms || s.last_seen_ms))})</span>
+            ${s.telemetry.bits ? `<span class="tnum">BITS ${escapeHtml(s.telemetry.bits)}</span>` : ''}
+          </div>
+          <div class="aprs-chips-row">${tChips}</div>
+        </div>`;
+      }
+
+      const mapBtn = hasPos
+        ? `<button type="button" class="btn btn-sm btn-primary btn-aprs-show-map" data-call="${escapeHtml(s.callsign)}"><svg class="ico"><use href="#i-pin"/></svg> Pokaż na mapie</button>`
+        : '';
+
+      return `<div class="aprs-card ${fresh ? 'is-fresh' : ''}">
+        <div class="aprs-card-head">
+          <div class="aprs-call-wrap">
+            <span class="aprs-sym-badge" style="background:${sym.bg}33;border-color:${sym.bg};color:#fff">${escapeHtml(sym.glyph)}</span>
+            <span class="aprs-call">${escapeHtml(s.callsign)}</span>
+            <span class="aprs-type-pill">${escapeHtml(s.symbol_name || 'APRS')}</span>
+          </div>
+          <span class="pill tnum">×${s.hits || 1}</span>
+        </div>
+        <div class="aprs-time-range tnum">
+          <span>${escapeHtml(firstStr)} — ${escapeHtml(lastStr)}</span>
+          <span>${escapeHtml(formatRelativeAgePl(s.last_seen_ms))}</span>
+        </div>
+        <div class="aprs-loc-row">${distBadge}${locText}${viaBadge}</div>
+        ${wxChips.length ? `<div class="aprs-chips-row">${wxChips.join('')}</div>` : ''}
+        ${telemHtml}
+        ${s.comment ? `<div class="aprs-comment">${linkifySafeText(s.comment)}</div>` : ''}
+        ${s.status_text ? `<div class="aprs-status-line">${linkifySafeText(s.status_text)}</div>` : ''}
+        <div class="aprs-card-foot">
+          <span class="mode-desc tnum">${((s.freq_hz || 144_800_000) / 1e6).toFixed(3)} MHz</span>
+          <div class="aprs-foot-actions">
+            ${mapBtn}
+            <a class="btn btn-sm" href="https://aprs.fi/#!call=${encodeURIComponent(s.callsign)}" target="_blank" rel="noopener noreferrer" title="Otwórz stację na aprs.fi">aprs.fi</a>
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+
+    grid.querySelectorAll('.btn-aprs-show-map').forEach((btn) => {
+      btn.onclick = () => focusStationOnMap(btn.dataset.call, true);
+    });
+  }
+
   function updateIsm433SensorBar() {
     const bar = $('ism433-sensor-bar');
     if (!bar) return;
@@ -3405,10 +3696,18 @@
 
   function upsertIsm433Sensor(sensor) {
     if (!sensor || !sensor.key) return;
-    const idx = state.ism433Sensors.findIndex((x) => x.key === sensor.key);
-    if (idx >= 0) state.ism433Sensors.splice(idx, 1);
-    state.ism433Sensors.unshift(sensor);
-    if (state.ism433Sensors.length > 48) state.ism433Sensors.length = 48;
+    const sid = String(sensor.sensor_id || '').toUpperCase();
+    const idx = state.ism433Sensors.findIndex((x) => (
+      x.key === sensor.key
+      || (x.channel != null && sensor.channel != null && x.channel === sensor.channel && String(x.sensor_id || '').toUpperCase() === sid)
+    ));
+    if (idx >= 0) {
+      // Update existing card in place (preserving grid position or bubbling refreshed card cleanly)
+      state.ism433Sensors[idx] = { ...state.ism433Sensors[idx], ...sensor };
+    } else {
+      state.ism433Sensors.unshift(sensor);
+      if (state.ism433Sensors.length > 48) state.ism433Sensors.length = 48;
+    }
     renderIsm433Sensors();
   }
 
@@ -4268,14 +4567,20 @@
             if (svc) { svc.has_mot_icon = true; svc.icon_url = msg.icon_url; renderDabEnsemble(ens); }
           }
         } else if (msg.type === 'map_fix' && msg.fix) {
-          const idx = state.mapStations.findIndex((x) => x.callsign === msg.fix.callsign);
+          const idx = state.mapStations.findIndex((x) => String(x.callsign || '').toUpperCase() === String(msg.fix.callsign || '').toUpperCase());
           if (idx >= 0) state.mapStations[idx] = msg.fix;
           else state.mapStations.unshift(msg.fix);
           if (state.activeView === 'map') renderMap();
+          if ($('aprs-station-bar') && !$('aprs-station-bar').classList.contains('hidden')) {
+            renderAprsStations();
+          }
         } else if (msg.type === 'map_state') {
           if (msg.qth) state.mapQth = msg.qth;
           if (msg.stations) state.mapStations = msg.stations;
           if (state.activeView === 'map') renderMap();
+          if ($('aprs-station-bar') && !$('aprs-station-bar').classList.contains('hidden')) {
+            renderAprsStations();
+          }
         } else if (msg.type === 'sstv_status' && msg.status) {
           handleSstvStatus(msg.status);
         } else if (msg.type === 'sstv_image' && msg.image) {
@@ -4776,11 +5081,31 @@
     };
   }
   if ($('btn-mob-open-stations')) $('btn-mob-open-stations').onclick = () => switchView('stations');
+  function setMobileDeckOpen(open) {
+    const deck = $('sdr-control-deck');
+    if (!deck) return;
+    deck.classList.toggle('mob-deck-open', !!open);
+    document.body.classList.toggle('mob-deck-locked', !!open && window.innerWidth <= 820);
+    if ($('mob-deck-chev')) $('mob-deck-chev').style.transform = open ? 'rotate(180deg)' : '';
+    if (open) deck.scrollTop = 0;
+  }
   $('btn-mob-toggle-deck').onclick = () => {
     const deck = $('sdr-control-deck');
-    const open = deck.classList.toggle('mob-deck-open');
-    $('mob-deck-chev').style.transform = open ? 'rotate(180deg)' : '';
+    setMobileDeckOpen(!(deck && deck.classList.contains('mob-deck-open')));
   };
+  if ($('btn-mob-close-deck')) {
+    $('btn-mob-close-deck').onclick = () => setMobileDeckOpen(false);
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('sdr-control-deck') && $('sdr-control-deck').classList.contains('mob-deck-open')) {
+      setMobileDeckOpen(false);
+    }
+  });
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 820 && document.body.classList.contains('mob-deck-locked')) {
+      document.body.classList.remove('mob-deck-locked');
+    }
+  });
 
   // Mobile Stations screen segmented tabs (FM | DAB+ | Saved)
   document.querySelectorAll('#mob-stations-seg .ios-seg-btn').forEach((b) => {
@@ -4860,10 +5185,37 @@
     state.ism433Sensors = [];
     renderIsm433Sensors();
   };
+  if ($('btn-aprs-tune-eu')) $('btn-aprs-tune-eu').onclick = () => {
+    setTuneFreq(144_800_000, true);
+    selectMode('aprs', { autoTune: false });
+  };
+  if ($('btn-aprs-open-map')) $('btn-aprs-open-map').onclick = () => {
+    state.mapFilter = 'APRS';
+    if ($('map-proto-filter')) $('map-proto-filter').value = 'APRS';
+    switchView('map');
+    ensureMapInit();
+    renderMap();
+  };
+  if ($('ctl-map-rf-lines')) $('ctl-map-rf-lines').onchange = (e) => {
+    state.mapShowRfLines = !!e.target.checked;
+    renderMap();
+  };
+  if ($('ctl-map-labels')) $('ctl-map-labels').onchange = (e) => {
+    state.mapShowLabels = !!e.target.checked;
+    renderMap();
+  };
+  if ($('map-tile-style')) $('map-tile-style').onchange = (e) => {
+    state.mapTileStyle = e.target.value || 'osm';
+    if (state.leafletMap) applyMapTileLayer(state.leafletMap, state.mapTileStyle);
+  };
   setInterval(() => {
     const bar = $('ism433-sensor-bar');
     if (bar && !bar.classList.contains('hidden') && state.ism433Sensors && state.ism433Sensors.length) {
       renderIsm433Sensors();
+    }
+    const aprsBar = $('aprs-station-bar');
+    if (aprsBar && !aprsBar.classList.contains('hidden') && state.mapStations && state.mapStations.length) {
+      renderAprsStations();
     }
   }, 10_000);
   $('btn-map-center').onclick = () => {
@@ -7096,6 +7448,161 @@
     });
   }
 
+  function formatAdvBw(hz) {
+    const v = Math.abs(Number(hz) || 0);
+    if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(v % 1_000_000 === 0 ? 0 : 1)} MHz`;
+    if (v >= 1_000) return `${(v / 1_000).toFixed(v % 1_000 === 0 ? 0 : 1)} kHz`;
+    return `${Math.round(v)} Hz`;
+  }
+
+  function isAdvMediaFeature(f) {
+    if (!f) return false;
+    // Show the live Video/Image + Audio monitor for modes that actually produce images/video within RTL-SDR bandwidth
+    // (SSTV, NOAA APT, WEFAX, Analog TV B&W + audio, FPV, Feld-Hell, Meteor/Low-rate Sat).
+    // Wideband digital TV (DVB-T2 8 MHz, ATSC 6 MHz, DVB-S2 20 MHz) exceeds RTL-SDR's 2.56 MHz limit and shows
+    // the hardware limit notice + OFDM spectrum/pilot analyzer instead of an empty video screen.
+    if (f.category_id === 'tv' && f.visual_kind !== 'image') return false;
+    return f.visual_kind === 'image'
+      || f.category_id === 'sat_wx_low'
+      || f.id === 'hi_sstv'
+      || f.id === 'hi_hamdrm'
+      || f.id === 'mar_wefax'
+      || f.id === 'hft_feldhell';
+  }
+
+  function syncAdvancedMediaAudioBtn() {
+    const lbl = $('adv-media-audio-lbl');
+    const btn = $('btn-adv-media-audio');
+    if (lbl) lbl.textContent = state.audioActive ? 'Wycisz / Zatrzymaj dźwięk' : 'Włącz dźwięk';
+    if (btn) btn.classList.toggle('btn-primary', !state.audioActive);
+  }
+
+  function clearAdvancedMediaCanvas(hintText) {
+    const cvs = $('adv-media-canvas');
+    const img = $('adv-media-img');
+    const ov = $('adv-media-overlay');
+    const ovTxt = $('adv-media-overlay-text');
+    if (img) img.classList.add('hidden');
+    if (cvs) {
+      cvs.classList.remove('hidden');
+      const ctx = cvs.getContext('2d');
+      ctx.fillStyle = '#06080c';
+      ctx.fillRect(0, 0, cvs.width, cvs.height);
+      // Subtle TV test-card grid lines
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      ctx.lineWidth = 1;
+      for (let x = 0; x <= cvs.width; x += 64) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, cvs.height); ctx.stroke();
+      }
+      for (let y = 0; y <= cvs.height; y += 45) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cvs.width, y); ctx.stroke();
+      }
+    }
+    if (ov) ov.classList.remove('hidden');
+    if (ovTxt && hintText) ovTxt.textContent = hintText;
+  }
+
+  function syncAdvancedSstvFrame() {
+    if (state.advActiveFeatureId !== 'hi_sstv') return;
+    const active = state.sstvImages.find((x) => x.id === state.sstvActiveId) || state.sstvImages[0] || null;
+    const cvs = $('adv-media-canvas');
+    const img = $('adv-media-img');
+    const ov = $('adv-media-overlay');
+    const syncPill = $('adv-media-sync-pill');
+    if (!active) {
+      clearAdvancedMediaCanvas('Oczekiwanie na nagłówek SSTV VIS (14.230 MHz HF USB lub 145.800 MHz ISS NFM)…');
+      if (syncPill) syncPill.textContent = 'Nasłuch VIS…';
+      return;
+    }
+    if (cvs) cvs.classList.add('hidden');
+    if (img) {
+      img.src = active.png_data_url;
+      img.classList.remove('hidden');
+    }
+    if (ov) ov.classList.add('hidden');
+    if (syncPill) syncPill.textContent = `${active.mode_name} • ${active.width}×${active.height} px • Sync ${active.quality_pct}%`;
+    if ($('adv-media-info')) {
+      $('adv-media-info').textContent = `SSTV ${active.mode_name} • ${((active.freq_hz || 0) / 1e6).toFixed(3)} MHz`;
+    }
+  }
+
+  function setupAdvancedMediaFrame(f) {
+    const box = $('adv-media-box');
+    const hwBanner = $('adv-hw-banner');
+    if (hwBanner) {
+      if (f && f.hw_limit_note) {
+        const bwTxt = f.native_bw_hz ? ` • Pasmo standardu: ${formatAdvBw(f.native_bw_hz)}` : '';
+        hwBanner.innerHTML = `<strong>Uwaga sprzętowa RTL-SDR${escapeHtml(bwTxt)}:</strong> <span>${escapeHtml(f.hw_limit_note)}</span>`;
+        hwBanner.classList.remove('hidden');
+      } else {
+        hwBanner.classList.add('hidden');
+      }
+    }
+    if (!box) return;
+    const show = isAdvMediaFeature(f);
+    box.classList.toggle('hidden', !show);
+    if (!show) return;
+
+    const stdPill = $('adv-media-std-pill');
+    const titleEl = $('adv-media-title');
+    const syncPill = $('adv-media-sync-pill');
+    const quick = $('adv-media-quick-btns');
+    const infoEl = $('adv-media-info');
+    if (stdPill) stdPill.textContent = f.category_id === 'tv' ? 'TV / WIDEO' : (f.id === 'hi_sstv' ? 'SSTV' : 'OBRAZ RF');
+    if (titleEl) titleEl.textContent = `Monitor obrazu i dźwięku — ${f.name}`;
+    if (syncPill) syncPill.textContent = 'Oczekiwanie na sygnał…';
+    if (infoEl) infoEl.textContent = `Kanał: ${formatAdvBw(f.native_bw_hz || Math.abs(f.high_cut_hz - f.low_cut_hz))} • Tryb: ${String(f.default_mode || '').toUpperCase()}`;
+    syncAdvancedMediaAudioBtn();
+
+    if (quick) {
+      let html = '';
+      if (f.id === 'hi_sstv') {
+        html = '<button type="button" class="btn btn-sm" data-media-act="sstv_20m">14.230 MHz HF (USB)</button>'
+          + '<button type="button" class="btn btn-sm" data-media-act="sstv_iss">145.800 MHz ISS (NFM)</button>';
+      } else if (f.id === 'tv_analog' || f.id === 'tv_auto') {
+        html = '<button type="button" class="btn btn-sm" data-media-act="tv_snd_dk" title="Przesuń na nośną fonii PAL-D/K (+6.5 MHz WFM)">Fonia PAL-D/K (+6.5M)</button>'
+          + '<button type="button" class="btn btn-sm" data-media-act="tv_snd_bg" title="Przesuń na nośną fonii PAL-B/G (+5.5 MHz WFM)">Fonia PAL-B/G (+5.5M)</button>'
+          + '<button type="button" class="btn btn-sm" data-media-act="tv_snd_ntsc" title="Przesuń na nośną fonii NTSC (+4.5 MHz WFM)">Fonia NTSC (+4.5M)</button>'
+          + '<button type="button" class="btn btn-sm" data-media-act="tv_vid" title="Wróć na częstotliwość wizji">Wizja</button>';
+      } else if (f.id === 'sl_noaa_apt') {
+        html = '<button type="button" class="btn btn-sm" data-media-act="noaa15">NOAA-15 (137.620)</button>'
+          + '<button type="button" class="btn btn-sm" data-media-act="noaa18">NOAA-18 (137.9125)</button>'
+          + '<button type="button" class="btn btn-sm" data-media-act="noaa19">NOAA-19 (137.100)</button>';
+      } else if (f.id === 'mar_wefax') {
+        html = '<button type="button" class="btn btn-sm" data-media-act="wefax_3855">DDH47 3.855 MHz</button>'
+          + '<button type="button" class="btn btn-sm" data-media-act="wefax_7880">DDH47 7.880 MHz</button>'
+          + '<button type="button" class="btn btn-sm" data-media-act="wefax_13882">DDH47 13.8825 MHz</button>';
+      }
+      quick.innerHTML = html;
+      quick.querySelectorAll('[data-media-act]').forEach((b) => {
+        b.onclick = () => {
+          const act = b.dataset.mediaAct;
+          if (act === 'sstv_20m') { selectMode('sstv'); setTuneFreq(14_230_000, true); }
+          else if (act === 'sstv_iss') { setTuneFreq(145_800_000, true); selectMode('sstv'); }
+          else if (act === 'tv_snd_dk') { state.advTvBaseFreq = state.advTvBaseFreq || state.tuneFreqHz; setTuneFreq(state.advTvBaseFreq + 6_500_000, true); selectMode('wfm', { autoTune: false }); }
+          else if (act === 'tv_snd_bg') { state.advTvBaseFreq = state.advTvBaseFreq || state.tuneFreqHz; setTuneFreq(state.advTvBaseFreq + 5_500_000, true); selectMode('wfm', { autoTune: false }); }
+          else if (act === 'tv_snd_ntsc') { state.advTvBaseFreq = state.advTvBaseFreq || state.tuneFreqHz; setTuneFreq(state.advTvBaseFreq + 4_500_000, true); selectMode('wfm', { autoTune: false }); }
+          else if (act === 'tv_vid') { if (state.advTvBaseFreq) setTuneFreq(state.advTvBaseFreq, true); selectMode('am', { autoTune: false }); }
+          else if (act === 'noaa15') { setTuneFreq(137_620_000, true); selectMode('fm', { autoTune: false }); }
+          else if (act === 'noaa18') { setTuneFreq(137_912_500, true); selectMode('fm', { autoTune: false }); }
+          else if (act === 'noaa19') { setTuneFreq(137_100_000, true); selectMode('fm', { autoTune: false }); }
+          else if (act === 'wefax_3855') { setTuneFreq(3_855_000, true); selectMode('usb', { autoTune: false }); }
+          else if (act === 'wefax_7880') { setTuneFreq(7_880_000, true); selectMode('usb', { autoTune: false }); }
+          else if (act === 'wefax_13882') { setTuneFreq(13_882_500, true); selectMode('usb', { autoTune: false }); }
+        };
+      });
+    }
+
+    state.advTvBaseFreq = f.default_freq_hz;
+    if (f.id === 'hi_sstv') {
+      syncAdvancedSstvFrame();
+    } else if (f.category_id === 'tv' && f.visual_kind !== 'image') {
+      clearAdvancedMediaCanvas(`${f.name} — podgląd widma/pilotów (${formatAdvBw(f.native_bw_hz)}). Włącz dźwięk lub sprawdź metryki OFDM poniżej.`);
+    } else {
+      clearAdvancedMediaCanvas(`Oczekiwanie na linie obrazu (${f.name})…`);
+    }
+  }
+
   function renderAdvancedFeatureList() {
     const el = $('adv-feat-list');
     if (!el) return;
@@ -7115,16 +7622,23 @@
       const isAct = state.advActiveFeatureId === f.id;
       const codec = f.codec_id ? state.advCodecs.find((c) => c.id === f.codec_id) : null;
       const badge = codec
-        ? (codec.installed ? 'DSP + Koder OK' : `DSP + ${codec.binary}`)
+        ? (codec.installed ? `DSP + ${codec.binary} ✓` : `DSP + ${codec.binary}`)
         : 'Rust DSP';
+      const badgeTip = codec
+        ? (codec.installed
+            ? `Wbudowany Rust DSP + zainstalowany koder ${codec.binary}`
+            : `Wbudowany Rust DSP działa od razu; opcjonalny zewnętrzny koder ${codec.binary} można doinstalować w „Kodery Plug & Play”.`)
+        : '100% wbudowany silnik Rust DSP (bez zewnętrznych programów)';
+      const bwStr = formatAdvBw(f.native_bw_hz || Math.abs((f.high_cut_hz || 0) - (f.low_cut_hz || 0)));
+      const bwWarn = f.hw_limit_note ? ' ⚠' : '';
       const delBtn = f.is_custom_user ? `<span class="adv-del-custom" data-del-id="${escapeHtml(f.id)}" title="Usuń własny tryb" style="color:#ff6961;margin-left:6px">✕</span>` : '';
       return `<button type="button" class="adv-feat-item ${isAct ? 'active' : ''}" data-fid="${escapeHtml(f.id)}">
         <div class="adv-feat-top">
           <span class="adv-feat-name">${escapeHtml(f.name)}</span>
-          <span style="font-size:10px;color:${codec && !codec.installed ? 'var(--polsat-gold)' : '#7ae596'}">${escapeHtml(badge)}${delBtn}</span>
+          <span title="${escapeHtml(badgeTip)}" style="font-size:10px;color:${codec && !codec.installed ? 'var(--polsat-gold)' : '#7ae596'}">${escapeHtml(badge)}${delBtn}</span>
         </div>
         <div class="adv-feat-meta tnum">
-          <span>${escapeHtml(f.category_name)}</span>
+          <span>${escapeHtml(f.category_name)} • BW ${escapeHtml(bwStr)}${bwWarn}</span>
           <span>${escapeHtml(formatFreqDisplayExact(f.default_freq_hz))}</span>
         </div>
       </button>`;
@@ -7178,6 +7692,7 @@
     if ($('adv-act-status')) $('adv-act-status').textContent = 'Uruchamianie silnika DSP…';
     if ($('adv-metrics-grid')) $('adv-metrics-grid').innerHTML = '';
     if ($('adv-visual-wrap')) $('adv-visual-wrap').classList.toggle('hidden', !f.has_visual);
+    setupAdvancedMediaFrame(f);
     renderAdvancedFrames();
     renderAdvancedParams(f, params);
     updateActiveFeatureCodecBadge();
@@ -7445,6 +7960,31 @@
       octx.putImageData(imgData, 0, 0);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(off, 0, 0, w, h);
+
+      // Mirror live scanline / raster image into the large TV/Image Monitor Frame!
+      const mBox = $('adv-media-box');
+      const mCvs = $('adv-media-canvas');
+      const mImg = $('adv-media-img');
+      if (mBox && !mBox.classList.contains('hidden') && mCvs) {
+        if (mImg) mImg.classList.add('hidden');
+        mCvs.classList.remove('hidden');
+        const mctx = mCvs.getContext('2d');
+        mctx.imageSmoothingEnabled = false;
+        mctx.drawImage(off, 0, 0, mCvs.width, mCvs.height);
+        if ($('adv-media-overlay')) $('adv-media-overlay').classList.add('hidden');
+        if ($('adv-media-sync-pill')) $('adv-media-sync-pill').textContent = `LIVE • ${iw}×${ih} px`;
+      }
+    }
+
+    // Also mirror live OFDM/TV spectrum into the Monitor Frame for Digital TV (DVB-T2/ATSC/ISDB-T)
+    if (vis.kind === 'spectrum' || vis.kind === 'constellation') {
+      const mBox = $('adv-media-box');
+      const mCvs = $('adv-media-canvas');
+      if (mBox && !mBox.classList.contains('hidden') && mCvs && state.advActiveFeatureId !== 'hi_sstv') {
+        const mctx = mCvs.getContext('2d');
+        mctx.drawImage(canvas, 0, 0, mCvs.width, mCvs.height);
+        if ($('adv-media-sync-pill')) $('adv-media-sync-pill').textContent = vis.title || 'LIVE RF';
+      }
     }
   }
 
@@ -7530,6 +8070,31 @@
     setTimeout(() => sendAdvancedConfig(f.id, getFeatureParams(f)), 60);
   };
   if ($('btn-adv-stop')) $('btn-adv-stop').onclick = deactivateAdvancedFeature;
+  if ($('btn-adv-media-audio')) $('btn-adv-media-audio').onclick = () => {
+    toggleAudio();
+    setTimeout(syncAdvancedMediaAudioBtn, 150);
+  };
+  if ($('btn-adv-media-clear')) $('btn-adv-media-clear').onclick = () => {
+    clearAdvancedMediaCanvas('Wyczyszczono bufor obrazu — oczekiwanie na kolejne linie/klatki…');
+  };
+  if ($('btn-adv-media-save')) $('btn-adv-media-save').onclick = () => {
+    const img = $('adv-media-img');
+    const cvs = $('adv-media-canvas');
+    let dataUrl = null;
+    if (img && !img.classList.contains('hidden') && img.src) dataUrl = img.src;
+    else if (cvs) dataUrl = cvs.toDataURL('image/png');
+    if (!dataUrl) return;
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `mandarinsdr-${state.advActiveFeatureId || 'video'}-${Date.now()}.png`;
+    a.click();
+  };
+  if ($('btn-adv-media-fs')) $('btn-adv-media-fs').onclick = () => {
+    const vp = $('adv-media-viewport');
+    if (!vp) return;
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else if (vp.requestFullscreen) vp.requestFullscreen().catch(() => {});
+  };
   if ($('btn-adv-clear-frames')) $('btn-adv-clear-frames').onclick = () => {
     state.advFrames = [];
     renderAdvancedFrames();
