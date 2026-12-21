@@ -1,3 +1,4 @@
+pub mod aviation_maritime;
 pub mod dmr;
 pub mod dstar;
 pub mod external;
@@ -10,6 +11,7 @@ pub mod p25;
 pub mod sstv;
 pub mod stqc;
 pub mod voice_common;
+pub mod wx_sat;
 pub mod ysf;
 
 use rustfft::num_complex::Complex32;
@@ -107,6 +109,10 @@ pub struct DigitalEngine {
     ism433: ism433::Ism433Decoder,
     pending_ism433: Vec<ism433::Ism433Reading>,
     stqc: stqc::StqcDecoder,
+    acars: aviation_maritime::AcarsNativeDecoder,
+    ais: aviation_maritime::AisNativeDecoder,
+    noaa_apt: wx_sat::NoaaAptNativeDecoder,
+    meteor: wx_sat::MeteorLrptNativeDecoder,
     ext_bridge: external::ExternalDecoderBridge,
     status_emitted: bool,
 }
@@ -137,6 +143,10 @@ impl DigitalEngine {
             ism433: ism433::Ism433Decoder::new(),
             pending_ism433: Vec::new(),
             stqc: stqc::StqcDecoder::new(48_000.0),
+            acars: aviation_maritime::AcarsNativeDecoder::new(),
+            ais: aviation_maritime::AisNativeDecoder::new(),
+            noaa_apt: wx_sat::NoaaAptNativeDecoder::new(),
+            meteor: wx_sat::MeteorLrptNativeDecoder::new(),
             ext_bridge: external::ExternalDecoderBridge::new(),
             status_emitted: false,
         }
@@ -158,6 +168,10 @@ impl DigitalEngine {
             self.sstv.reset();
             self.ism433.reset();
             self.stqc.reset();
+            self.acars.reset();
+            self.ais.reset();
+            self.noaa_apt.reset();
+            self.meteor.reset();
         }
         self.last_freq_hz = freq_hz;
     }
@@ -191,6 +205,8 @@ impl DigitalEngine {
             DemodMode::M17 => self.m17.is_synced(),
             DemodMode::DStar => self.dstar.is_synced(),
             DemodMode::Sstv => self.sstv.is_receiving(),
+            DemodMode::NoaaApt => self.noaa_apt.is_receiving(),
+            DemodMode::Meteor => self.meteor.is_locked(),
             _ => false,
         }
     }
@@ -304,6 +320,25 @@ impl DigitalEngine {
             }
             DemodMode::Stqc => {
                 self.stqc.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::Acars => {
+                self.acars.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::Ais => {
+                self.ais.process(baseband_iq, &mut msgs);
+            }
+            DemodMode::NoaaApt => {
+                self.noaa_apt
+                    .process(&demod.audio_f32, self.last_freq_hz, &mut msgs, &mut self.pending_sstv);
+            }
+            DemodMode::Meteor => {
+                self.meteor.process(
+                    baseband_iq,
+                    self.last_freq_hz,
+                    demod.s_meter_db,
+                    &mut msgs,
+                    &mut self.pending_sstv,
+                );
             }
             DemodMode::Aprs => {
                 self.aprs.process(&demod.audio_f32, &mut msgs);

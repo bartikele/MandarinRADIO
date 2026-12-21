@@ -594,6 +594,42 @@ fn parse_position_from_message(msg: &DigitalMessage) -> Option<ParsedPos> {
         }
     }
 
+    // 1b. Direct GEO:lat,lon coordinates from AIS ships & ACARS aircraft position reports!
+    if let Some(pos) = msg.text.find("GEO:") {
+        let rest = &msg.text[pos + 4..];
+        let token: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | ','))
+            .collect();
+        if let Some((la_s, lo_s)) = token.split_once(',') {
+            if let (Ok(lat), Ok(lon)) = (la_s.parse::<f64>(), lo_s.parse::<f64>()) {
+                if (-89.9..=89.9).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+                    let call = msg
+                        .source
+                        .clone()
+                        .unwrap_or_else(|| msg.protocol.clone());
+                    let clean_comment = msg
+                        .text
+                        .replace(&format!("GEO:{}", token), "")
+                        .replace("•  •", "•")
+                        .trim()
+                        .chars()
+                        .take(140)
+                        .collect();
+                    return Some(ParsedPos {
+                        callsign: call,
+                        lat,
+                        lon,
+                        grid: None,
+                        altitude_m: None,
+                        comment: clean_comment,
+                        is_approx: false,
+                    });
+                }
+            }
+        }
+    }
+
     // 2. Maidenhead QTH locator in FT8, FT4, WSPR, PSK31, RTTY, CW, M17, FreeDV, APRS comments
     if let Some((lat, lon, grid)) = extract_maidenhead_from_text(&msg.text) {
         let call = msg

@@ -1,6 +1,7 @@
 pub mod ddc;
 pub mod demod;
 pub mod digital;
+pub mod scanner_bank;
 pub mod tone;
 pub mod waterfall;
 

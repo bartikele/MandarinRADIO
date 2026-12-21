@@ -120,6 +120,47 @@ pub struct ChannelGroup {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanListChannel {
+    pub name: String,
+    pub freq_hz: u64,
+    pub mode: DemodMode,
+    #[serde(default)]
+    pub low_cut_hz: Option<f32>,
+    #[serde(default)]
+    pub high_cut_hz: Option<f32>,
+    #[serde(default)]
+    pub squelch_db: Option<f32>,
+    #[serde(default)]
+    pub tone_mode: Option<String>,
+    #[serde(default)]
+    pub ctcss_hz: Option<f32>,
+    #[serde(default)]
+    pub dcs_code: Option<u16>,
+    #[serde(default)]
+    pub dcs_inverted: Option<bool>,
+}
+
+fn default_scan_snr_db() -> f32 { 8.0 }
+fn default_scan_hold_sec() -> f32 { 2.5 }
+fn default_scan_dwell_ms() -> u32 { 260 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanList {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub channels: Vec<ScanListChannel>,
+    #[serde(default = "default_scan_snr_db")]
+    pub snr_threshold_db: f32,
+    #[serde(default = "default_scan_hold_sec")]
+    pub hold_sec: f32,
+    #[serde(default = "default_scan_dwell_ms")]
+    pub dwell_ms: u32,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredUser {
     username: String,
     role: UserRole,
@@ -131,6 +172,8 @@ struct StoredUser {
     groups: Vec<ChannelGroup>,
     #[serde(default)]
     favorite_bands: Vec<String>,
+    #[serde(default)]
+    scan_lists: Vec<ScanList>,
     created_at: u64,
 }
 
@@ -149,6 +192,7 @@ pub struct SessionUser {
     pub bookmarks: Vec<SavedChannel>,
     pub groups: Vec<ChannelGroup>,
     pub favorite_bands: Vec<String>,
+    pub scan_lists: Vec<ScanList>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,6 +235,7 @@ impl AuthManager {
                 bookmarks: vec![],
                 groups: vec![],
                 favorite_bands: vec![],
+                scan_lists: vec![],
                 created_at: now_secs(),
             });
             let _ = save_db(&db);
@@ -250,6 +295,7 @@ impl AuthManager {
                 bookmarks: user.bookmarks.clone(),
                 groups: user.groups.clone(),
                 favorite_bands: user.favorite_bands.clone(),
+                scan_lists: user.scan_lists.clone(),
             },
         ))
     }
@@ -291,6 +337,7 @@ impl AuthManager {
                 bookmarks: vec![],
                 groups: vec![],
                 favorite_bands: vec![],
+                scan_lists: vec![],
                 created_at: now,
             });
             save_db(&db)?;
@@ -319,6 +366,7 @@ impl AuthManager {
                 bookmarks: vec![],
                 groups: vec![],
                 favorite_bands: vec![],
+                scan_lists: vec![],
             },
         ))
     }
@@ -363,6 +411,7 @@ impl AuthManager {
             bookmarks: u.bookmarks.clone(),
             groups: u.groups.clone(),
             favorite_bands: u.favorite_bands.clone(),
+            scan_lists: u.scan_lists.clone(),
         })
     }
 
@@ -415,6 +464,7 @@ impl AuthManager {
             bookmarks: vec![],
             groups: vec![],
             favorite_bands: vec![],
+            scan_lists: vec![],
             created_at,
         });
         save_db(&db)?;
@@ -744,6 +794,76 @@ impl AuthManager {
         let out = u.favorite_bands.clone();
         save_db(&db)?;
         Ok(out)
+    }
+
+    pub fn list_scan_lists(&self, username: &str) -> Vec<ScanList> {
+        let db = self.db.read();
+        db.users
+            .iter()
+            .find(|u| u.username == username)
+            .map(|u| u.scan_lists.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn upsert_scan_list(&self, username: &str, mut list: ScanList) -> Result<ScanList> {
+        let clean_name = list.name.trim().to_string();
+        if clean_name.is_empty() || clean_name.len() > 64 {
+            bail!("Nazwa listy skanowania musi mieć 1–64 znaki.");
+        }
+        if list.channels.is_empty() {
+            bail!("Lista skanowania musi zawierać co najmniej 1 kanał.");
+        }
+        list.name = clean_name;
+        list.snr_threshold_db = list.snr_threshold_db.clamp(3.0, 30.0);
+        list.hold_sec = list.hold_sec.clamp(0.5, 30.0);
+        list.dwell_ms = list.dwell_ms.clamp(120, 2000);
+        if list.channels.len() > 128 {
+            list.channels.truncate(128);
+        }
+        for ch in &mut list.channels {
+            ch.freq_hz = ch
+                .freq_hz
+                .clamp(crate::config::MIN_FREQ_HZ, crate::config::MAX_FREQ_HZ);
+            if ch.name.trim().is_empty() {
+                ch.name = format!("{:.4} MHz", ch.freq_hz as f64 / 1e6);
+            }
+        }
+        if list.id.trim().is_empty() {
+            list.id = format!("scan-{}", gen_random_hex(6));
+            list.created_at = now_secs();
+        } else if list.created_at == 0 {
+            list.created_at = now_secs();
+        }
+
+        let mut db = self.db.write();
+        let u = db
+            .users
+            .iter_mut()
+            .find(|u| u.username == username)
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono użytkownika."))?;
+        if let Some(existing) = u.scan_lists.iter_mut().find(|s| s.id == list.id) {
+            *existing = list.clone();
+        } else {
+            u.scan_lists.push(list.clone());
+        }
+        save_db(&db)?;
+        Ok(list)
+    }
+
+    pub fn delete_scan_list(&self, username: &str, list_id: &str) -> Result<()> {
+        let mut db = self.db.write();
+        let u = db
+            .users
+            .iter_mut()
+            .find(|u| u.username == username)
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono użytkownika."))?;
+        let before = u.scan_lists.len();
+        u.scan_lists.retain(|s| s.id != list_id);
+        if u.scan_lists.len() == before {
+            bail!("Nie znaleziono listy skanowania.");
+        }
+        save_db(&db)?;
+        Ok(())
     }
 }
 

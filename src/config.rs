@@ -237,6 +237,11 @@ pub enum DemodMode {
     Wspr,
     Sstv,
     Adsb,
+    Acars,
+    Ais,
+    #[serde(rename = "noaa_apt")]
+    NoaaApt,
+    Meteor,
     Ism433,
     Stqc,
 }
@@ -655,6 +660,54 @@ impl DemodMode {
                 external_tool: None,
                 description: "STQC / DSP-50 — Selektywne wywołanie OSP / PSP (NFM 12.5 kHz, tony 980/1197/1446/1795/2105 Hz, 100% Native Rust)",
             },
+            DemodMode::Acars => ModeSpec {
+                id: self,
+                label: "ACARS",
+                category: "digital_data",
+                carrier_mode: DemodMode::Am,
+                default_low_cut: -5_000.0,
+                default_high_cut: 5_000.0,
+                is_digital: true,
+                native_decoder: true,
+                external_tool: Some("acarsdec"),
+                description: "ACARS VHF Lotnictwo — Depesze tekstowe 131.550 / 131.725 MHz (AM-MSK 2400 bps, ARINC 618 + CRC-16, 100% Native Rust)",
+            },
+            DemodMode::Ais => ModeSpec {
+                id: self,
+                label: "AIS",
+                category: "digital_data",
+                carrier_mode: DemodMode::Fm,
+                default_low_cut: -12_500.0,
+                default_high_cut: 12_500.0,
+                is_digital: true,
+                native_decoder: true,
+                external_tool: Some("AIS-catcher"),
+                description: "AIS Ruch morski — Statki 161.975 / 162.025 MHz (GMSK/FM 9600 bps, MMSI, nazwy, pozycje, kursy + Mapa, 100% Native Rust)",
+            },
+            DemodMode::NoaaApt => ModeSpec {
+                id: self,
+                label: "NOAA APT",
+                category: "digital_data",
+                carrier_mode: DemodMode::Fm,
+                default_low_cut: -20_000.0,
+                default_high_cut: 20_000.0,
+                is_digital: true,
+                native_decoder: true,
+                external_tool: Some("satdump"),
+                description: "NOAA 15/18/19 APT (137 MHz) — Satelity pogodowe FM 40 kHz (podnośna 2400 Hz, obrazy Ziemi PNG na żywo!)",
+            },
+            DemodMode::Meteor => ModeSpec {
+                id: self,
+                label: "METEOR-M2",
+                category: "digital_data",
+                carrier_mode: DemodMode::Fm,
+                default_low_cut: -65_000.0,
+                default_high_cut: 65_000.0,
+                is_digital: true,
+                native_decoder: true,
+                external_tool: Some("satdump"),
+                description: "METEOR-M2-3 / M2-4 LRPT (137.900 MHz) — Satelity pogodowe FM/OQPSK 130 kHz (72 ksps CADU + obrazy Ziemi)",
+            },
         }
     }
 
@@ -664,7 +717,7 @@ impl DemodMode {
             Wfm, Fm, Am, Sam, Lsb, Usb, Cw, Data,
             M17, FreeDv, RadeL, RadeU, Tetra, Dmr, Ysf, DStar, P25, Nxdn,
             Drm, Dab, Hdr,
-            Dig, Aprs, Pocsag, Stqc, Rtty, Psk31, Ft8, Ft4, Wspr, Sstv, Adsb, Ism433,
+            Dig, Aprs, Pocsag, Stqc, Rtty, Psk31, Ft8, Ft4, Wspr, Sstv, Adsb, Acars, Ais, NoaaApt, Meteor, Ism433,
         ]
         .into_iter()
         .map(DemodMode::spec)
@@ -768,7 +821,7 @@ pub fn default_presets() -> Vec<BandPreset> {
         band!("air_volmet", "HF Volmet / Lotnictwo oceaniczne (5.450 MHz)", "Lotnictwo", 5_440_000, 5_460_000, 5_450_000, 5_450_000, 2_048_000, DemodMode::Usb, true),
         band!("air_vor", "VOR / ILS — Nawigacja lotnicza (108–118 MHz)", "Lotnictwo", 108_000_000, 117_999_999, 113_000_000, 113_000_000, 2_048_000, DemodMode::Am, false),
         band!("air_vhf", "Airband VHF — Komunikacja lotnicza (118–137 MHz)", "Lotnictwo", 118_000_000, 137_000_000, 121_500_000, 121_500_000, 2_048_000, DemodMode::Am, false),
-        band!("air_acars", "ACARS VHF — Depesze lotnicze (131.725 MHz)", "Lotnictwo", 131_450_000, 131_850_000, 131_725_000, 131_725_000, 2_048_000, DemodMode::Am, false),
+        band!("air_acars", "ACARS VHF — Depesze lotnicze (131.550 / 131.725 MHz, AM-MSK)", "Lotnictwo", 131_400_000, 131_900_000, 131_550_000, 131_550_000, 2_048_000, DemodMode::Acars, false),
         band!("air_mil", "MilAir UHF — Lotnictwo wojskowe (225–400 MHz)", "Lotnictwo", 225_000_000, 400_000_000, 243_000_000, 243_000_000, 2_048_000, DemodMode::Am, false),
         band!("air_uat", "UAT 978 MHz — ADS-B USA (978 MHz)", "Lotnictwo", 977_000_000, 979_000_000, 978_000_000, 978_000_000, 2_048_000, DemodMode::Adsb, false),
         band!("air_adsb", "ADS-B / Mode-S — Transpondery (1090 MHz)", "Lotnictwo", 1_089_000_000, 1_091_000_000, 1_090_000_000, 1_090_000_000, 2_048_000, DemodMode::Adsb, false),
@@ -777,7 +830,7 @@ pub fn default_presets() -> Vec<BandPreset> {
         band!("mar_navtex", "NAVTEX — Ostrzeżenia morskie (518 / 490 kHz)", "Morskie", 488_000, 520_000, 518_000, 518_000, 1_024_000, DemodMode::Usb, true),
         band!("mar_hf", "Marine HF — Łączność morska (2.182 MHz)", "Morskie", 2_170_000, 2_194_000, 2_182_000, 2_182_000, 2_048_000, DemodMode::Usb, true),
         band!("mar_vhf", "Marine VHF — Kanały morskie (156–162 MHz, Ch16)", "Morskie", 156_000_000, 162_050_000, 156_800_000, 156_800_000, 2_048_000, DemodMode::Fm, false),
-        band!("mar_ais", "AIS — Identyfikacja statków (161.975 / 162.025 MHz)", "Morskie", 161_950_000, 162_050_000, 162_000_000, 161_975_000, 2_048_000, DemodMode::Fm, false),
+        band!("mar_ais", "AIS — Ruch morski i statki (161.975 / 162.025 MHz, GMSK/FM)", "Morskie", 161_950_000, 162_050_000, 162_000_000, 161_975_000, 2_048_000, DemodMode::Ais, false),
 
         // ---- SŁUŻBY, KOLEJ, TETRA, PAGING, CZAS WZORCOWY, TELEKOM ----
         band!("srv_time_lf", "DCF77 / MSF — Sygnały czasu LF (60–77.5 kHz)", "Służby i Telekom", 59_000, 78_500, 77_500, 77_500, 1_024_000, DemodMode::Cw, true),
@@ -796,7 +849,8 @@ pub fn default_presets() -> Vec<BandPreset> {
         band!("srv_gsm900", "GSM 900 Downlink (925–960 MHz)", "Służby i Telekom", 925_000_000, 960_000_000, 942_000_000, 942_000_000, 2_048_000, DemodMode::Fm, false),
 
         // ---- SATELITY, POGODA I RADIOASTRONOMIA ----
-        band!("sat_noaa", "NOAA / Meteor-M — Satelity pogodowe (137–138 MHz)", "Satelity i Nauka", 137_000_001, 138_000_000, 137_500_000, 137_620_000, 2_048_000, DemodMode::Fm, false),
+        band!("sat_noaa", "NOAA 15/18/19 APT — Obrazy Ziemi (137.1 / 137.62 / 137.9125 MHz, FM)", "Satelity i Nauka", 137_000_001, 138_000_000, 137_500_000, 137_620_000, 2_048_000, DemodMode::NoaaApt, false),
+        band!("sat_meteor", "METEOR-M2-3 / M2-4 LRPT — Obrazy Ziemi (137.900 MHz, FM/OQPSK)", "Satelity i Nauka", 137_000_001, 138_000_000, 137_500_000, 137_900_000, 2_048_000, DemodMode::Meteor, false),
         band!("sat_ham", "Satelity amatorskie VHF/UHF (435–438 MHz)", "Satelity i Nauka", 435_000_000, 438_000_000, 435_500_000, 435_300_000, 2_048_000, DemodMode::Fm, false),
         band!("sat_uhf", "SATCOM UHF Downlink (240–270 MHz)", "Satelity i Nauka", 240_000_001, 270_000_000, 255_550_000, 255_550_000, 2_048_000, DemodMode::Fm, false),
         band!("sat_sonde", "Sondy meteorologiczne — Radiosonde (400–406 MHz)", "Satelity i Nauka", 400_000_001, 406_000_000, 403_000_000, 403_000_000, 2_048_000, DemodMode::Fm, false),

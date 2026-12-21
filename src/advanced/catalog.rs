@@ -133,6 +133,13 @@ fn adjust_channel_profile(
             5_000_000,
             Some("Nośna LTE/5G (5–20 MHz) jest szersza niż 2.56 MHz RTL-SDR — tryb analizuje centralny blok PSS/SSS/SSB (~1.4–2.5 MHz)."),
         ),
+        "tv_iptv" => (
+            0.0,
+            0.0,
+            2_048_000,
+            0,
+            Some("Strumień internetowy (IPTV / HLS / M3U) — odtwarzacz pobiera publiczne kanały FTA przez internet i nie używa anteny ani głowicy RTL-SDR."),
+        ),
         "sl_noaa_apt" => (-20_000.0, 20_000.0, 2_048_000, 40_000, None),
         "hi_sstv" => (200.0, 2_800.0, 2_048_000, 2_600, None),
         _ if profile == "lora" => (-62_500.0, 62_500.0, 2_048_000, 125_000, None),
@@ -560,7 +567,7 @@ pub fn build_catalog() -> Vec<AdvFeatureSpec> {
         // =====================================================================
         feat!("av_adsb", "ADS-B", "aviation_data", "Dane Lotnicze", "Wbudowany dekoder transponderów lotniczych 1090 MHz Mode-S / ADS-B DF17 (ICAO, pozycja, wysokość, prędkość).", WidebandIot, "aviation", 1_090_000_000, Adsb, -22_000.0, 22_000.0, 2_048_000, Some("dump1090"), false, "frames"),
         feat!("av_mode_ac", "Mode A/C", "aviation_data", "Dane Lotnicze", "Dekoder impulsów transponderów lotniczych Mode A (kod Squawk) i Mode C (wysokość Gillham) na 1090 MHz.", WidebandIot, "mode_ac", 1_090_000_000, Adsb, -22_000.0, 22_000.0, 2_048_000, Some("dump1090"), true, "pulses"),
-        feat!("av_acars", "ACARS", "aviation_data", "Dane Lotnicze", "Wbudowany dekoder depesz lotniczych ACARS VHF (2400 bps MSK AM: 131.525 / 131.725 / 131.825 MHz).", WidebandIot, "acars", 131_725_000, Am, -5_000.0, 5_000.0, 2_048_000, Some("acarsdec"), false, "frames"),
+        feat!("av_acars", "ACARS", "aviation_data", "Dane Lotnicze", "Wbudowany dekoder depesz lotniczych ACARS VHF (2400 bps AM-MSK: 131.550 / 131.725 / 131.525 MHz).", WidebandIot, "acars", 131_550_000, Acars, -5_000.0, 5_000.0, 2_048_000, Some("acarsdec"), false, "frames"),
         feat!("av_vdl2", "VDL2", "aviation_data", "Dane Lotnicze", "Analizator i dekoder łącza danych lotniczych VDL Mode 2 (136.975 MHz, 31.5 kbps D8PSK, AVLC/ACARS).", WidebandIot, "vdl2", 136_975_000, Data, -14_000.0, 14_000.0, 2_048_000, Some("dumpvdl2"), true, "constellation"),
         feat!("av_vdl4", "VDL4", "aviation_data", "Dane Lotnicze", "Analizator łącza STDMA lotniczego VDL Mode 4 (19.2 kbps GFSK w paśmie 118–137 MHz).", WidebandIot, "aviation", 136_925_000, Fm, -12_500.0, 12_500.0, 2_048_000, None, false, "frames"),
         feat!("av_vdl3", "VDL3", "aviation_data", "Dane Lotnicze", "Analizator struktury ramek TDMA/D8PSK cyfrowej łączności lotniczej VDL Mode 3.", WidebandIot, "vdl2", 136_900_000, Data, -14_000.0, 14_000.0, 2_048_000, None, true, "constellation"),
@@ -805,7 +812,7 @@ pub fn build_catalog() -> Vec<AdvFeatureSpec> {
         // =====================================================================
         // 24. ŻEGLUGA (7)
         // =====================================================================
-        feat!("mar_ais", "AIS", "maritime", "Żegluga", "Wbudowany dekoder statków AIS (161.975 / 162.025 MHz, 9600 bps GMSK NRZI + HDLC CRC-16, MMSI i pozycja).", NavRadar, "ais", 161_975_000, Fm, -12_500.0, 12_500.0, 2_048_000, Some("ais_catcher"), false, "frames"),
+        feat!("mar_ais", "AIS", "maritime", "Żegluga", "Wbudowany dekoder statków AIS (161.975 / 162.025 MHz, 9600 bps GMSK/FM NRZI + HDLC CRC-16, nazwy, kursy i Mapa).", NavRadar, "ais", 161_975_000, Ais, -12_500.0, 12_500.0, 2_048_000, Some("ais_catcher"), false, "frames"),
         feat!("mar_vdes", "VDES", "maritime", "Żegluga", "Analizator nowej generacji łączności morskiej VHF Data Exchange System (161.825–162.025 MHz π/4-QPSK).", NavRadar, "ais", 161_850_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("ais_catcher"), true, "constellation"),
         feat!("mar_navtex", "NAVTEX", "maritime", "Żegluga", "Dekoder morskich ostrzeżeń nawigacyjnych i pogodowych NAVTEX (518 kHz EN / 490 kHz lokalne, 100 Bd SITOR-B).", NavRadar, "navtex", 518_000, Usb, 200.0, 2_500.0, 1_024_000, Some("fldigi"), false, "frames"),
         feat!("mar_dsc", "DSC", "maritime", "Żegluga", "Dekoder cyfrowego wywołania selektywnego DSC (VHF Ch70 156.525 MHz 1200 Bd oraz KF 2187.5 kHz 100 Bd).", NavRadar, "dsc", 156_525_000, Fm, -6_250.0, 6_250.0, 2_048_000, None, false, "frames"),
@@ -887,7 +894,7 @@ pub fn build_catalog() -> Vec<AdvFeatureSpec> {
         // =====================================================================
         // 30. SAT. POGODOWE - NISKA SZYBK. (13)
         // =====================================================================
-        feat!("sl_meteor_lrpt", "Meteor-M LRPT", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "Odbiornik i analizator Meteor-M N2-3 / N2-4 LRPT (137.900 MHz, 72 ksps QPSK/OQPSK).", WidebandIot, "sat_low", 137_900_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("satdump"), true, "constellation"),
+        feat!("sl_meteor_lrpt", "Meteor-M LRPT", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "Odbiornik i dekoder Meteor-M2-3 / M2-4 LRPT (137.900 MHz, FM/OQPSK ±65 kHz, 72 ksps CADU + obrazy Ziemi).", WidebandIot, "sat_low", 137_900_000, Meteor, -65_000.0, 65_000.0, 2_048_000, Some("satdump"), true, "image"),
         feat!("sl_goes_hrit", "GOES HRIT", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "GOES-16/18/19 HRIT/EMWIN L-Band (1694.1 MHz, 927 ksps BPSK).", WidebandIot, "sat_low", 1_694_100_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("satdump"), true, "constellation"),
         feat!("sl_elektro_l", "Elektro-L", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "Elektro-L N2/N3/N4 HRIT/LRIT L-Band (1691.0 MHz, BPSK).", WidebandIot, "sat_low", 1_691_000_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("satdump"), true, "constellation"),
         feat!("sl_gk2a_lrit", "GK-2A LRIT", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "GEO-KOMPSAT-2A LRIT L-Band (1692.14 MHz, 64 kbps BPSK).", WidebandIot, "sat_low", 1_692_140_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("satdump"), true, "constellation"),
@@ -895,7 +902,7 @@ pub fn build_catalog() -> Vec<AdvFeatureSpec> {
         feat!("sl_fy4_lrit", "FY-4 LRIT", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "FengYun-4A/B LRIT L-Band (1681.0 MHz).", WidebandIot, "sat_low", 1_681_000_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("satdump"), true, "constellation"),
         feat!("sl_fy4a_hrit", "FY-4A HRIT-II/III", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "FengYun-4A HRIT-II/III L-Band (1687.0 MHz).", WidebandIot, "sat_low", 1_687_000_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("satdump"), true, "constellation"),
         feat!("sl_fy2_svissr", "FY-2 S-VISSR", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "FengYun-2G/H Stretched-VISSR L-Band (1687.5 MHz, 660 kbps BPSK).", WidebandIot, "sat_low", 1_687_500_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("satdump"), true, "constellation"),
-        feat!("sl_noaa_apt", "NOAA APT", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "Wbudowany dekoder obrazów pogodowych NOAA 15/18/19 APT na żywo (137.1 / 137.62 / 137.9125 MHz, podnośna 2400 Hz)!", WidebandIot, "noaa_apt", 137_620_000, Fm, -20_000.0, 20_000.0, 2_048_000, Some("satdump"), true, "image"),
+        feat!("sl_noaa_apt", "NOAA APT", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "Wbudowany dekoder obrazów Ziemi NOAA 15/18/19 APT na żywo (137.1 / 137.62 / 137.9125 MHz, FM ±20 kHz, podnośna 2400 Hz)!", WidebandIot, "noaa_apt", 137_620_000, NoaaApt, -20_000.0, 20_000.0, 2_048_000, Some("satdump"), true, "image"),
         feat!("sl_noaa_dsb", "NOAA DSB", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "NOAA Direct Sounder Broadcast (137.350 / 137.770 MHz, 8320 bps split-phase PM — TIP telemetria).", WidebandIot, "sat_low", 137_350_000, Fm, -15_000.0, 15_000.0, 2_048_000, Some("satdump"), true, "constellation"),
         feat!("sl_elektro_rdas", "Elektro-L RDAS", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "Elektro-L L-Band RDAS (1693.0 MHz).", WidebandIot, "sat_low", 1_693_000_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("satdump"), true, "constellation"),
         feat!("sl_arktika_rdas", "Arktika-M RDAS", "sat_wx_low", "Sat. Pogodowe - Niska Szybk.", "Arktika-M N1/N2 orbita Molniya L-Band RDAS (1693.0 MHz).", WidebandIot, "sat_low", 1_693_000_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("satdump"), true, "constellation"),
@@ -939,7 +946,7 @@ pub fn build_catalog() -> Vec<AdvFeatureSpec> {
         feat!("tv_isdbtsb", "ISDB-TSB", "tv", "TV", "Analizator 1-segmentowej radiofonii/TV ISDB-TSB (429 kHz OFDM).", WidebandIot, "tv_digital", 190_000_000, Data, -22_000.0, 22_000.0, 2_048_000, None, true, "spectrum"),
         feat!("tv_dvbs2", "DVB-S/S2", "tv", "TV", "Analizator transponderów satelitarnych DVB-S/S2 (L-Band LNB IF 950–2150 MHz, QPSK/8PSK).", WidebandIot, "tv_digital", 1_197_000_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("ffmpeg"), true, "constellation"),
         feat!("tv_dvbnip", "DVB-NIP", "tv", "TV", "Analizator transmisji Native IP Over Broadcast DVB-NIP (DVB-S2X / DVB-T2).", WidebandIot, "tv_digital", 1_200_000_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("ffmpeg"), true, "spectrum"),
-        feat!("tv_iptv", "Internet TV (IPTV)", "tv", "TV", "Monitor i analizator strumieni IPTV (HLS / MPEG-TS) zintegrowany z panelem zaawansowanym.", WidebandIot, "tv_digital", 530_000_000, Data, -22_000.0, 22_000.0, 2_048_000, Some("ffmpeg"), false, "metrics"),
+        feat!("tv_iptv", "Internet TV (IPTV)", "tv", "TV", "Wbudowany odtwarzacz Internet TV (HLS / M3U / MPEG-TS) z automatycznym wyszukiwaniem publicznych kanałów (Polska, Wiadomości, Nauka, Pogoda, Dokumentalne, Muzyka) + proxy anty-CORS (nie używa RTL-SDR).", WidebandIot, "iptv", 0, Data, 0.0, 0.0, 2_048_000, None, false, "iptv"),
         feat!("tv_sat_beacon", "TV sat beacon decoder", "tv", "TV", "Detektor i pomiar mocy beaconów telemetrii satelitów TV (HotBird / Astra — LNB IF 10700–12750 MHz).", Meter, "carrier_acc", 1_950_000_000, Cw, -2_000.0, 2_000.0, 2_048_000, None, true, "gauge"),
         feat!("tv_dtmb", "DTMB", "tv", "TV", "Analizator standardu telewizji cyfrowej DTMB (TDS-OFDM 8 MHz).", WidebandIot, "tv_digital", 530_000_000, Data, -22_000.0, 22_000.0, 2_048_000, None, true, "spectrum"),
         feat!("tv_isdbs", "ISDB-S (BS)", "tv", "TV", "Analizator satelitarnego standardu ISDB-S (8PSK/QPSK LNB IF).", WidebandIot, "tv_digital", 1_318_000_000, Data, -22_000.0, 22_000.0, 2_048_000, None, true, "constellation"),

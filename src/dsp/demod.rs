@@ -79,6 +79,10 @@ pub struct DemodOutput {
     pub squelch_open: bool,
     pub stereo_pilot: bool,
     pub pll_locked: bool,
+    /// Out-of-band (> 5.5 kHz) FM discriminator hiss envelope (drops sharply when real RF carrier arrives!)
+    pub fm_oob_noise: f32,
+    /// True when CTCSS/DCS tone squelch matches (or tone squelch is off)
+    pub tone_matched: bool,
 }
 
 pub struct Demodulator {
@@ -215,7 +219,7 @@ impl Demodulator {
 
     pub fn required_ddc_rate(mode: DemodMode) -> u32 {
         match mode {
-            DemodMode::Wfm | DemodMode::Hdr => WFM_BASEBAND_RATE,
+            DemodMode::Wfm | DemodMode::Hdr | DemodMode::Meteor => WFM_BASEBAND_RATE,
             _ => AUDIO_RATE,
         }
     }
@@ -235,6 +239,8 @@ impl Demodulator {
                 squelch_open: false,
                 stereo_pilot: false,
                 pll_locked: false,
+                fm_oob_noise: 0.35,
+                tone_matched: true,
             };
         }
 
@@ -354,6 +360,8 @@ impl Demodulator {
             DemodMode::Fm
             | DemodMode::Aprs
             | DemodMode::Pocsag
+            | DemodMode::Ais
+            | DemodMode::NoaaApt
             | DemodMode::M17
             | DemodMode::Dmr
             | DemodMode::Ysf
@@ -405,7 +413,23 @@ impl Demodulator {
                 }
             }
 
-            DemodMode::Am | DemodMode::Adsb => {
+            DemodMode::Meteor => {
+                // Wideband 240 kSPS FM monitor (5:1 decimated to 48 kSPS audio); full 240 kSPS IQ feeds LRPT decoder
+                for &c in iq {
+                    let prod = c * self.prev_iq.conj();
+                    self.prev_iq = c;
+                    let raw = fast_atan2(prod.im, prod.re) * 0.35;
+                    self.wfm_decim_acc += raw;
+                    self.wfm_decim_cnt += 1;
+                    if self.wfm_decim_cnt == 5 {
+                        audio_f32.push(self.wfm_decim_acc * 0.20);
+                        self.wfm_decim_acc = 0.0;
+                        self.wfm_decim_cnt = 0;
+                    }
+                }
+            }
+
+            DemodMode::Am | DemodMode::Adsb | DemodMode::Acars => {
                 for &c in iq {
                     let env = (c.re * c.re + c.im * c.im).sqrt();
                     let mut s = self.am_dc.process(env);
@@ -630,6 +654,8 @@ impl Demodulator {
             squelch_open: effective_squelch_open,
             stereo_pilot: self.stereo_detected && matches!(params.mode, DemodMode::Wfm),
             pll_locked,
+            fm_oob_noise: self.nfm_oob_noise_env,
+            tone_matched: tone_ok,
         }
     }
 }

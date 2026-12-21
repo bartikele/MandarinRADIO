@@ -448,7 +448,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.15 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.16 - by Mandarin<sup>&copy;</sup> 2026</span>
       </div>
     </footer>
   </div>
@@ -931,8 +931,110 @@
                 </div>
               </div>
 
+              <!-- Dedicated Built-in Internet TV (IPTV / HLS / M3U) Player & Public Stream Browser -->
+              <div id="adv-iptv-box" class="adv-iptv-box hidden">
+                <div class="adv-box-head">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span class="pill pill-accent">INTERNET TV (IPTV)</span>
+                    <strong id="iptv-now-playing">Wybierz kanał z listy poniżej lub wklej własny link .m3u8</strong>
+                    <span class="pill tnum" id="iptv-status-pill">Gotowy</span>
+                  </div>
+                  <div class="adv-box-actions">
+                    <button id="btn-iptv-stop" type="button" class="btn btn-sm">Zatrzymaj</button>
+                    <button id="btn-iptv-fs" type="button" class="btn btn-sm">Pełny ekran</button>
+                  </div>
+                </div>
+
+                <div class="adv-iptv-stage">
+                  <video id="iptv-video" class="adv-iptv-video" controls playsinline></video>
+                  <div id="iptv-overlay" class="adv-iptv-overlay">
+                    <span id="iptv-overlay-text">Kliknij dowolny kanał publiczny poniżej (Polska / Wiadomości / Nauka / Pogoda / Muzyka), aby uruchomić transmisję na żywo.</span>
+                  </div>
+                </div>
+
+                <div class="adv-iptv-toolbar">
+                  <div class="adv-iptv-cats" id="iptv-cat-tabs">
+                    <button type="button" class="btn btn-sm active" data-iptv-cat="pl">Polska (PL)</button>
+                    <button type="button" class="btn btn-sm" data-iptv-cat="admin">Własne / Admin</button>
+                    <button type="button" class="btn btn-sm" data-iptv-cat="news">Wiadomości</button>
+                    <button type="button" class="btn btn-sm" data-iptv-cat="science">Nauka / Kosmos</button>
+                    <button type="button" class="btn btn-sm" data-iptv-cat="weather">Pogoda</button>
+                    <button type="button" class="btn btn-sm" data-iptv-cat="documentary">Dokumentalne</button>
+                    <button type="button" class="btn btn-sm" data-iptv-cat="music">Muzyka</button>
+                    <button type="button" class="btn btn-sm" data-iptv-cat="sports">Sport</button>
+                  </div>
+                  <div class="adv-iptv-search-row">
+                    <input id="iptv-search-input" type="text" placeholder="Szukaj kanału po nazwie lub grupie..." />
+                    <button id="btn-iptv-refresh" type="button" class="btn btn-sm" title="Odśwież listę kanałów"><svg class="ico"><use href="#i-refresh"/></svg> Odśwież</button>
+                  </div>
+                  <div class="adv-iptv-url-row">
+                    <input id="iptv-custom-url" type="url" placeholder="Szybki podgląd: wklej adres strumienia (.m3u8 / .mp4) lub playlisty (.m3u)..." />
+                    <button id="btn-iptv-play-url" type="button" class="btn btn-sm btn-primary">Odtwórz URL</button>
+                    <button id="btn-iptv-load-m3u" type="button" class="btn btn-sm">Podgląd M3U</button>
+                  </div>
+
+                  <!-- Admin-Only Persistent IPTV Sources Manager (Add/Delete .m3u8 channels & .m3u playlists) -->
+                  <details id="iptv-admin-panel" class="adv-iptv-admin hidden">
+                    <summary>
+                      <span>Zarządzanie stałymi źródłami IPTV (Admin — dodaj .m3u8 / .m3u)</span>
+                      <span class="pill tnum" id="iptv-admin-count">0 źródeł</span>
+                    </summary>
+                    <form id="iptv-admin-form" class="adv-iptv-admin-form">
+                      <div class="adv-iptv-admin-grid">
+                        <div class="form-row">
+                          <label>Typ źródła</label>
+                          <select id="iptv-adm-kind">
+                            <option value="stream">Pojedynczy kanał (.m3u8 / .mp4 / .ts)</option>
+                            <option value="playlist">Playlista kanałów (.m3u / .m3u8)</option>
+                          </select>
+                        </div>
+                        <div class="form-row">
+                          <label>Nazwa kanału / playlisty</label>
+                          <input id="iptv-adm-name" type="text" placeholder="np. TVP Info HD lub Moja lista PL" required />
+                        </div>
+                        <div class="form-row">
+                          <label>Kategoria / Grupa</label>
+                          <input id="iptv-adm-group" type="text" value="Polska" placeholder="np. Polska, Wiadomości, Muzyka" />
+                        </div>
+                        <div class="form-row">
+                          <label>Kraj (widoczność w zakładce PL)</label>
+                          <select id="iptv-adm-country">
+                            <option value="PL" selected>Polska (PL + Własne)</option>
+                            <option value="ALL">Wszystkie (PL + Własne)</option>
+                            <option value="INT">Międzynarodowe (tylko Własne)</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div class="adv-iptv-admin-grid" style="margin-top:6px">
+                        <div class="form-row" style="grid-column:span 2">
+                          <label>Adres URL strumienia (.m3u8) lub playlisty (.m3u)</label>
+                          <input id="iptv-adm-url" type="url" placeholder="https://.../index.m3u8 lub https://.../lista.m3u" required />
+                        </div>
+                        <div class="form-row">
+                          <label>Logo URL (opcjonalnie)</label>
+                          <input id="iptv-adm-logo" type="url" placeholder="https://.../logo.png" />
+                        </div>
+                        <div class="form-row" style="justify-content:flex-end">
+                          <label>&nbsp;</label>
+                          <button type="submit" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-plus"/></svg> Zapisz źródło IPTV</button>
+                        </div>
+                      </div>
+                      <div id="iptv-adm-msg" class="status-note"></div>
+                    </form>
+                    <div id="iptv-admin-sources-list" class="adv-iptv-admin-list"></div>
+                  </details>
+
+                  <div class="adv-iptv-meta-row">
+                    <span id="iptv-source-info" class="mode-desc">Źródło: wyszukiwanie publicznych strumieni…</span>
+                    <span id="iptv-count-pill" class="pill tnum">0 kanałów</span>
+                  </div>
+                </div>
+
+                <div id="iptv-channels-grid" class="adv-iptv-grid"></div>
+              </div>
+
               <!-- Dynamic Per-Function Parameter Configurator -->
-              <div class="adv-config-box">
+              <div class="adv-config-box" id="adv-config-box">
                 <div class="adv-box-head">
                   <strong>Konfiguracja funkcji</strong>
                   <span class="mode-desc tnum" id="adv-act-status">Gotowy</span>
@@ -953,7 +1055,7 @@
               </div>
 
               <!-- Live Decoded Frames / Events Log -->
-              <div class="adv-frames-box">
+              <div class="adv-frames-box" id="adv-frames-box">
                 <div class="adv-box-head">
                   <strong>Odebrane ramki i zdarzenia <span class="pill tnum" id="adv-frames-count">0</span></strong>
                   <div class="adv-box-actions">
@@ -1124,13 +1226,49 @@
           </div>
         </div>
 
-        <!-- USER CHANNEL GROUPS & FAVORITES (Replaces old Dekodery i Skanery card!) -->
+        <!-- USER CHANNEL GROUPS & FAVORITES + SMART CHANNEL BANK SCANNER -->
         <div class="card card-user-channels">
           <div class="card-header">
             <h3 class="title-with-ico"><svg class="ico"><use href="#i-layers"/></svg> Moje Kanały</h3>
             <div class="tab-btns">
               <button id="btn-dmr-hs-quick" class="btn btn-sm hidden" title="BrandMeister DMR Hotspot"><svg class="ico"><use href="#i-globe"/></svg> DMR Net</button>
+              <button id="btn-scan-manage" class="btn btn-sm" title="Twórz i edytuj listy skanowania kanałów"><svg class="ico"><use href="#i-radio"/></svg> Listy skanowania</button>
               <button id="btn-manage-my-channels" class="btn btn-sm" title="Zarządzaj grupami w Ustawieniach"><svg class="ico"><use href="#i-plus"/></svg> Edytuj</button>
+            </div>
+          </div>
+
+          <!-- Compact Normal-Mode Channel Bank Scanner Bar (PC & Mobile) -->
+          <div id="bank-scanner-bar" class="bank-scan-bar">
+            <div class="bank-scan-row">
+              <select id="scan-list-select" class="compact-sel bank-scan-sel" aria-label="Wybierz listę skanowania">
+                <option value="__fav__">★ Skanuj: Wszystkie Ulubione</option>
+              </select>
+              <button id="btn-scan-toggle" type="button" class="btn btn-sm btn-primary bank-scan-btn"><svg class="ico"><use href="#i-play"/></svg> <span id="btn-scan-toggle-lbl">Skanuj</span></button>
+            </div>
+
+            <div id="bank-scanner-live" class="bank-scan-live hidden">
+              <div class="bank-scan-live-top">
+                <span id="scan-live-badge" class="bank-scan-badge is-scanning">SKANOWANIE…</span>
+                <strong id="scan-live-ch" class="bank-scan-ch tnum">—</strong>
+                <span id="scan-live-snr" class="pill tnum">SNR 0.0 dB</span>
+              </div>
+              <div class="bank-scan-live-sub">
+                <span id="scan-live-meta" class="mode-desc tnum">Kanał 0 / 0 • Trafień: 0</span>
+                <div class="bank-scan-live-acts">
+                  <button id="btn-scan-hold" type="button" class="btn btn-sm" title="Wstrzymaj skanowanie na tym kanale">Wstrzymaj</button>
+                  <button id="btn-scan-skip" type="button" class="btn btn-sm" title="Pomiń ten kanał w bieżącej sesji skanowania">Pomiń</button>
+                </div>
+              </div>
+              <div class="bank-scan-live-sliders">
+                <label class="bank-scan-sl">
+                  <span>Próg ponad szum: <strong id="scan-live-snr-val" class="tnum">8 dB</strong></span>
+                  <input id="scan-live-snr-range" type="range" min="4" max="22" step="1" value="8" />
+                </label>
+                <label class="bank-scan-sl">
+                  <span>Podtrzymanie: <strong id="scan-live-hold-val" class="tnum">2.5 s</strong></span>
+                  <input id="scan-live-hold-range" type="range" min="0.5" max="10" step="0.5" value="2.5" />
+                </label>
+              </div>
             </div>
           </div>
 
@@ -1440,6 +1578,10 @@
                     <option value="rtty">RTTY</option>
                     <option value="sstv">SSTV</option>
                     <option value="adsb">ADS-B</option>
+                    <option value="acars">ACARS (AM-MSK 131.550 MHz)</option>
+                    <option value="ais">AIS (GMSK/FM Statki)</option>
+                    <option value="noaa_apt">NOAA APT (FM Obrazy Ziemi)</option>
+                    <option value="meteor">METEOR-M2 (FM/LRPT Obrazy Ziemi)</option>
                     <option value="stqc">STQC (DSP-50 OSP/PSP)</option>
                     <option value="ism433">LPD / ISM 433 (Czujniki)</option>
                   </select>
@@ -1674,7 +1816,7 @@
                   <select id="set-default-mode">
                     <option value="wfm">WFM</option><option value="fm">NFM</option><option value="am">AM</option>
                     <option value="usb">USB</option><option value="lsb">LSB</option><option value="cw">CW</option>
-                    <option value="aprs">APRS 2m</option><option value="stqc">STQC (DSP-50)</option><option value="dab">DAB+</option><option value="ism433">LPD / ISM 433</option>
+                    <option value="aprs">APRS 2m</option><option value="acars">ACARS</option><option value="ais">AIS</option><option value="noaa_apt">NOAA APT</option><option value="meteor">METEOR-M2</option><option value="stqc">STQC (DSP-50)</option><option value="dab">DAB+</option><option value="ism433">LPD / ISM 433</option>
                   </select>
                 </div>
                 <div class="form-row"><label>FPS Waterfalla (<span id="set-fps-val" class="tnum">30 FPS</span>)</label>
@@ -1857,7 +1999,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.15</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.16</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -2008,7 +2150,10 @@
                     <option value="wspr">WSPR</option>
                     <option value="sstv">SSTV</option>
                     <option value="adsb">ADS-B</option>
-                    <option value="stqc">STQC (DSP-50 OSP/PSP)</option>
+                    <option value="acars">ACARS (Lotnictwo AM-MSK)</option>
+                    <option value="ais">AIS (Statki GMSK/FM)</option>
+                    <option value="noaa_apt">NOAA APT (Satelity 137 MHz FM)</option>
+                    <option value="meteor">METEOR-M2 (Satelity 137.9 MHz FM)</option>
                     <option value="ism433">LPD / ISM 433 (Czujniki)</option>
                   </select>
                 </div>
@@ -2270,7 +2415,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.15</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.16</div>
           </div>
         </aside>
       </div>
@@ -2611,6 +2756,63 @@
         <div class="oobe-modal-foot">
           <button id="btn-reconf-cancel" type="button" class="oobe-sec-btn">Anuluj</button>
           <button id="btn-reconf-confirm" type="button" class="btn-danger-solid">Wymaż wszystko i rekonfiguruj</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- CHANNEL SCAN LISTS MANAGER & EDITOR MODAL (Normal Mode — PC & Mobile) -->
+    <div id="scan-list-modal" class="oobe-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="scan-modal-title">
+      <div class="oobe-modal-frame scan-modal-frame">
+        <div class="oobe-modal-head">
+          <h3 id="scan-modal-title" class="title-with-ico"><svg class="ico"><use href="#i-radio"/></svg> Listy skanowania kanałów</h3>
+          <button id="btn-scan-modal-close" type="button" class="oobe-icon-close" title="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="oobe-modal-body scan-modal-body">
+          <div class="scan-saved-head">
+            <strong>Zapisane listy skanowania</strong>
+            <button id="btn-scan-new-list" type="button" class="btn btn-sm"><svg class="ico"><use href="#i-plus"/></svg> Nowa lista</button>
+          </div>
+          <div id="scan-saved-lists" class="scan-saved-lists"></div>
+
+          <form id="scan-list-form" class="scan-editor-form">
+            <input id="scan-ed-id" type="hidden" value="" />
+            <div class="scan-editor-grid">
+              <div class="form-row" style="grid-column:span 2">
+                <label>Nazwa listy skanowania</label>
+                <input id="scan-ed-name" type="text" placeholder="np. Służby + PMR, Lokalne 2m/70cm, Lotnictwo" required />
+              </div>
+              <div class="form-row">
+                <label>Próg ponad szum (<span id="scan-ed-snr-lbl" class="tnum">8 dB</span>)</label>
+                <input id="scan-ed-snr" type="range" min="4" max="22" step="1" value="8" />
+              </div>
+              <div class="form-row">
+                <label>Podtrzymanie (<span id="scan-ed-hold-lbl" class="tnum">2.5 s</span>)</label>
+                <input id="scan-ed-hold" type="range" min="0.5" max="10" step="0.5" value="2.5" />
+              </div>
+              <div class="form-row">
+                <label>Czas nasłuchu na kanał (ms)</label>
+                <input id="scan-ed-dwell" type="number" min="150" max="1500" step="20" value="260" />
+              </div>
+              <div class="form-row" style="justify-content:flex-end">
+                <label>&nbsp;</label>
+                <button id="btn-scan-add-live" type="button" class="btn btn-sm"><svg class="ico"><use href="#i-plus"/></svg> Dodaj bieżące radio</button>
+              </div>
+            </div>
+
+            <div class="scan-picker-head">
+              <strong>Wybierz kanały do skanowania (<span id="scan-ed-sel-cnt" class="tnum">0</span> wybranych)</strong>
+              <span class="mode-desc">Zaznacz z Ulubionych, swoich grup lub kanałów predefiniowanych</span>
+            </div>
+            <div id="scan-ed-extra-chips" class="scan-extra-chips"></div>
+            <div id="scan-channel-picker" class="scan-channel-picker"></div>
+            <div id="scan-ed-msg" class="status-note"></div>
+
+            <div class="oobe-modal-foot" style="padding:10px 0 0;border-top:1px solid #222630">
+              <button type="button" id="btn-scan-cancel" class="oobe-sec-btn">Zamknij</button>
+              <button type="button" id="btn-scan-save-and-run" class="btn btn-sm">Zapisz i skanuj</button>
+              <button type="submit" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-save"/></svg> <span class="rs-login-btn-label">Zapisz listę</span></button>
+            </div>
+          </form>
         </div>
       </div>
     </div>

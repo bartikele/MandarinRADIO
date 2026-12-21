@@ -40,7 +40,7 @@ use crate::advanced::{
     catalog_payload, installer::CodecInstallerManager, ActiveAdvancedConfig, AdvancedEngine,
     CustomModeDef, CustomModeStore,
 };
-use crate::auth::{AuthManager, UserChannel, UserRole, SESSION_TTL_SECS};
+use crate::auth::{AuthManager, ScanList, ScanListChannel, UserChannel, UserRole, SESSION_TTL_SECS};
 use crate::config::{default_presets, AppConfig, DemodMode};
 use crate::driver_win::{
     inspect_driver_status, install_winusb_driver_auto, WinDriverInstallResult, WinDriverStatus,
@@ -56,6 +56,7 @@ use crate::dsp::{
         DigitalEngine, DigitalMessage,
     },
     tone::{CTCSS_TONES, DCS_CODES},
+    scanner_bank::{BankScanAction, BankScanner},
     IQ_LUT,
 };
 use crate::feedback::{FeedbackKind, FeedbackStore};
@@ -332,6 +333,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/user/groups/{gid}/channels/{cid}", delete(api_user_delete_group_channel))
         .route("/api/user/channels/{cid}/favorite", post(api_user_toggle_channel_fav))
         .route("/api/user/favorite-bands", get(api_user_get_favorite_bands).post(api_user_toggle_favorite_band))
+        .route("/api/user/scan-lists", get(api_user_list_scan_lists).post(api_user_upsert_scan_list))
+        .route("/api/user/scan-lists/{id}", delete(api_user_delete_scan_list))
         // Admin DMR Virtual Hotspot (BrandMeister / DMR+ / TGIF)
         .route("/api/dmr-hotspot/status", get(api_dmr_hotspot_status))
         .route("/api/admin/dmr-hotspot", post(api_admin_dmr_hotspot))
@@ -367,6 +370,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/advanced/catalog", get(api_advanced_catalog))
         .route("/api/advanced/codecs", get(api_advanced_codecs))
         .route("/api/advanced/codecs/install", post(api_advanced_install_codec))
+        // Internet TV (IPTV) Public Legal Catalog, Persistent Admin Sources & HLS Anti-CORS Proxy
+        .route("/api/iptv/catalog", get(api_iptv_catalog))
+        .route("/api/iptv/proxy", get(api_iptv_proxy))
+        .route("/api/iptv/sources", get(api_iptv_list_sources))
+        .route("/api/admin/iptv/sources", post(api_admin_iptv_add_source))
+        .route("/api/admin/iptv/sources/{id}", delete(api_admin_iptv_delete_source))
         .route(
             "/api/advanced/custom-modes",
             get(api_advanced_list_custom).post(api_advanced_save_custom),
@@ -1687,6 +1696,140 @@ async fn api_advanced_catalog(State(state): State<AppState>) -> Json<serde_json:
     Json(catalog_payload(&custom))
 }
 
+async fn api_iptv_catalog(Query(params): Query<HashMap<String, String>>) -> Json<crate::iptv::IptvCatalogResponse> {
+    let cat = params.get("cat").map(|s| s.as_str()).unwrap_or("pl");
+    let q = params.get("q").map(|s| s.as_str());
+    let custom_m3u = params.get("m3u").map(|s| s.as_str());
+    let refresh = params.get("refresh").map(|s| s == "1" || s == "true").unwrap_or(false);
+    Json(crate::iptv::fetch_iptv_catalog(cat, custom_m3u, q, refresh).await)
+}
+
+async fn api_iptv_list_sources() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "ok": true,
+        "sources": crate::iptv::list_admin_sources(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct AdminIptvSourceReq {
+    #[serde(default)]
+    kind: String,
+    name: String,
+    url: String,
+    #[serde(default)]
+    group: String,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    logo: Option<String>,
+}
+
+async fn api_admin_iptv_add_source(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AdminIptvSourceReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    match crate::iptv::add_admin_source(
+        &req.kind,
+        &req.name,
+        &req.url,
+        &req.group,
+        &req.country,
+        req.logo.as_deref(),
+    ) {
+        Ok(entry) => Json(serde_json::json!({
+            "ok": true,
+            "source": entry,
+            "sources": crate::iptv::list_admin_sources(),
+            "message": "Dodano źródło IPTV do stałej listy kanałów!",
+        }))
+        .into_response(),
+        Err(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": msg })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_admin_iptv_delete_source(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    let deleted = crate::iptv::delete_admin_source(&id);
+    Json(serde_json::json!({
+        "ok": deleted,
+        "sources": crate::iptv::list_admin_sources(),
+        "message": if deleted { "Usunięto źródło IPTV." } else { "Nie znaleziono źródła." },
+    }))
+    .into_response()
+}
+
+async fn api_iptv_proxy(
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(raw_url) = params.get("url").map(|s| s.as_str()) else {
+        return (StatusCode::BAD_REQUEST, "Brak parametru ?url=...").into_response();
+    };
+    let token = extract_token(&headers).or_else(|| params.get("token").cloned());
+    match crate::iptv::proxy_iptv_request(raw_url, token.as_deref()).await {
+        Ok(crate::iptv::ProxyPayload::Manifest(m3u8)) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/vnd.apple.mpegurl; charset=utf-8".to_string()),
+                (header::CACHE_CONTROL, "no-cache".to_string()),
+            ],
+            m3u8,
+        )
+            .into_response(),
+        Ok(crate::iptv::ProxyPayload::Binary { content_type, bytes }) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "public, max-age=30".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err((code, msg)) => (
+            StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),
+            msg,
+        )
+            .into_response(),
+    }
+}
+
 async fn api_advanced_codecs(State(state): State<AppState>) -> Json<serde_json::Value> {
     let codecs = state.codec_installer.list_status();
     Json(serde_json::json!({ "codecs": codecs }))
@@ -1982,6 +2125,86 @@ enum ClientMsg {
         #[serde(default)]
         params: HashMap<String, serde_json::Value>,
     },
+    /// Normal-Mode Channel Bank Scanner (loop through saved Scan List, pause on real RF transmission!)
+    BankScan {
+        action: String, // "start" | "stop" | "skip" | "hold" | "resume" | "update_params"
+        #[serde(default)]
+        list_name: Option<String>,
+        #[serde(default)]
+        channels: Option<Vec<ScanListChannel>>,
+        #[serde(default)]
+        snr_threshold_db: Option<f32>,
+        #[serde(default)]
+        hold_sec: Option<f32>,
+        #[serde(default)]
+        dwell_ms: Option<u32>,
+    },
+}
+
+fn apply_bank_scan_actions(
+    actions: Vec<BankScanAction>,
+    rx_state: &Arc<RwLock<SharedReceiverState>>,
+    dirty: &Arc<std::sync::atomic::AtomicBool>,
+    hw_cmd_tx: &Arc<RwLock<mpsc::Sender<HardwareCommand>>>,
+    events_tx: &broadcast::Sender<serde_json::Value>,
+    out_tx: &mpsc::Sender<Message>,
+    sample_rate: u32,
+) {
+    for act in actions {
+        match act {
+            BankScanAction::TuneChannel(ch) => {
+                let spec = ch.mode.spec();
+                let mut need_center_hw = false;
+                let snap = {
+                    let mut rx = rx_state.write();
+                    rx.tune_freq_hz = ch.freq_hz;
+                    rx.mode = ch.mode;
+                    rx.low_cut_hz = ch.low_cut_hz.unwrap_or(spec.default_low_cut);
+                    rx.high_cut_hz = ch.high_cut_hz.unwrap_or(spec.default_high_cut);
+                    if let Some(sq) = ch.squelch_db {
+                        rx.squelch_db = sq;
+                    }
+                    if let Some(ref tm) = ch.tone_mode {
+                        rx.tone_mode = tm.clone();
+                    } else {
+                        rx.tone_mode = "off".to_string();
+                    }
+                    if let Some(ct) = ch.ctcss_hz {
+                        rx.ctcss_hz = ct;
+                    }
+                    if let Some(dc) = ch.dcs_code {
+                        rx.dcs_code = dc;
+                    }
+                    if let Some(inv) = ch.dcs_inverted {
+                        rx.dcs_inverted = inv;
+                    }
+                    let half = (sample_rate as i64) * 42 / 100;
+                    if (ch.freq_hz as i64 - rx.center_freq_hz as i64).abs() > half {
+                        rx.center_freq_hz = ch.freq_hz;
+                        need_center_hw = true;
+                    }
+                    rx.clone()
+                };
+                if need_center_hw {
+                    let tx = hw_cmd_tx.read().clone();
+                    let _ = tx.try_send(HardwareCommand::SetCenterFreq(ch.freq_hz));
+                }
+                dirty.store(true, Ordering::Release);
+                let _ = events_tx.send(serde_json::json!({
+                    "type": "receiver_sync",
+                    "source_id": 0u64,
+                    "receiver": snap,
+                }));
+            }
+            BankScanAction::EmitState(snap) => {
+                let payload = serde_json::json!({
+                    "type": "bank_scan_state",
+                    "scan": snap,
+                });
+                let _ = out_tx.try_send(Message::Text(payload.to_string().into()));
+            }
+        }
+    }
 }
 
 /// Backward-compatible raw 16-bit PCM fallback for older cached browser tabs that have not yet negotiated IMA-ADPCM.
@@ -2308,6 +2531,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let dsp_rtltcp_flag = state.rtltcp_server.active_flag();
     let adv_cfg = Arc::new(RwLock::new(ActiveAdvancedConfig::default()));
     let dsp_adv_cfg = adv_cfg.clone();
+    let bank_scanner = Arc::new(RwLock::new(BankScanner::new()));
+    let dsp_scanner = bank_scanner.clone();
     let dsp_out_tx = ctrl_tx.clone();
     let dsp_audio_tx = audio_tx.clone();
     let dsp_task = tokio::spawn(async move {
@@ -2723,8 +2948,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }));
             }
 
-            // Stream live SSTV VIS/progress status and completed PNG images!
-            if params.mode == DemodMode::Sstv {
+            // Stream live SSTV / NOAA APT / METEOR-M2 image status and decoded PNG images!
+            if matches!(params.mode, DemodMode::Sstv | DemodMode::NoaaApt | DemodMode::Meteor) {
                 for ev in digital.take_sstv_updates() {
                     match ev {
                         SstvOutput::Status(st) => {
@@ -2735,35 +2960,46 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
                         }
                         SstvOutput::Image(img) => {
+                            let is_live_update = img.id.starts_with("noaa-live-") || img.id.starts_with("meteor-live-");
                             {
                                 let mut g = dsp_sstv.write();
+                                if let Some(pos) = g.iter().position(|x| x.id == img.id) {
+                                    g.remove(pos);
+                                }
                                 g.insert(0, img.clone());
-                                if g.len() > 12 {
-                                    g.truncate(12);
+                                if g.len() > 16 {
+                                    g.truncate(16);
                                 }
                             }
                             let _ = dsp_store.events_tx.send(serde_json::json!({
                                 "type": "sstv_image",
                                 "image": img,
                             }));
-                            let log_payload = serde_json::json!({
-                                "type": "digital",
-                                "message": DigitalMessage::with_meta(
-                                    "SSTV",
-                                    Some(img.mode_name.clone()),
-                                    None,
-                                    format!(
-                                        "Odebrano obraz {} ({}×{}, sync {}%) @ {:.3} MHz",
-                                        img.mode_name,
-                                        img.width,
-                                        img.height,
-                                        img.quality_pct,
-                                        img.freq_hz as f64 / 1e6
+                            if !is_live_update {
+                                let proto_lbl = match params.mode {
+                                    DemodMode::NoaaApt => "NOAA-APT",
+                                    DemodMode::Meteor => "METEOR-M2",
+                                    _ => "SSTV",
+                                };
+                                let log_payload = serde_json::json!({
+                                    "type": "digital",
+                                    "message": DigitalMessage::with_meta(
+                                        proto_lbl,
+                                        Some(img.mode_name.clone()),
+                                        None,
+                                        format!(
+                                            "Odebrano obraz {} ({}×{}, sync {}%) @ {:.3} MHz",
+                                            img.mode_name,
+                                            img.width,
+                                            img.height,
+                                            img.quality_pct,
+                                            img.freq_hz as f64 / 1e6
+                                        ),
+                                        None,
                                     ),
-                                    None,
-                                ),
-                            });
-                            let _ = dsp_out_tx.try_send(Message::Text(log_payload.to_string().into()));
+                                });
+                                let _ = dsp_out_tx.try_send(Message::Text(log_payload.to_string().into()));
+                            }
                         }
                     }
                 }
@@ -2817,12 +3053,45 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }
             }
 
+            // Smart Normal-Mode Channel Bank Scanner (true spectral SNR + FM quieting carrier detector)
+            let scan_muted = {
+                let mut sc = dsp_scanner.write();
+                if sc.is_active() {
+                    let acts = sc.process_block(
+                        Instant::now(),
+                        &block.samples,
+                        block.center_freq_hz,
+                        block.sample_rate,
+                        out.s_meter_db,
+                        out.fm_oob_noise,
+                        out.tone_matched,
+                        digital.is_voice_synced(params.mode),
+                    );
+                    let m = sc.should_mute_audio();
+                    drop(sc);
+                    if !acts.is_empty() {
+                        apply_bank_scan_actions(
+                            acts,
+                            &dsp_rx_state,
+                            &dsp_dirty,
+                            &dsp_hw_cmd_tx,
+                            &dsp_store.events_tx,
+                            &dsp_out_tx,
+                            block.sample_rate,
+                        );
+                    }
+                    m
+                } else {
+                    false
+                }
+            };
+
             let pcm_slice = adv_pcm
                 .as_deref()
                 .or(ext_pcm.as_deref())
                 .unwrap_or(&out.audio_pcm);
             if !pcm_slice.is_empty() {
-                let send_pcm = !dsp_muted.load(Ordering::Relaxed);
+                let send_pcm = !dsp_muted.load(Ordering::Relaxed) && !scan_muted;
                 let use_adpcm = dsp_adpcm.load(Ordering::Relaxed);
                 let tier = dsp_tier.load(Ordering::Relaxed).min(2);
                 let step = match tier { 1 => 2, 2 => 3, _ => 1 };
@@ -2870,6 +3139,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }) => {
                     if state.rtltcp_server.is_active() {
                         continue;
+                    }
+                    // Manual tune stops active bank scan cleanly so manual control always wins
+                    if bank_scanner.read().is_active() {
+                        let snap = bank_scanner.write().stop();
+                        let _ = ctrl_tx.try_send(Message::Text(
+                            serde_json::json!({ "type": "bank_scan_state", "scan": snap }).to_string().into(),
+                        ));
                     }
                     let tune_freq_hz = tune_freq_hz
                         .map(|f| f.clamp(crate::config::MIN_FREQ_HZ, crate::config::MAX_FREQ_HZ));
@@ -3145,6 +3421,54 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     let mut g = adv_cfg.write();
                     g.active_feature_id = feature_id;
                     g.params = params;
+                }
+                Ok(ClientMsg::BankScan {
+                    action,
+                    list_name,
+                    channels,
+                    snr_threshold_db,
+                    hold_sec,
+                    dwell_ms,
+                }) => {
+                    if state.rtltcp_server.is_active() {
+                        continue;
+                    }
+                    let hw = state.hw_state.read().clone();
+                    let acts = match action.as_str() {
+                        "start" => {
+                            let chs = channels.unwrap_or_default();
+                            bank_scanner.write().start(
+                                list_name.unwrap_or_else(|| "Lista skanowania".to_string()),
+                                chs,
+                                snr_threshold_db.unwrap_or(8.0),
+                                hold_sec.unwrap_or(2.5),
+                                dwell_ms.unwrap_or(260),
+                                hw.center_freq_hz,
+                                hw.sample_rate,
+                            )
+                        }
+                        "stop" => vec![BankScanAction::EmitState(bank_scanner.write().stop())],
+                        "skip" => bank_scanner.write().skip_current(hw.center_freq_hz, hw.sample_rate),
+                        "hold" => vec![BankScanAction::EmitState(bank_scanner.write().pause_on_current())],
+                        "resume" => bank_scanner.write().resume(hw.center_freq_hz, hw.sample_rate),
+                        "update_params" => vec![BankScanAction::EmitState(
+                            bank_scanner
+                                .write()
+                                .update_params(snr_threshold_db, hold_sec, dwell_ms),
+                        )],
+                        _ => Vec::new(),
+                    };
+                    if !acts.is_empty() {
+                        apply_bank_scan_actions(
+                            acts,
+                            &state.receiver_state,
+                            &state.receiver_dirty,
+                            &state.hw_cmd_tx,
+                            &state.broadcast_store.events_tx,
+                            &ctrl_tx,
+                            hw.sample_rate,
+                        );
+                    }
                 }
                 Err(e) => {
                     debug!("Invalid WS JSON message: {} ({})", e, txt);
@@ -3489,6 +3813,78 @@ async fn api_user_toggle_favorite_band(
         Ok(favorite_bands) => Json(serde_json::json!({
             "ok": true,
             "favorite_bands": favorite_bands,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---- User Saved Channel Scan Lists (Normal-Mode Bank Scanner) ----
+
+async fn api_user_list_scan_lists(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    Json(serde_json::json!({
+        "ok": true,
+        "scan_lists": state.auth.list_scan_lists(&user.username),
+    }))
+    .into_response()
+}
+
+async fn api_user_upsert_scan_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(list): Json<ScanList>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state.auth.upsert_scan_list(&user.username, list) {
+        Ok(saved) => Json(serde_json::json!({
+            "ok": true,
+            "scan_list": saved,
+            "scan_lists": state.auth.list_scan_lists(&user.username),
+            "message": "Zapisano listę skanowania!",
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_user_delete_scan_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    match state.auth.delete_scan_list(&user.username, &id) {
+        Ok(()) => Json(serde_json::json!({
+            "ok": true,
+            "scan_lists": state.auth.list_scan_lists(&user.username),
+            "message": "Usunięto listę skanowania.",
         }))
         .into_response(),
         Err(e) => (

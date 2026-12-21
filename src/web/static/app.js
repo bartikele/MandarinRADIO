@@ -746,9 +746,9 @@
 
   function defaultOutputsForMode(mode) {
     const m = String(mode || '').toLowerCase();
-    if (m === 'sstv') return ['image'];
+    if (['sstv', 'noaa_apt', 'meteor'].includes(m)) return ['image'];
     if (['dmr', 'ysf', 'dstar', 'm17', 'p25', 'nxdn', 'ism433', 'stqc'].includes(m)) return ['voice', 'data'];
-    if (['aprs', 'ft8', 'ft4', 'rtty', 'psk31', 'pocsag', 'wspr', 'adsb', 'dig', 'data'].includes(m)) return ['data'];
+    if (['aprs', 'ft8', 'ft4', 'rtty', 'psk31', 'pocsag', 'wspr', 'adsb', 'acars', 'ais', 'dig', 'data'].includes(m)) return ['data'];
     return ['voice'];
   }
 
@@ -1057,6 +1057,10 @@
     wspr: { stream: false, title: 'Odbiór beaconów — WSPR', placeholder: 'Nasłuchiwanie WSPR (cykle 2 min) — odebrane stacje i lokatory pojawią się tutaj...' },
     sstv: { stream: false, title: 'Log odbioru — SSTV', placeholder: 'Nasłuchiwanie nagłówków VIS (Martin / Scottie / Robot / PD120) — odebrane obrazy wyświetlą się w oknie SSTV powyżej...' },
     adsb: { stream: false, title: 'Odbiór ramek — ADS-B (1090 MHz)', placeholder: 'Nasłuchiwanie ADS-B 1090 MHz — odebrane ICAO, callsigny i dane lotu pojawią się tutaj...' },
+    acars: { stream: false, title: 'Depesze lotnicze — ACARS VHF (AM-MSK 2400 bps)', placeholder: 'Nasłuchiwanie ACARS 131.550 / 131.725 MHz (AM-MSK 2400 bps) — rejestracje samolotów, numery lotów, etykiety i wiadomości tekstowe pojawią się tutaj...' },
+    ais: { stream: false, title: 'Ruch morski — AIS (161.975 / 162.025 MHz, GMSK/FM)', placeholder: 'Nasłuchiwanie AIS 9600 bps GMSK/FM — nazwy statków, MMSI, pozycje GPS, kursy (COG), prędkości (SOG) i porty docelowe pojawią się tutaj oraz na Mapie...' },
+    noaa_apt: { stream: false, title: 'Satelity pogodowe — NOAA 15/18/19 APT (137 MHz FM)', placeholder: 'Nasłuchiwanie NOAA APT (137.620 / 137.9125 / 137.100 MHz, FM ±20 kHz, podnośna 2400 Hz) — obrazy Ziemi PNG pojawią się automatycznie w oknie obrazów powyżej...' },
+    meteor: { stream: false, title: 'Satelity pogodowe — METEOR-M2-3 / M2-4 LRPT (137.900 MHz FM)', placeholder: 'Nasłuchiwanie METEOR-M2 LRPT (137.900 / 137.100 MHz, FM/OQPSK ±65 kHz, 72 ksps) — status synchronizacji CADU i podgląd obrazów Ziemi pojawią się powyżej...' },
     ism433: { stream: false, title: 'Czujniki pogodowe i telemetria — ISM 433 / LPD433', placeholder: 'Nasłuchiwanie czujników 433.920 MHz / LPD433 (OOK/ASK: Nexus, TFA, Prologue, Auriol, Alecto, Bresser, Oregon, EV1527)...' },
     m17: { stream: false, title: 'Dane i znaki — M17', placeholder: 'Nasłuchiwanie M17 4FSK — znaki SRC/DST i metadane pojawią się tutaj...' },
     dmr: { stream: false, title: 'Ramki i metadane — DMR', placeholder: 'Nasłuchiwanie DMR 4FSK — Color Code, szczelina (TS1/TS2), TalkGroup i ID pojawią się tutaj...' },
@@ -1101,6 +1105,38 @@
       { band: '2m', freq: 144_170_000, label: '144.170 MHz' },
       { band: '70cm', freq: 432_170_000, label: '432.170 MHz' },
     ],
+    acars: [
+      { band: 'Świat', freq: 131_550_000, label: '131.550 MHz' },
+      { band: 'EU 1', freq: 131_725_000, label: '131.725 MHz' },
+      { band: 'EU 2', freq: 131_525_000, label: '131.525 MHz' },
+      { band: 'EU 3', freq: 131_825_000, label: '131.825 MHz' },
+      { band: 'EU 4', freq: 131_450_000, label: '131.450 MHz' },
+      { band: 'EU 5', freq: 131_475_000, label: '131.475 MHz' },
+      { band: 'VHF', freq: 136_900_000, label: '136.900 MHz' },
+    ],
+    ais: [
+      { band: 'AIS A (87B)', freq: 161_975_000, label: '161.975 MHz' },
+      { band: 'AIS B (88B)', freq: 162_025_000, label: '162.025 MHz' },
+    ],
+    noaa_apt: [
+      { band: 'NOAA-15', freq: 137_620_000, label: '137.620 MHz' },
+      { band: 'NOAA-18', freq: 137_912_500, label: '137.9125 MHz' },
+      { band: 'NOAA-19', freq: 137_100_000, label: '137.100 MHz' },
+    ],
+    meteor: [
+      { band: 'METEOR-M2-3', freq: 137_900_000, label: '137.900 MHz' },
+      { band: 'METEOR-M2-4', freq: 137_900_000, label: '137.900 MHz' },
+      { band: 'METEOR Alt', freq: 137_100_000, label: '137.100 MHz' },
+    ],
+  };
+
+  const FREQ_RIBBON_META = {
+    ft8: { label: 'FT8', mod: 'USB' },
+    ft4: { label: 'FT4', mod: 'USB' },
+    acars: { label: 'ACARS', mod: 'AM-MSK' },
+    ais: { label: 'AIS', mod: 'GMSK/FM' },
+    noaa_apt: { label: 'NOAA APT', mod: 'FM 40 kHz' },
+    meteor: { label: 'METEOR-M2', mod: 'FM/LRPT' },
   };
 
   function tuneFtxPreset(modeId, item) {
@@ -1111,11 +1147,11 @@
     } else {
       updateFtxFreqBar();
     }
-    const modeLbl = modeId.toUpperCase();
+    const meta = FREQ_RIBBON_META[modeId] || { label: modeId.toUpperCase(), mod: 'USB' };
     appendDigitalLog({
-      protocol: modeLbl,
+      protocol: meta.label,
       kind: 'status',
-      text: `Nastrojono ${item.band} ${modeLbl}: ${item.label} (USB).`,
+      text: `Nastrojono ${item.band} ${meta.label}: ${item.label} (${meta.mod}).`,
     });
   }
 
@@ -1126,18 +1162,18 @@
     bar.classList.toggle('hidden', !list);
     if (!list) return;
 
-    const modeLbl = state.mode.toUpperCase();
+    const meta = FREQ_RIBBON_META[state.mode] || { label: state.mode.toUpperCase(), mod: 'USB' };
     if ($('ftx-freq-label')) {
-      $('ftx-freq-label').textContent = `Częstotliwości ${modeLbl} (USB):`;
+      $('ftx-freq-label').textContent = `Częstotliwości ${meta.label} (${meta.mod}):`;
     }
 
-    const activeItem = list.find((x) => Math.abs(state.tuneFreqHz - x.freq) <= 1_000) || null;
+    const activeItem = list.find((x) => Math.abs(state.tuneFreqHz - x.freq) <= 2_500) || null;
     const sel = $('ftx-freq-select');
     if (sel) {
       if (sel.dataset.mode !== state.mode) {
         sel.dataset.mode = state.mode;
-        sel.innerHTML = `<option value="">— Wybierz pasmo ${modeLbl} —</option>` + list.map(
-          (x) => `<option value="${x.freq}">${x.band} — ${x.label} (${modeLbl} USB)</option>`
+        sel.innerHTML = `<option value="">— Wybierz kanał ${meta.label} —</option>` + list.map(
+          (x) => `<option value="${x.freq}">${x.band} — ${x.label} (${meta.mod})</option>`
         ).join('');
       }
       sel.value = activeItem ? String(activeItem.freq) : '';
@@ -1148,7 +1184,7 @@
       if (pills.dataset.mode !== state.mode) {
         pills.dataset.mode = state.mode;
         pills.innerHTML = list.map((x) => (
-          `<button type="button" class="ftx-freq-pill tnum" data-freq="${x.freq}" title="${x.band} ${modeLbl} (${x.label} USB)">`
+          `<button type="button" class="ftx-freq-pill tnum" data-freq="${x.freq}" title="${x.band} ${meta.label} (${x.label} ${meta.mod})">`
           + `<span class="ftx-band">${x.band}</span><span>${x.label}</span></button>`
         )).join('');
         pills.querySelectorAll('.ftx-freq-pill').forEach((btn) => {
@@ -1438,9 +1474,11 @@
       if ($('btn-map-clear')) $('btn-map-clear').classList.toggle('hidden', !isAdmin);
       if ($('admin-danger-zone')) $('admin-danger-zone').classList.toggle('hidden', !isAdmin);
       state.userGroups = Array.isArray(user.groups) ? user.groups : [];
+      state.scanLists = Array.isArray(user.scan_lists) ? user.scan_lists : [];
       state.activeSettingsPane = 'my-channels';
       rebuildMobileSettingsSelect(isAdmin);
       renderUserChannelsCard();
+      refreshScanListSelector();
       renderBookmarks(user.bookmarks || []);
       loadPresetsCatalog();
       loadDmrHotspotStatus();
@@ -1995,12 +2033,21 @@
   function updateSstvViewerBar() {
     const bar = $('sstv-viewer-bar');
     if (!bar) return;
-    const active = state.mode === 'sstv';
+    const active = ['sstv', 'noaa_apt', 'meteor'].includes(state.mode);
     bar.classList.toggle('hidden', !active);
-    if (active && !state.sstvLoaded) {
-      loadSstvImages();
+    if (active) {
+      if ($('sstv-mode-badge')) {
+        if (state.mode === 'noaa_apt') $('sstv-mode-badge').textContent = 'NOAA APT 137 MHz';
+        else if (state.mode === 'meteor') $('sstv-mode-badge').textContent = 'METEOR-M2 LRPT';
+        else if ($('sstv-mode-badge').textContent.includes('NOAA') || $('sstv-mode-badge').textContent.includes('METEOR')) {
+          $('sstv-mode-badge').textContent = 'SSTV';
+        }
+      }
+      if (!state.sstvLoaded) {
+        loadSstvImages();
+      }
+      renderSstvGallery();
     }
-    if (active) renderSstvGallery();
   }
 
   async function loadSstvImages() {
@@ -3406,6 +3453,42 @@
       }
     }
 
+    // Automatically tune to 131.550 MHz when switching to ACARS (AM-MSK) outside VHF ACARS band
+    if (modeId === 'acars' && opts.autoTune !== false) {
+      const inAcars = state.tuneFreqHz >= 131_000_000 && state.tuneFreqHz <= 137_000_000;
+      if (!inAcars) {
+        setTuneFreq(131_550_000, true);
+        appendDigitalLog({ protocol: 'ACARS', kind: 'status', text: 'Tryb ACARS (AM-MSK 2400 bps): automatycznie nastrojono na 131.550 MHz (depesze lotnicze).' });
+      }
+    }
+
+    // Automatically tune to 161.975 MHz when switching to AIS (GMSK/FM) outside Marine AIS channels
+    if (modeId === 'ais' && opts.autoTune !== false) {
+      const inAis = state.tuneFreqHz >= 161_900_000 && state.tuneFreqHz <= 162_100_000;
+      if (!inAis) {
+        setTuneFreq(161_975_000, true);
+        appendDigitalLog({ protocol: 'AIS', kind: 'status', text: 'Tryb AIS (GMSK/FM 9600 bps): automatycznie nastrojono na 161.975 MHz (Ch 87B — statki + Mapa).' });
+      }
+    }
+
+    // Automatically tune to 137.620 MHz (NOAA-15) for NOAA APT outside 137–138 MHz
+    if (modeId === 'noaa_apt' && opts.autoTune !== false) {
+      const inWxSat = state.tuneFreqHz >= 137_000_000 && state.tuneFreqHz <= 138_000_000;
+      if (!inWxSat) {
+        setTuneFreq(137_620_000, true);
+        appendDigitalLog({ protocol: 'NOAA-APT', kind: 'status', text: 'Tryb NOAA APT (FM ±20 kHz): automatycznie nastrojono na 137.620 MHz (NOAA-15, obrazy Ziemi).' });
+      }
+    }
+
+    // Automatically tune to 137.900 MHz (METEOR-M2-3 / M2-4) for METEOR-M2 outside 137–138 MHz
+    if (modeId === 'meteor' && opts.autoTune !== false) {
+      const inWxSat = state.tuneFreqHz >= 137_000_000 && state.tuneFreqHz <= 138_000_000;
+      if (!inWxSat) {
+        setTuneFreq(137_900_000, true);
+        appendDigitalLog({ protocol: 'METEOR-M2', kind: 'status', text: 'Tryb METEOR-M2 (FM/LRPT ±65 kHz): automatycznie nastrojono na 137.900 MHz (obrazy Ziemi).' });
+      }
+    }
+
     drawRuler();
     updateBroadcastBars();
   }
@@ -3915,7 +3998,7 @@
 
   function renderDecoders(decoders) {
     state.decoders = decoders;
-    let html = `<div class="tool-row"><div><strong>Wbudowany silnik Rust DSP</strong><div class="tool-hint">WFM/RDS (240 kSPS + FEC), DAB/DAB+ (HE-AAC + MOT), DMR (BS/MS/DMO TS1/TS2 AMBE+2), P25 (IMBE + Trunking), NXDN48/96 (AMBE+2 + Scrambler), YSF (DN/VW), M17 (Codec2), D-STAR (AMBE), FT8 &amp; FT4 (Mapa), RTTY (Mapa), SSTV (Obrazy PNG), NFM (CTCSS/DCS), APRS 2m (Mapa), POCSAG, STQC (DSP-50 OSP/PSP), PSK31, CW, ADS-B, ISM 433 / LPD433 (Czujniki pogodowe OOK/ASK)</div></div><span class="tool-ok">WBUDOWANY</span></div>`;
+    let html = `<div class="tool-row"><div><strong>Wbudowany silnik Rust DSP</strong><div class="tool-hint">WFM/RDS (240 kSPS + FEC), DAB/DAB+ (HE-AAC + MOT), DMR (BS/MS/DMO TS1/TS2 AMBE+2), P25 (IMBE + Trunking), NXDN48/96 (AMBE+2 + Scrambler), YSF (DN/VW), M17 (Codec2), D-STAR (AMBE), FT8 &amp; FT4 (Mapa), RTTY (Mapa), SSTV &amp; NOAA APT / METEOR-M2 (Obrazy Ziemi PNG), NFM (CTCSS/DCS), APRS 2m (Mapa), ACARS (AM-MSK 131.550 MHz), AIS (GMSK/FM Statki + Mapa), POCSAG, STQC (DSP-50 OSP/PSP), PSK31, CW, ADS-B, ISM 433 / LPD433 (Czujniki pogodowe OOK/ASK)</div></div><span class="tool-ok">WBUDOWANY</span></div>`;
     for (const d of decoders) {
       html += `<div class="tool-row"><div><strong>${d.tool}</strong> — ${d.modes}<div class="tool-hint">${d.available ? d.resolved_path : d.install_hint}</div></div><span class="${d.available ? 'tool-ok' : 'tool-miss'}">${d.available ? 'GOTOWY' : 'OPCJONALNY'}</span></div>`;
     }
@@ -4546,6 +4629,8 @@
           applyRdsUi(msg.rds);
         } else if (msg.type === 'tone_detect') {
           applyToneDetectUi(msg);
+        } else if (msg.type === 'bank_scan_state' && msg.scan) {
+          applyBankScanStateUi(msg.scan);
         } else if (msg.type === 'fm_stations_update' && Array.isArray(msg.stations)) {
           state.fmStations = msg.stations;
           if ($('fm-scan-list')) renderFmScanList(msg.stations);
@@ -4585,8 +4670,10 @@
         } else if (msg.type === 'sstv_status' && msg.status) {
           handleSstvStatus(msg.status);
         } else if (msg.type === 'sstv_image' && msg.image) {
+          const existIdx = state.sstvImages.findIndex((x) => x.id === msg.image.id);
+          if (existIdx >= 0) state.sstvImages.splice(existIdx, 1);
           state.sstvImages.unshift(msg.image);
-          if (state.sstvImages.length > 12) state.sstvImages.length = 12;
+          if (state.sstvImages.length > 16) state.sstvImages.length = 16;
           state.sstvActiveId = msg.image.id;
           renderSstvGallery();
         } else if (msg.type === 'sstv_cleared') {
@@ -6068,6 +6155,7 @@
       if (res && Array.isArray(res.groups)) {
         state.userGroups = res.groups;
         renderUserChannelsCard();
+        refreshScanListSelector();
         renderUserGroupsManage();
         populateRecChannelPicker();
       }
@@ -7833,7 +7921,7 @@
   }
 
   function isAdvMediaFeature(f) {
-    if (!f) return false;
+    if (!f || f.id === 'tv_iptv') return false;
     // Show the live Video/Image + Audio monitor for modes that actually produce images/video within RTL-SDR bandwidth
     // (SSTV, NOAA APT, WEFAX, Analog TV B&W + audio, FPV, Feld-Hell, Meteor/Low-rate Sat).
     // Wideband digital TV (DVB-T2 8 MHz, ATSC 6 MHz, DVB-S2 20 MHz) exceeds RTL-SDR's 2.56 MHz limit and shows
@@ -7845,6 +7933,254 @@
       || f.id === 'hi_hamdrm'
       || f.id === 'mar_wefax'
       || f.id === 'hft_feldhell';
+  }
+
+  // ---- Built-In Internet TV (IPTV / HLS / M3U) Player & Public Catalog Controller ----
+  const iptvState = {
+    category: 'pl',
+    channels: [],
+    adminSources: [],
+    activeUrl: '',
+    hls: null,
+    hlsLoadPromise: null,
+    loadedOnce: false,
+  };
+
+  function ensureHlsJsLoaded() {
+    if (window.Hls) return Promise.resolve(window.Hls);
+    if (iptvState.hlsLoadPromise) return iptvState.hlsLoadPromise;
+    iptvState.hlsLoadPromise = new Promise((resolve) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+      s.async = true;
+      s.onload = () => resolve(window.Hls || null);
+      s.onerror = () => resolve(null);
+      document.head.appendChild(s);
+    });
+    return iptvState.hlsLoadPromise;
+  }
+
+  function stopIptvPlayback(silent = false) {
+    if (iptvState.hls) {
+      try { iptvState.hls.destroy(); } catch (_) {}
+      iptvState.hls = null;
+    }
+    const vid = $('iptv-video');
+    if (vid) {
+      try {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+      } catch (_) {}
+    }
+    iptvState.activeUrl = '';
+    if (!silent) {
+      if ($('iptv-status-pill')) $('iptv-status-pill').textContent = 'Zatrzymano';
+      if ($('iptv-overlay')) $('iptv-overlay').classList.remove('hidden');
+      if ($('iptv-overlay-text')) $('iptv-overlay-text').textContent = 'Odtwarzanie zatrzymane — kliknij kanał z listy poniżej, aby wznowić.';
+      renderIptvChannelGrid();
+    }
+  }
+
+  function buildIptvProxyUrl(rawUrl) {
+    const tok = state.authToken ? `&token=${encodeURIComponent(state.authToken)}` : '';
+    return `/api/iptv/proxy?url=${encodeURIComponent(rawUrl)}${tok}`;
+  }
+
+  async function playIptvChannel(ch) {
+    if (!ch || !ch.url) return;
+    stopIptvPlayback(true);
+    iptvState.activeUrl = ch.url;
+    renderIptvChannelGrid();
+
+    // Auto-mute WebSDR radio audio so TV sound plays cleanly without radio static
+    if (state.audioActive && typeof toggleAudio === 'function') {
+      toggleAudio();
+    }
+
+    const vid = $('iptv-video');
+    if ($('iptv-now-playing')) $('iptv-now-playing').textContent = ch.name || ch.url;
+    if ($('iptv-status-pill')) $('iptv-status-pill').textContent = 'Łączenie…';
+    if ($('iptv-overlay')) $('iptv-overlay').classList.remove('hidden');
+    if ($('iptv-overlay-text')) $('iptv-overlay-text').textContent = `Ładowanie strumienia: ${ch.name || ch.url}…`;
+
+    const proxied = buildIptvProxyUrl(ch.url);
+    const isDirectVideo = /\.(mp4|webm|ogg)(\?|$)/i.test(ch.url);
+
+    if (!vid) return;
+    if (isDirectVideo) {
+      vid.src = proxied;
+      vid.play().catch(() => {});
+      if ($('iptv-overlay')) $('iptv-overlay').classList.add('hidden');
+      if ($('iptv-status-pill')) $('iptv-status-pill').textContent = 'LIVE';
+      return;
+    }
+
+    const HlsLib = await ensureHlsJsLoaded();
+    if (HlsLib && HlsLib.isSupported()) {
+      const hls = new HlsLib({
+        enableWorker: true,
+        lowLatencyMode: true,
+        backBufferLength: 30,
+      });
+      iptvState.hls = hls;
+      hls.loadSource(proxied);
+      hls.attachMedia(vid);
+      hls.on(HlsLib.Events.MANIFEST_PARSED, (_ev, data) => {
+        if ($('iptv-overlay')) $('iptv-overlay').classList.add('hidden');
+        const lvls = (data && data.levels) || [];
+        const maxH = lvls.reduce((m, l) => Math.max(m, l.height || 0), 0);
+        if ($('iptv-status-pill')) $('iptv-status-pill').textContent = maxH ? `LIVE • ${maxH}p` : 'LIVE • HLS';
+        vid.play().catch(() => {});
+      });
+      hls.on(HlsLib.Events.ERROR, (_ev, data) => {
+        if (data && data.fatal) {
+          if ($('iptv-status-pill')) $('iptv-status-pill').textContent = 'Błąd strumienia';
+          if ($('iptv-overlay')) $('iptv-overlay').classList.remove('hidden');
+          if ($('iptv-overlay-text')) {
+            $('iptv-overlay-text').textContent = `Strumień „${ch.name}” jest chwilowo niedostępny lub blokowany regionalnie (${data.details || 'networkError'}). Wybierz inny kanał z listy.`;
+          }
+        }
+      });
+    } else if (vid.canPlayType('application/vnd.apple.mpegurl')) {
+      vid.src = proxied;
+      vid.onloadedmetadata = () => {
+        if ($('iptv-overlay')) $('iptv-overlay').classList.add('hidden');
+        if ($('iptv-status-pill')) $('iptv-status-pill').textContent = 'LIVE • HLS';
+        vid.play().catch(() => {});
+      };
+      vid.onerror = () => {
+        if ($('iptv-status-pill')) $('iptv-status-pill').textContent = 'Błąd strumienia';
+        if ($('iptv-overlay')) $('iptv-overlay').classList.remove('hidden');
+        if ($('iptv-overlay-text')) $('iptv-overlay-text').textContent = `Nie udało się odtworzyć „${ch.name}”. Spróbuj innego kanału.`;
+      };
+    } else {
+      if ($('iptv-status-pill')) $('iptv-status-pill').textContent = 'Brak wsparcia HLS';
+      if ($('iptv-overlay-text')) $('iptv-overlay-text').textContent = 'Nie udało się załadować biblioteki HLS.js (sprawdź dostęp do internetu).';
+    }
+  }
+
+  function renderIptvChannelGrid() {
+    const grid = $('iptv-channels-grid');
+    if (!grid) return;
+    const q = ($('iptv-search-input')?.value || '').trim().toLowerCase();
+    const list = iptvState.channels.filter((c) => {
+      if (!q) return true;
+      return `${c.name} ${c.group} ${c.country}`.toLowerCase().includes(q);
+    });
+    if ($('iptv-count-pill')) {
+      $('iptv-count-pill').textContent = `${list.length} ${list.length === 1 ? 'kanał' : 'kanałów'}`;
+    }
+    if (!list.length) {
+      grid.innerHTML = '<div class="mode-desc" style="padding:12px">Brak kanałów spełniających filtr wyszukiwania.</div>';
+      return;
+    }
+    grid.innerHTML = list.map((ch, idx) => {
+      const act = ch.url === iptvState.activeUrl;
+      const initials = (ch.name || 'TV').replace(/[^A-Za-z0-9ĄĆĘŁŃÓŚŹŻ]/g, '').slice(0, 3).toUpperCase() || 'TV';
+      const logoHtml = ch.logo
+        ? `<img class="adv-iptv-logo" src="${escapeHtml(ch.logo)}" loading="lazy" alt="" onerror="this.style.display='none'" />`
+        : `<span class="adv-iptv-logo-fallback">${escapeHtml(initials)}</span>`;
+      const sub = [ch.group, ch.country, ch.note].filter(Boolean).join(' • ');
+      return `<button type="button" class="adv-iptv-card ${act ? 'active' : ''}" data-iptv-idx="${idx}" title="${escapeHtml(ch.name)}">
+        ${logoHtml}
+        <div class="adv-iptv-card-info">
+          <span class="adv-iptv-card-name">${escapeHtml(ch.name)}</span>
+          <span class="adv-iptv-card-sub">${escapeHtml(sub)}</span>
+        </div>
+      </button>`;
+    }).join('');
+    grid.querySelectorAll('.adv-iptv-card').forEach((btn) => {
+      btn.onclick = () => {
+        const ch = list[Number(btn.dataset.iptvIdx)];
+        if (ch) playIptvChannel(ch);
+      };
+    });
+  }
+
+  async function loadIptvAdminSources() {
+    const panel = $('iptv-admin-panel');
+    const isAdmin = !!(state.user && state.user.role === 'admin');
+    if (panel) panel.classList.toggle('hidden', !isAdmin);
+    if (!isAdmin) return;
+    try {
+      const res = await apiFetch('/api/iptv/sources').then((r) => r.json());
+      iptvState.adminSources = Array.isArray(res.sources) ? res.sources : [];
+      renderIptvAdminSources();
+    } catch (_) {}
+  }
+
+  function renderIptvAdminSources() {
+    const listEl = $('iptv-admin-sources-list');
+    const cntEl = $('iptv-admin-count');
+    const src = iptvState.adminSources || [];
+    if (cntEl) cntEl.textContent = `${src.length} ${src.length === 1 ? 'źródło' : 'źródeł'}`;
+    if (!listEl) return;
+    if (!src.length) {
+      listEl.innerHTML = '<div class="mode-desc" style="padding:4px 0">Brak własnych źródeł administratora — dodaj powyżej dowolny link .m3u8 lub playlistę .m3u.</div>';
+      return;
+    }
+    listEl.innerHTML = src.map((s) => {
+      const kindLbl = s.kind === 'playlist' ? 'Playlista .m3u' : 'Kanał .m3u8';
+      const playBtn = s.kind === 'stream'
+        ? `<button type="button" class="btn btn-sm" data-adm-play="${escapeHtml(s.id)}">Odtwórz</button>`
+        : '';
+      return `<div class="adv-iptv-adm-row">
+        <div class="adv-iptv-adm-info">
+          <strong>${escapeHtml(s.name)} <span class="pill" style="font-size:10px;margin-left:4px">${escapeHtml(kindLbl)}</span> <span class="pill" style="font-size:10px">${escapeHtml(s.country || 'PL')} • ${escapeHtml(s.group || '')}</span></strong>
+          <span>${escapeHtml(s.url)}</span>
+        </div>
+        <div class="adv-iptv-adm-btns">
+          ${playBtn}
+          <button type="button" class="btn btn-sm" style="color:#ff6961" data-adm-del="${escapeHtml(s.id)}">Usuń</button>
+        </div>
+      </div>`;
+    }).join('');
+
+    listEl.querySelectorAll('[data-adm-play]').forEach((b) => {
+      b.onclick = () => {
+        const s = src.find((x) => x.id === b.dataset.admPlay);
+        if (s) playIptvChannel({ name: s.name, url: s.url, group: s.group, country: s.country, logo: s.logo });
+      };
+    });
+    listEl.querySelectorAll('[data-adm-del]').forEach((b) => {
+      b.onclick = async () => {
+        const id = b.dataset.admDel;
+        try {
+          const res = await apiFetch(`/api/admin/iptv/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }).then((r) => r.json());
+          iptvState.adminSources = Array.isArray(res.sources) ? res.sources : [];
+          renderIptvAdminSources();
+          loadIptvCatalog(iptvState.category, { refresh: true });
+        } catch (_) {}
+      };
+    });
+  }
+
+  async function loadIptvCatalog(cat, opts = {}) {
+    iptvState.category = cat || iptvState.category || 'pl';
+    iptvState.loadedOnce = true;
+    document.querySelectorAll('#iptv-cat-tabs [data-iptv-cat]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.iptvCat === iptvState.category && !opts.customM3u);
+    });
+    if ($('iptv-source-info')) $('iptv-source-info').textContent = 'Wyszukiwanie publicznych kanałów IPTV…';
+    if ($('iptv-channels-grid')) $('iptv-channels-grid').innerHTML = '<div class="mode-desc" style="padding:12px">Pobieranie listy publicznych strumieni…</div>';
+
+    const qs = new URLSearchParams();
+    qs.set('cat', iptvState.category);
+    if (opts.refresh) qs.set('refresh', '1');
+    if (opts.customM3u) qs.set('m3u', opts.customM3u);
+    try {
+      const res = await apiFetch(`/api/iptv/catalog?${qs.toString()}`).then((r) => r.json());
+      iptvState.channels = Array.isArray(res.channels) ? res.channels : [];
+      if ($('iptv-source-info')) {
+        $('iptv-source-info').textContent = res.notice
+          ? `${res.source_label} — ${res.notice}`
+          : `Źródło: ${res.source_label}`;
+      }
+      renderIptvChannelGrid();
+    } catch (e) {
+      if ($('iptv-source-info')) $('iptv-source-info').textContent = `Błąd ładowania katalogu IPTV: ${e}`;
+    }
   }
 
   function syncAdvancedMediaAudioBtn() {
@@ -8006,17 +8342,18 @@
             ? `Wbudowany Rust DSP + zainstalowany koder ${codec.binary}`
             : `Wbudowany Rust DSP działa od razu; opcjonalny zewnętrzny koder ${codec.binary} można doinstalować w „Kodery Plug & Play”.`)
         : '100% wbudowany silnik Rust DSP (bez zewnętrznych programów)';
-      const bwStr = formatAdvBw(f.native_bw_hz || Math.abs((f.high_cut_hz || 0) - (f.low_cut_hz || 0)));
-      const bwWarn = f.hw_limit_note ? ' ⚠' : '';
+      const bwStr = f.id === 'tv_iptv' ? 'Internet HLS/M3U' : `BW ${formatAdvBw(f.native_bw_hz || Math.abs((f.high_cut_hz || 0) - (f.low_cut_hz || 0)))}`;
+      const bwWarn = (f.hw_limit_note && f.id !== 'tv_iptv') ? ' ⚠' : '';
+      const freqStr = f.id === 'tv_iptv' ? 'IPTV (WWW)' : formatFreqDisplayExact(f.default_freq_hz);
       const delBtn = f.is_custom_user ? `<span class="adv-del-custom" data-del-id="${escapeHtml(f.id)}" title="Usuń własny tryb" style="color:#ff6961;margin-left:6px">✕</span>` : '';
       return `<button type="button" class="adv-feat-item ${isAct ? 'active' : ''}" data-fid="${escapeHtml(f.id)}">
         <div class="adv-feat-top">
           <span class="adv-feat-name">${escapeHtml(f.name)}</span>
-          <span title="${escapeHtml(badgeTip)}" style="font-size:10px;color:${codec && !codec.installed ? 'var(--polsat-gold)' : '#7ae596'}">${escapeHtml(badge)}${delBtn}</span>
+          <span title="${escapeHtml(badgeTip)}" style="font-size:10px;color:${codec && !codec.installed ? 'var(--polsat-gold)' : '#7ae596'}">${escapeHtml(f.id === 'tv_iptv' ? 'Player HLS' : badge)}${delBtn}</span>
         </div>
         <div class="adv-feat-meta tnum">
-          <span>${escapeHtml(f.category_name)} • BW ${escapeHtml(bwStr)}${bwWarn}</span>
-          <span>${escapeHtml(formatFreqDisplayExact(f.default_freq_hz))}</span>
+          <span>${escapeHtml(f.category_name)} • ${escapeHtml(bwStr)}${bwWarn}</span>
+          <span>${escapeHtml(freqStr)}</span>
         </div>
       </button>`;
     }).join('');
@@ -8068,12 +8405,29 @@
     if ($('adv-act-desc')) $('adv-act-desc').textContent = f.description;
     if ($('adv-act-status')) $('adv-act-status').textContent = 'Uruchamianie silnika DSP…';
     if ($('adv-metrics-grid')) $('adv-metrics-grid').innerHTML = '';
-    if ($('adv-visual-wrap')) $('adv-visual-wrap').classList.toggle('hidden', !f.has_visual);
+    const isIptv = f.id === 'tv_iptv';
+    if (!isIptv) stopIptvPlayback(true);
+    if ($('adv-iptv-box')) $('adv-iptv-box').classList.toggle('hidden', !isIptv);
+    if ($('adv-config-box')) $('adv-config-box').classList.toggle('hidden', isIptv);
+    if ($('adv-frames-box')) $('adv-frames-box').classList.toggle('hidden', isIptv);
+    if ($('adv-metrics-grid')) $('adv-metrics-grid').classList.toggle('hidden', isIptv);
+    if ($('adv-visual-wrap')) $('adv-visual-wrap').classList.toggle('hidden', isIptv || !f.has_visual);
     setupAdvancedMediaFrame(f);
     renderAdvancedFrames();
     renderAdvancedParams(f, params);
     updateActiveFeatureCodecBadge();
     renderAdvancedFeatureList();
+
+    if (isIptv) {
+      sendAdvancedConfig(null, {});
+      loadIptvAdminSources();
+      if (!iptvState.loadedOnce) {
+        loadIptvCatalog('pl');
+      } else {
+        renderIptvChannelGrid();
+      }
+      return;
+    }
 
     // Auto-tune RF if enabled
     if ($('adv-auto-tune') && $('adv-auto-tune').checked) {
@@ -8113,8 +8467,10 @@
   }
 
   function deactivateAdvancedFeature() {
+    stopIptvPlayback(true);
     state.advActiveFeatureId = null;
     sendAdvancedConfig(null, {});
+    if ($('adv-iptv-box')) $('adv-iptv-box').classList.add('hidden');
     if ($('adv-empty-stage')) $('adv-empty-stage').classList.remove('hidden');
     if ($('adv-active-stage')) $('adv-active-stage').classList.add('hidden');
     renderAdvancedFeatureList();
@@ -8472,6 +8828,568 @@
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else if (vp.requestFullscreen) vp.requestFullscreen().catch(() => {});
   };
+  document.querySelectorAll('#iptv-cat-tabs [data-iptv-cat]').forEach((btn) => {
+    btn.onclick = () => loadIptvCatalog(btn.dataset.iptvCat);
+  });
+  if ($('iptv-search-input')) {
+    $('iptv-search-input').oninput = () => renderIptvChannelGrid();
+  }
+  if ($('btn-iptv-refresh')) {
+    $('btn-iptv-refresh').onclick = () => loadIptvCatalog(iptvState.category, { refresh: true });
+  }
+  if ($('btn-iptv-play-url')) {
+    $('btn-iptv-play-url').onclick = () => {
+      const url = ($('iptv-custom-url')?.value || '').trim();
+      if (!url) return;
+      playIptvChannel({ name: url, url, group: 'Własny URL', country: '' });
+    };
+  }
+  if ($('btn-iptv-load-m3u')) {
+    $('btn-iptv-load-m3u').onclick = () => {
+      const url = ($('iptv-custom-url')?.value || '').trim();
+      if (!url) return;
+      loadIptvCatalog('custom', { customM3u: url });
+    };
+  }
+  if ($('btn-iptv-stop')) $('btn-iptv-stop').onclick = () => stopIptvPlayback(false);
+  if ($('btn-iptv-fs')) $('btn-iptv-fs').onclick = () => {
+    const vid = $('iptv-video');
+    if (!vid) return;
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else if (vid.requestFullscreen) vid.requestFullscreen().catch(() => {});
+  };
+
+  // ============================================================================
+  // NORMAL-MODE SMART CHANNEL BANK SCANNER & SAVED SCAN LISTS MANAGER
+  // ============================================================================
+  const bankScanUi = {
+    active: false,
+    paused: false,
+    extraChannels: [], // manually added "current radio" channels while editing a scan list
+  };
+
+  function userChannelToScanChannel(ch) {
+    return {
+      name: ch.name || `${((ch.freq_hz || 0) / 1e6).toFixed(4)} MHz`,
+      freq_hz: Number(ch.freq_hz || 0),
+      mode: ch.mode || 'fm',
+      low_cut_hz: ch.low_cut_hz != null ? Number(ch.low_cut_hz) : null,
+      high_cut_hz: ch.high_cut_hz != null ? Number(ch.high_cut_hz) : null,
+      squelch_db: ch.squelch_db != null ? Number(ch.squelch_db) : null,
+      tone_mode: ch.tone_mode || 'off',
+      ctcss_hz: ch.ctcss_hz != null ? Number(ch.ctcss_hz) : null,
+      dcs_code: ch.dcs_code != null ? Number(ch.dcs_code) : null,
+      dcs_inverted: !!ch.dcs_inverted,
+    };
+  }
+
+  function getAllFavoriteUserChannels() {
+    const out = [];
+    for (const g of (state.userGroups || [])) {
+      for (const ch of (g.channels || [])) {
+        if (ch.favorite) out.push(ch);
+      }
+    }
+    return out;
+  }
+
+  function refreshScanListSelector() {
+    const sel = $('scan-list-select');
+    if (!sel) return;
+    const prev = sel.value;
+    const saved = state.scanLists || [];
+    const favs = getAllFavoriteUserChannels();
+    const groups = state.userGroups || [];
+
+    let html = '';
+    if (saved.length) {
+      html += '<optgroup label="Zapisane listy skanowania">';
+      for (const s of saved) {
+        html += `<option value="list:${escapeHtml(s.id)}">📋 ${escapeHtml(s.name)} (${(s.channels || []).length} kan.)</option>`;
+      }
+      html += '</optgroup>';
+    }
+    html += '<optgroup label="Szybkie skanowanie z grup">';
+    html += `<option value="__fav__">★ Wszystkie Ulubione (${favs.length} kan.)</option>`;
+    for (const g of groups) {
+      html += `<option value="grp:${escapeHtml(g.id)}">📁 Grupa: ${escapeHtml(g.name)} (${(g.channels || []).length} kan.)</option>`;
+    }
+    html += '</optgroup>';
+    sel.innerHTML = html;
+
+    if (prev && [...sel.options].some((o) => o.value === prev)) {
+      sel.value = prev;
+    } else if (saved.length) {
+      sel.value = `list:${saved[0].id}`;
+    } else {
+      sel.value = '__fav__';
+    }
+  }
+
+  function resolveSelectedScanSource(val) {
+    if (!val) return null;
+    if (val.startsWith('list:')) {
+      const id = val.slice(5);
+      const found = (state.scanLists || []).find((s) => s.id === id);
+      if (found) {
+        return {
+          name: found.name,
+          channels: found.channels || [],
+          snr_threshold_db: Number(found.snr_threshold_db || 8),
+          hold_sec: Number(found.hold_sec || 2.5),
+          dwell_ms: Number(found.dwell_ms || 260),
+        };
+      }
+    } else if (val === '__fav__') {
+      const favs = getAllFavoriteUserChannels().map(userChannelToScanChannel);
+      return { name: 'Wszystkie Ulubione', channels: favs, snr_threshold_db: 8, hold_sec: 2.5, dwell_ms: 260 };
+    } else if (val.startsWith('grp:')) {
+      const gid = val.slice(4);
+      const g = (state.userGroups || []).find((x) => x.id === gid);
+      if (g) {
+        return {
+          name: `Grupa: ${g.name}`,
+          channels: (g.channels || []).map(userChannelToScanChannel),
+          snr_threshold_db: 8,
+          hold_sec: 2.5,
+          dwell_ms: 260,
+        };
+      }
+    }
+    return null;
+  }
+
+  function startBankScanSource(src) {
+    if (!src || !src.channels || !src.channels.length) {
+      alert('Wybrana lista skanowania jest pusta — dodaj najpierw kanały (przycisk „Listy skanowania” lub oznacz kanały gwiazdką jako Ulubione).');
+      return;
+    }
+    // Automatically enable audio playback so the moment a real transmission locks, user hears it immediately!
+    // (Backend mutes PCM while scanning quiet/noisy channels so there is ZERO static!)
+    if (!state.audioActive && typeof toggleAudio === 'function') {
+      toggleAudio();
+    }
+    sendJson({
+      type: 'bank_scan',
+      action: 'start',
+      list_name: src.name,
+      channels: src.channels,
+      snr_threshold_db: src.snr_threshold_db,
+      hold_sec: src.hold_sec,
+      dwell_ms: src.dwell_ms,
+    });
+  }
+
+  function stopBankScan() {
+    sendJson({ type: 'bank_scan', action: 'stop' });
+  }
+
+  function applyBankScanStateUi(scan) {
+    bankScanUi.active = !!scan.active;
+    bankScanUi.paused = scan.state === 'paused';
+
+    const btn = $('btn-scan-toggle');
+    const lbl = $('btn-scan-toggle-lbl');
+    const live = $('bank-scanner-live');
+    if (btn) btn.classList.toggle('is-running', bankScanUi.active);
+    if (lbl) lbl.textContent = bankScanUi.active ? 'Stop' : 'Skanuj';
+    if (live) live.classList.toggle('hidden', !bankScanUi.active);
+    if (!bankScanUi.active) return;
+
+    const badge = $('scan-live-badge');
+    if (badge) {
+      badge.classList.remove('is-scanning', 'is-locked', 'is-holding', 'is-paused');
+      if (scan.state === 'locked') {
+        badge.textContent = 'ODBIÓR AKTYWNY';
+        badge.classList.add('is-locked');
+      } else if (scan.state === 'holding') {
+        badge.textContent = `PODTRZYMANIE ${Number(scan.hold_remaining_s || 0).toFixed(1)} s`;
+        badge.classList.add('is-holding');
+      } else if (scan.state === 'paused') {
+        badge.textContent = 'WSTRZYMANO';
+        badge.classList.add('is-paused');
+      } else {
+        badge.textContent = 'SKANOWANIE…';
+        badge.classList.add('is-scanning');
+      }
+    }
+    if ($('scan-live-ch')) {
+      const fTxt = scan.freq_hz ? `${(scan.freq_hz / 1e6).toFixed(4)} MHz` : '';
+      const mTxt = String(scan.mode || '').toUpperCase();
+      $('scan-live-ch').textContent = `${scan.channel_name || fTxt} • ${fTxt} (${mTxt})`;
+    }
+    if ($('scan-live-snr')) {
+      const snr = Number(scan.snr_db || 0);
+      $('scan-live-snr').textContent = `SNR ${snr >= 0 ? '+' : ''}${snr.toFixed(1)} dB`;
+    }
+    if ($('scan-live-meta')) {
+      const skipTxt = scan.skipped_count > 0 ? ` • Pominięto: ${scan.skipped_count}` : '';
+      $('scan-live-meta').textContent = `${scan.list_name} • Kanał ${(scan.current_index || 0) + 1} / ${scan.total_channels || 0} • Wykryć: ${scan.hits || 0}${skipTxt}`;
+    }
+    if ($('btn-scan-hold')) {
+      $('btn-scan-hold').textContent = bankScanUi.paused ? 'Wznów' : 'Wstrzymaj';
+    }
+    if ($('scan-live-snr-range') && document.activeElement !== $('scan-live-snr-range')) {
+      $('scan-live-snr-range').value = String(Math.round(scan.snr_threshold_db || 8));
+      if ($('scan-live-snr-val')) $('scan-live-snr-val').textContent = `${Math.round(scan.snr_threshold_db || 8)} dB`;
+    }
+    if ($('scan-live-hold-range') && document.activeElement !== $('scan-live-hold-range')) {
+      $('scan-live-hold-range').value = String(Number(scan.hold_sec || 2.5));
+      if ($('scan-live-hold-val')) $('scan-live-hold-val').textContent = `${Number(scan.hold_sec || 2.5).toFixed(1)} s`;
+    }
+  }
+
+  function scanChannelKey(ch) {
+    return `${Math.round(Number(ch.freq_hz || 0))}|${String(ch.mode || 'fm').toLowerCase()}`;
+  }
+
+  function renderScanSavedLists() {
+    const el = $('scan-saved-lists');
+    if (!el) return;
+    const lists = state.scanLists || [];
+    if (!lists.length) {
+      el.innerHTML = '<div class="mode-desc" style="padding:4px 0">Nie masz jeszcze własnych list skanowania — utwórz pierwszą poniżej.</div>';
+      return;
+    }
+    el.innerHTML = lists.map((s) => (
+      `<div class="scan-saved-row">`
+      + `<div class="scan-saved-row-info"><strong>${escapeHtml(s.name)}</strong>`
+      + `<span>${(s.channels || []).length} kanałów • Próg +${Number(s.snr_threshold_db || 8).toFixed(0)} dB • Podtrzymanie ${Number(s.hold_sec || 2.5).toFixed(1)} s</span></div>`
+      + `<div class="scan-saved-row-acts">`
+      + `<button type="button" class="btn btn-sm btn-primary" data-sl-run="${escapeHtml(s.id)}">Skanuj</button>`
+      + `<button type="button" class="btn btn-sm" data-sl-edit="${escapeHtml(s.id)}">Edytuj</button>`
+      + `<button type="button" class="btn btn-sm" style="color:#ff6961" data-sl-del="${escapeHtml(s.id)}">Usuń</button>`
+      + `</div></div>`
+    )).join('');
+
+    el.querySelectorAll('[data-sl-run]').forEach((b) => {
+      b.onclick = () => {
+        const s = lists.find((x) => x.id === b.dataset.slRun);
+        if (!s) return;
+        if ($('scan-list-select')) $('scan-list-select').value = `list:${s.id}`;
+        if ($('scan-list-modal')) $('scan-list-modal').classList.add('hidden');
+        startBankScanSource(s);
+      };
+    });
+    el.querySelectorAll('[data-sl-edit]').forEach((b) => {
+      b.onclick = () => {
+        const s = lists.find((x) => x.id === b.dataset.slEdit);
+        if (s) populateScanListEditor(s);
+      };
+    });
+    el.querySelectorAll('[data-sl-del]').forEach((b) => {
+      b.onclick = async () => {
+        const id = b.dataset.slDel;
+        try {
+          const res = await apiFetch(`/api/user/scan-lists/${encodeURIComponent(id)}`, { method: 'DELETE' }).then((r) => r.json());
+          if (res.ok) {
+            state.scanLists = res.scan_lists || [];
+            renderScanSavedLists();
+            refreshScanListSelector();
+          }
+        } catch (_) {}
+      };
+    });
+  }
+
+  function updateScanSelectedCount() {
+    const checked = document.querySelectorAll('#scan-channel-picker input[type="checkbox"]:checked').length;
+    const total = checked + bankScanUi.extraChannels.length;
+    if ($('scan-ed-sel-cnt')) $('scan-ed-sel-cnt').textContent = String(total);
+  }
+
+  function renderScanExtraChips() {
+    const box = $('scan-ed-extra-chips');
+    if (!box) return;
+    box.innerHTML = bankScanUi.extraChannels.map((c, idx) => (
+      `<span class="scan-extra-chip tnum">${escapeHtml(c.name)} (${(c.freq_hz / 1e6).toFixed(4)} MHz ${String(c.mode).toUpperCase()}) <button type="button" data-rm-extra="${idx}" title="Usuń">×</button></span>`
+    )).join('');
+    box.querySelectorAll('[data-rm-extra]').forEach((b) => {
+      b.onclick = () => {
+        bankScanUi.extraChannels.splice(Number(b.dataset.rmExtra), 1);
+        renderScanExtraChips();
+        updateScanSelectedCount();
+      };
+    });
+    updateScanSelectedCount();
+  }
+
+  function renderScanChannelPicker(preselectedKeys = new Set()) {
+    const wrap = $('scan-channel-picker');
+    if (!wrap) return;
+    const sections = [];
+    const favs = getAllFavoriteUserChannels();
+    if (favs.length) {
+      sections.push({ id: 'fav', title: `★ Ulubione kanały (${favs.length})`, items: favs.map(userChannelToScanChannel) });
+    }
+    for (const g of (state.userGroups || [])) {
+      if ((g.channels || []).length) {
+        sections.push({ id: `g_${g.id}`, title: `Grupa: ${g.name} (${g.channels.length})`, items: g.channels.map(userChannelToScanChannel) });
+      }
+    }
+    if ((state.presetsCatalog || []).length) {
+      const presets = state.presetsCatalog.slice(0, 60).map((p) => ({
+        name: p.name,
+        freq_hz: Number(p.freq_hz || 0),
+        mode: p.mode || 'fm',
+        low_cut_hz: null,
+        high_cut_hz: null,
+        squelch_db: null,
+        tone_mode: 'off',
+        ctcss_hz: null,
+        dcs_code: null,
+        dcs_inverted: false,
+      }));
+      sections.push({ id: 'presets', title: `Kanały predefiniowane serwera (${presets.length})`, items: presets });
+    }
+
+    if (!sections.length) {
+      wrap.innerHTML = '<div class="mode-desc" style="padding:8px">Brak zapisanych kanałów w grupach — możesz użyć przycisku „+ Dodaj bieżące radio” powyżej lub dodać kanały w Ustawieniach.</div>';
+      updateScanSelectedCount();
+      return;
+    }
+
+    const seenInPicker = new Set();
+    wrap.innerHTML = sections.map((sec, sIdx) => {
+      const itemsHtml = sec.items.map((ch, iIdx) => {
+        const key = scanChannelKey(ch);
+        const checked = preselectedKeys.has(key) && !seenInPicker.has(key);
+        if (checked) seenInPicker.add(key);
+        const payload = encodeURIComponent(JSON.stringify(ch));
+        return `<label class="scan-pick-item" title="${escapeHtml(ch.name)} — ${(ch.freq_hz / 1e6).toFixed(4)} MHz">`
+          + `<input type="checkbox" data-sec="${sIdx}" data-ch="${payload}" ${checked ? 'checked' : ''} />`
+          + `<span><strong>${escapeHtml(ch.name)}</strong> <small class="tnum" style="color:var(--text-3)">${(ch.freq_hz / 1e6).toFixed(4)} ${String(ch.mode).toUpperCase()}</small></span>`
+          + `</label>`;
+      }).join('');
+      return `<div class="scan-pick-group" data-sec-wrap="${sIdx}">`
+        + `<div class="scan-pick-group-head"><span>${escapeHtml(sec.title)}</span>`
+        + `<button type="button" class="btn btn-sm" data-sec-all="${sIdx}" style="padding:2px 7px;font-size:10.5px">Zaznacz wszystkie</button></div>`
+        + `<div class="scan-pick-items">${itemsHtml}</div></div>`;
+    }).join('');
+
+    wrap.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
+      chk.onchange = updateScanSelectedCount;
+    });
+    wrap.querySelectorAll('[data-sec-all]').forEach((b) => {
+      b.onclick = () => {
+        const sIdx = b.dataset.secAll;
+        const boxes = [...wrap.querySelectorAll(`input[data-sec="${sIdx}"]`)];
+        const allChecked = boxes.length && boxes.every((c) => c.checked);
+        boxes.forEach((c) => { c.checked = !allChecked; });
+        updateScanSelectedCount();
+      };
+    });
+    updateScanSelectedCount();
+  }
+
+  function populateScanListEditor(listObj) {
+    const isEdit = !!listObj;
+    if ($('scan-ed-id')) $('scan-ed-id').value = isEdit ? (listObj.id || '') : '';
+    if ($('scan-ed-name')) $('scan-ed-name').value = isEdit ? (listObj.name || '') : '';
+    const snr = isEdit ? Number(listObj.snr_threshold_db || 8) : 8;
+    const hold = isEdit ? Number(listObj.hold_sec || 2.5) : 2.5;
+    const dwell = isEdit ? Number(listObj.dwell_ms || 260) : 260;
+    if ($('scan-ed-snr')) $('scan-ed-snr').value = String(snr);
+    if ($('scan-ed-snr-lbl')) $('scan-ed-snr-lbl').textContent = `${snr} dB`;
+    if ($('scan-ed-hold')) $('scan-ed-hold').value = String(hold);
+    if ($('scan-ed-hold-lbl')) $('scan-ed-hold-lbl').textContent = `${hold.toFixed(1)} s`;
+    if ($('scan-ed-dwell')) $('scan-ed-dwell').value = String(dwell);
+    if ($('scan-ed-msg')) $('scan-ed-msg').textContent = '';
+
+    const keySet = new Set();
+    const pickerKnownKeys = new Set();
+    for (const g of (state.userGroups || [])) {
+      for (const c of (g.channels || [])) pickerKnownKeys.add(scanChannelKey(c));
+    }
+    for (const p of (state.presetsCatalog || []).slice(0, 60)) {
+      pickerKnownKeys.add(scanChannelKey(p));
+    }
+
+    bankScanUi.extraChannels = [];
+    if (isEdit) {
+      for (const c of (listObj.channels || [])) {
+        const k = scanChannelKey(c);
+        keySet.add(k);
+        if (!pickerKnownKeys.has(k)) bankScanUi.extraChannels.push(c);
+      }
+    }
+    renderScanChannelPicker(keySet);
+    renderScanExtraChips();
+  }
+
+  function collectScanEditorPayload() {
+    const seen = new Set();
+    const channels = [];
+    document.querySelectorAll('#scan-channel-picker input[type="checkbox"]:checked').forEach((chk) => {
+      try {
+        const ch = JSON.parse(decodeURIComponent(chk.dataset.ch));
+        const k = scanChannelKey(ch);
+        if (!seen.has(k)) {
+          seen.add(k);
+          channels.push(ch);
+        }
+      } catch (_) {}
+    });
+    for (const ch of bankScanUi.extraChannels) {
+      const k = scanChannelKey(ch);
+      if (!seen.has(k)) {
+        seen.add(k);
+        channels.push(ch);
+      }
+    }
+    return {
+      id: ($('scan-ed-id')?.value || '').trim(),
+      name: ($('scan-ed-name')?.value || '').trim(),
+      channels,
+      snr_threshold_db: Number($('scan-ed-snr')?.value || 8),
+      hold_sec: Number($('scan-ed-hold')?.value || 2.5),
+      dwell_ms: Number($('scan-ed-dwell')?.value || 260),
+      created_at: 0,
+    };
+  }
+
+  async function saveScanListFromEditor(autoStart = false) {
+    const msgEl = $('scan-ed-msg');
+    const payload = collectScanEditorPayload();
+    if (!payload.name) {
+      if (msgEl) msgEl.textContent = 'Podaj nazwę listy skanowania.';
+      return;
+    }
+    if (!payload.channels.length) {
+      if (msgEl) msgEl.textContent = 'Zaznacz przynajmniej 1 kanał do skanowania.';
+      return;
+    }
+    if (msgEl) msgEl.textContent = 'Zapisywanie listy…';
+    try {
+      const res = await apiFetch('/api/user/scan-lists', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }).then((r) => r.json());
+      if (msgEl) msgEl.textContent = res.message || (res.ok ? 'Zapisano!' : 'Błąd zapisu.');
+      if (res.ok) {
+        state.scanLists = res.scan_lists || [];
+        renderScanSavedLists();
+        refreshScanListSelector();
+        if (res.scan_list && $('scan-list-select')) {
+          $('scan-list-select').value = `list:${res.scan_list.id}`;
+        }
+        if (autoStart && res.scan_list) {
+          if ($('scan-list-modal')) $('scan-list-modal').classList.add('hidden');
+          startBankScanSource(res.scan_list);
+        } else {
+          populateScanListEditor(null);
+        }
+      }
+    } catch (e) {
+      if (msgEl) msgEl.textContent = `Błąd: ${e}`;
+    }
+  }
+
+  if ($('btn-scan-toggle')) {
+    $('btn-scan-toggle').onclick = () => {
+      if (bankScanUi.active) {
+        stopBankScan();
+      } else {
+        const src = resolveSelectedScanSource($('scan-list-select')?.value || '__fav__');
+        startBankScanSource(src);
+      }
+    };
+  }
+  if ($('btn-scan-manage')) {
+    $('btn-scan-manage').onclick = () => {
+      renderScanSavedLists();
+      populateScanListEditor(null);
+      if ($('scan-list-modal')) $('scan-list-modal').classList.remove('hidden');
+    };
+  }
+  if ($('btn-scan-modal-close')) $('btn-scan-modal-close').onclick = () => $('scan-list-modal')?.classList.add('hidden');
+  if ($('btn-scan-cancel')) $('btn-scan-cancel').onclick = () => $('scan-list-modal')?.classList.add('hidden');
+  if ($('btn-scan-new-list')) $('btn-scan-new-list').onclick = () => populateScanListEditor(null);
+  if ($('scan-ed-snr')) $('scan-ed-snr').oninput = (e) => { if ($('scan-ed-snr-lbl')) $('scan-ed-snr-lbl').textContent = `${e.target.value} dB`; };
+  if ($('scan-ed-hold')) $('scan-ed-hold').oninput = (e) => { if ($('scan-ed-hold-lbl')) $('scan-ed-hold-lbl').textContent = `${Number(e.target.value).toFixed(1)} s`; };
+  if ($('btn-scan-add-live')) {
+    $('btn-scan-add-live').onclick = () => {
+      const ch = {
+        name: `${(state.tuneFreqHz / 1e6).toFixed(4)} MHz`,
+        freq_hz: state.tuneFreqHz,
+        mode: state.mode,
+        low_cut_hz: state.lowCutHz,
+        high_cut_hz: state.highCutHz,
+        squelch_db: state.squelchDb > -115 ? state.squelchDb : null,
+        tone_mode: state.toneMode || 'off',
+        ctcss_hz: state.ctcssHz || null,
+        dcs_code: state.dcsCode || null,
+        dcs_inverted: !!state.dcsInverted,
+      };
+      if (!bankScanUi.extraChannels.some((x) => scanChannelKey(x) === scanChannelKey(ch))) {
+        bankScanUi.extraChannels.push(ch);
+        renderScanExtraChips();
+      }
+    };
+  }
+  if ($('scan-list-form')) {
+    $('scan-list-form').onsubmit = (e) => {
+      e.preventDefault();
+      saveScanListFromEditor(false);
+    };
+  }
+  if ($('btn-scan-save-and-run')) {
+    $('btn-scan-save-and-run').onclick = () => saveScanListFromEditor(true);
+  }
+  if ($('btn-scan-skip')) {
+    $('btn-scan-skip').onclick = () => sendJson({ type: 'bank_scan', action: 'skip' });
+  }
+  if ($('btn-scan-hold')) {
+    $('btn-scan-hold').onclick = () => {
+      sendJson({ type: 'bank_scan', action: bankScanUi.paused ? 'resume' : 'hold' });
+    };
+  }
+  if ($('scan-live-snr-range')) {
+    $('scan-live-snr-range').oninput = (e) => {
+      const v = Number(e.target.value);
+      if ($('scan-live-snr-val')) $('scan-live-snr-val').textContent = `${v} dB`;
+      sendJson({ type: 'bank_scan', action: 'update_params', snr_threshold_db: v });
+    };
+  }
+  if ($('scan-live-hold-range')) {
+    $('scan-live-hold-range').oninput = (e) => {
+      const v = Number(e.target.value);
+      if ($('scan-live-hold-val')) $('scan-live-hold-val').textContent = `${v.toFixed(1)} s`;
+      sendJson({ type: 'bank_scan', action: 'update_params', hold_sec: v });
+    };
+  }
+  if ($('iptv-admin-form')) {
+    $('iptv-admin-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const msgEl = $('iptv-adm-msg');
+      if (msgEl) msgEl.textContent = 'Zapisywanie źródła IPTV…';
+      const body = {
+        kind: $('iptv-adm-kind')?.value || 'stream',
+        name: ($('iptv-adm-name')?.value || '').trim(),
+        url: ($('iptv-adm-url')?.value || '').trim(),
+        group: ($('iptv-adm-group')?.value || 'Polska').trim(),
+        country: $('iptv-adm-country')?.value || 'PL',
+        logo: ($('iptv-adm-logo')?.value || '').trim() || null,
+      };
+      try {
+        const res = await apiFetch('/api/admin/iptv/sources', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }).then((r) => r.json());
+        if (msgEl) msgEl.textContent = res.message || (res.ok ? 'Zapisano!' : 'Błąd zapisu.');
+        if (res.ok) {
+          if ($('iptv-adm-name')) $('iptv-adm-name').value = '';
+          if ($('iptv-adm-url')) $('iptv-adm-url').value = '';
+          if ($('iptv-adm-logo')) $('iptv-adm-logo').value = '';
+          iptvState.adminSources = Array.isArray(res.sources) ? res.sources : [];
+          renderIptvAdminSources();
+          loadIptvCatalog(iptvState.category, { refresh: true });
+        }
+      } catch (err) {
+        if (msgEl) msgEl.textContent = `Błąd: ${err}`;
+      }
+    };
+  }
   if ($('btn-adv-clear-frames')) $('btn-adv-clear-frames').onclick = () => {
     state.advFrames = [];
     renderAdvancedFrames();

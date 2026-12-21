@@ -4,6 +4,7 @@ mod config;
 mod driver_win;
 mod dsp;
 mod feedback;
+mod iptv;
 mod logos;
 mod map;
 mod ntp;
