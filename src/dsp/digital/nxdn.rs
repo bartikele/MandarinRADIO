@@ -6,10 +6,13 @@
 //! - Root Raised Cosine (alpha = 0.2) matched filtering + 10-symbol FSW (`0xCDF59`) lock
 //! - Official 9-bit PN95 physical scrambler (`x^9 + x^5 + 1`, seed `0x0E4`)
 //! - LICH parity & steal-option decode (`STEAL_NONE`, `STEAL_FACCH1_1`, `STEAL_FACCH1_2`)
+//! - Full SACCH decoder (`PERM_12_5` deinterleave -> depuncture -> K=5 Viterbi -> CRC-6) for
+//!   superframe boundary sync (`SR = 3..0`), RAN, and Layer 3 `VCALL` Cipher/KeyID/Src/Dst metadata
+//! - Standard NXDN 15-bit LFSR Basic Scrambler (`key 1..=32767`, `x^15 + x^14 + 1` on 49-bit AMBE+2)
 //! - Exact NXDN `nW/nX/nY/nZ` AMBE+2 deinterleave -> `blip25-vocoder::halfrate::frame::decode_code_vectors`
 //!   -> `Vocoder(Rate::HalfRate2450x2450)` + Classical enhancement -> 48 kHz audio!
 
-use blip25_vocoder::halfrate::frame::decode_code_vectors;
+use blip25_vocoder::halfrate::frame::{decode_code_vectors, pack_natural, unpack_natural};
 use blip25_vocoder::vocoder::{FrameStatus, Rate, Vocoder, FRAME_SAMPLES};
 
 use super::voice_common::{
@@ -68,6 +71,157 @@ fn build_nxdn_pn95() -> [u8; 182] {
         lfsr = (lfsr >> 1) | (fb << 8);
     }
     out
+}
+
+/// Advance the NXDN 15-bit Basic Scrambler LFSR by `steps` bits without XORing audio
+/// (used to keep LFSR phase-locked across stolen FACCH1 voice sub-frames).
+#[inline]
+fn advance_nxdn_scrambler(lfsr: &mut u16, steps: usize) {
+    let mut reg = *lfsr & 0x7FFF;
+    if reg == 0 {
+        return;
+    }
+    for _ in 0..steps {
+        let fb = ((reg >> 1) ^ reg) & 1;
+        reg = (reg >> 1) | (fb << 14);
+    }
+    *lfsr = reg & 0x7FFF;
+}
+
+/// Apply standard NXDN 15-bit LFSR Basic Scrambler (symmetric XOR on 49-bit AMBE+2 natural payload).
+/// Exact match to NXDN CAI / Kenwood NEXEDGE / Icom IDAS / DSD-FME `LFSRN`.
+fn apply_nxdn_scrambler_49(info: &mut [u16; 4], lfsr: &mut u16) {
+    let mut reg = *lfsr & 0x7FFF;
+    if reg == 0 {
+        return;
+    }
+    let mut nat = pack_natural(info);
+    for i in 0..49usize {
+        let pn = (reg & 1) as u8;
+        let fb = ((reg >> 1) ^ reg) & 1;
+        reg = (reg >> 1) | (fb << 14);
+        if pn != 0 {
+            nat[i / 8] ^= 1u8 << (7 - (i % 8));
+        }
+    }
+    *lfsr = reg & 0x7FFF;
+    *info = unpack_natural(&nat);
+}
+
+/// NXDN CRC-6 over 26 SACCH info bits (polynomial x^6 + x^5 + x^2 + x + 1 -> 0x27, init 0x3F).
+fn nxdn_crc6(bits26: &[u8; 26]) -> u8 {
+    let mut crc: u8 = 0x3F;
+    for &b in bits26 {
+        let msb = (crc >> 5) & 1;
+        crc = (crc << 1) & 0x3F;
+        if (msb ^ (b & 1)) != 0 {
+            crc ^= 0x27;
+        }
+    }
+    crc
+}
+
+/// Decode 30 SACCH dibits (60 channel bits) -> (SR 0..=3, RAN 0..=63, 18-bit L3 fragment) if CRC-6 passes.
+/// Pipeline: PERM_12_5 deinterleave -> depuncture (12 erasures at idx % 6 == 5) -> 16-state K=5 Viterbi -> CRC-6.
+fn decode_nxdn_sacch(sacch_dibits: &[u8]) -> Option<(u8, u8, [u8; 18])> {
+    if sacch_dibits.len() < 30 {
+        return None;
+    }
+    // Unpack 30 dibits -> 60 bits MSB-first
+    let mut rx60 = [0u8; 60];
+    for i in 0..30 {
+        rx60[i * 2] = (sacch_dibits[i] >> 1) & 1;
+        rx60[i * 2 + 1] = sacch_dibits[i] & 1;
+    }
+
+    // Deinterleave 12x5 block matrix (PERM_12_5)
+    let mut deint = [0u8; 60];
+    for row in 0..5 {
+        for col in 0..12 {
+            deint[row * 12 + col] = rx60[col * 5 + row];
+        }
+    }
+
+    // Depuncture 60 bits -> 72 ternary symbols (0, 1, or 2 = punctured erasure)
+    // Punctured positions: 5, 11, 17, 23, 29, 35, 41, 47, 53, 59, 65, 71 (idx % 6 == 5)
+    let mut depunc = [2u8; 72];
+    let mut src = 0usize;
+    for dst in 0..72 {
+        if dst % 6 != 5 {
+            depunc[dst] = deint[src];
+            src += 1;
+        }
+    }
+
+    // 16-state K=5 Viterbi decoder (G1 = 0x19 = 1+D^3+D^4, G2 = 0x17 = 1+D+D^2+D^4), 36 steps
+    const INF: u16 = 0x3FFF;
+    let mut metrics = [INF; 16];
+    metrics[0] = 0;
+    let mut prev_state = [[0u8; 16]; 36];
+    let mut prev_bit = [[0u8; 16]; 36];
+
+    for step in 0..36 {
+        let r0 = depunc[step * 2];
+        let r1 = depunc[step * 2 + 1];
+        let mut next = [INF; 16];
+        for s in 0..16usize {
+            let cur_m = metrics[s];
+            if cur_m >= INF {
+                continue;
+            }
+            // Last 4 steps are forced zero tail bits
+            let max_b = if step >= 32 { 1 } else { 2 };
+            for b in 0..max_b {
+                // 5-bit register: bit 4 = input b, bits 3..0 = state s (s3=D, s2=D^2, s1=D^3, s0=D^4)
+                let reg = ((b as u8) << 4) | (s as u8);
+                let g1 = ((reg >> 4) ^ (reg >> 1) ^ reg) & 1; // 1 + D^3 + D^4 (0x19)
+                let g2 = ((reg >> 4) ^ (reg >> 3) ^ (reg >> 2) ^ reg) & 1; // 1 + D + D^2 + D^4 (0x17)
+                let mut dist = 0u16;
+                if r0 != 2 && r0 != g1 {
+                    dist += 1;
+                }
+                if r1 != 2 && r1 != g2 {
+                    dist += 1;
+                }
+                let ns = (reg >> 1) as usize;
+                let cand = cur_m + dist;
+                if cand < next[ns] {
+                    next[ns] = cand;
+                    prev_state[step][ns] = s as u8;
+                    prev_bit[step][ns] = b as u8;
+                }
+            }
+        }
+        metrics = next;
+    }
+
+    // Traceback from terminated state 0
+    let mut decoded36 = [0u8; 36];
+    let mut st = 0usize;
+    for step in (0..36).rev() {
+        decoded36[step] = prev_bit[step][st];
+        st = prev_state[step][st] as usize;
+    }
+
+    // Verify CRC-6 (bits 26..32) over first 26 info bits
+    let mut info26 = [0u8; 26];
+    info26.copy_from_slice(&decoded36[0..26]);
+    let mut rx_crc = 0u8;
+    for i in 0..6 {
+        rx_crc = (rx_crc << 1) | decoded36[26 + i];
+    }
+    if rx_crc != nxdn_crc6(&info26) {
+        return None;
+    }
+
+    let sr = (info26[0] << 1) | info26[1];
+    let mut ran = 0u8;
+    for i in 0..6 {
+        ran = (ran << 1) | info26[2 + i];
+    }
+    let mut frag = [0u8; 18];
+    frag.copy_from_slice(&info26[8..26]);
+    Some((sr, ran, frag))
 }
 
 struct RateLane {
@@ -235,6 +389,14 @@ pub struct NxdnDecoder {
 
     vocoder: Vocoder,
     audio_out: VoiceAudioOut,
+    scrambler_key: u16,
+    scrambler_lfsr: u16,
+    sf_frame_idx: u8,
+    sacch_l3_bits: [u8; 72],
+    sacch_frags_mask: u8,
+    last_ran: Option<u8>,
+    last_cipher_type: u8,
+    last_key_id: u8,
     frames_decoded: u64,
     sample_idx: u64,
     last_log_sample: u64,
@@ -255,10 +417,28 @@ impl NxdnDecoder {
             lane96: RateLane::new("NXDN96", 10),
             vocoder,
             audio_out: VoiceAudioOut::new(40),
+            scrambler_key: 0,
+            scrambler_lfsr: 0,
+            sf_frame_idx: 0,
+            sacch_l3_bits: [0u8; 72],
+            sacch_frags_mask: 0,
+            last_ran: None,
+            last_cipher_type: 0,
+            last_key_id: 0,
             frames_decoded: 0,
             sample_idx: 0,
             last_log_sample: 0,
             last_sync_sample: 0,
+        }
+    }
+
+    /// Sets the user-configured 15-bit NXDN Basic Scrambler key (`0` = off, `1..=32767` = active).
+    pub fn set_scrambler_key(&mut self, key: u16) {
+        let masked = key & 0x7FFF;
+        if self.scrambler_key != masked {
+            self.scrambler_key = masked;
+            self.scrambler_lfsr = masked;
+            self.sf_frame_idx = 0;
         }
     }
 
@@ -267,6 +447,12 @@ impl NxdnDecoder {
         self.lane96.reset();
         self.vocoder.reset();
         self.audio_out.reset();
+        self.scrambler_lfsr = self.scrambler_key & 0x7FFF;
+        self.sf_frame_idx = 0;
+        self.sacch_frags_mask = 0;
+        self.last_ran = None;
+        self.last_cipher_type = 0;
+        self.last_key_id = 0;
         self.last_sync_sample = 0;
     }
 
@@ -330,13 +516,88 @@ impl NxdnDecoder {
             return;
         }
 
+        // 2. Decode SACCH (dibits 8..38) to lock onto superframe SF1 (SR == 3), RAN, and VCALL Cipher metadata
+        let mut is_superframe_start = false;
+        if let Some((sr, ran, frag)) = decode_nxdn_sacch(&dibits[8..38]) {
+            self.last_ran = Some(ran);
+            let frag_idx = (3 - sr) as usize; // SR=3 -> 0 (SF1), 2 -> 1, 1 -> 2, 0 -> 3
+            self.sf_frame_idx = frag_idx as u8;
+            if sr == 3 {
+                is_superframe_start = true;
+                self.sacch_frags_mask = 0;
+            }
+            let dst_off = frag_idx * 18;
+            self.sacch_l3_bits[dst_off..dst_off + 18].copy_from_slice(&frag);
+            self.sacch_frags_mask |= 1u8 << frag_idx;
+
+            // Complete 72-bit Layer 3 SACCH message (all 4 fragments received)
+            if self.sacch_frags_mask == 0x0F {
+                self.sacch_frags_mask = 0;
+                let mut l3 = [0u8; 9];
+                for i in 0..72 {
+                    l3[i / 8] = (l3[i / 8] << 1) | self.sacch_l3_bits[i];
+                }
+                let msg_type = l3[0] & 0x3F;
+                if msg_type == 0x01 {
+                    // VCALL: byte 2 = [CipherType:2 | KeyID:6], bytes 3..5 = SrcID, bytes 5..7 = DstID
+                    let cipher_type = (l3[2] >> 6) & 0x03;
+                    let key_id = l3[2] & 0x3F;
+                    let src_id = u16::from_be_bytes([l3[3], l3[4]]);
+                    let dst_id = u16::from_be_bytes([l3[5], l3[6]]);
+                    let cipher_changed = cipher_type != self.last_cipher_type || key_id != self.last_key_id;
+                    self.last_cipher_type = cipher_type;
+                    self.last_key_id = key_id;
+                    if cipher_type == 1 && cipher_changed {
+                        let note = if self.scrambler_key != 0 {
+                            format!(
+                                "VCALL Scrambler (KeyID {}, aktywny klucz #{}) • RAN {} • SRC {} → DST {}",
+                                key_id, self.scrambler_key, ran, src_id, dst_id
+                            )
+                        } else {
+                            format!(
+                                "Wykryto NXDN Scrambler (KeyID {}) • RAN {} • SRC {} → DST {} — wpisz klucz Scrambler (1–32767) w panelu modulacji",
+                                key_id, ran, src_id, dst_id
+                            )
+                        };
+                        out_msgs.push(DigitalMessage::with_meta(
+                            "NXDN",
+                            Some(format!("{} RAN {}", rate_label, ran)),
+                            None,
+                            note,
+                            None,
+                        ));
+                    }
+                }
+            }
+        } else {
+            if self.sf_frame_idx == 0 {
+                is_superframe_start = true;
+            }
+        }
+
+        // Reset 15-bit NXDN Basic Scrambler LFSR at SF1 (Frame 1 of 4-frame superframe)
+        if self.scrambler_key != 0 && (is_superframe_start || self.scrambler_lfsr == 0) {
+            self.scrambler_lfsr = self.scrambler_key & 0x7FFF;
+        }
+        self.sf_frame_idx = (self.sf_frame_idx + 1) & 3;
+
         // Determine which of the 4 AMBE+2 sub-frames (0..4) carry voice (vs stolen FACCH1)
         let (start_vf, stop_vf) = match opt {
             3 => (0usize, 4usize), // STEAL_NONE -> all 4 voice frames
             2 => (0usize, 2usize), // STEAL_FACCH1_2 -> frames 0..2 voice
             1 => (2usize, 4usize), // STEAL_FACCH1_1 -> frames 2..4 voice
-            _ => return,           // STEAL_FACCH -> pure signaling
+            _ => {
+                // Pure FACCH signaling frame: still advance LFSR for 4 voice sub-frames
+                if self.scrambler_key != 0 {
+                    advance_nxdn_scrambler(&mut self.scrambler_lfsr, 4 * 49);
+                }
+                return;
+            }
         };
+
+        if self.scrambler_key != 0 && start_vf > 0 {
+            advance_nxdn_scrambler(&mut self.scrambler_lfsr, start_vf * 49);
+        }
 
         let mut valid_in_frame = 0u8;
         let mut total_errs = 0u16;
@@ -353,7 +614,11 @@ impl NxdnDecoder {
                 cw[NY[i]] |= b0 << NZ[i];
             }
 
-            let decoded = decode_code_vectors(cw);
+            let mut decoded = decode_code_vectors(cw);
+            if self.scrambler_key != 0 {
+                apply_nxdn_scrambler_49(&mut decoded.info, &mut self.scrambler_lfsr);
+            }
+
             let eps0 = decoded.errors[0];
             let epst = decoded.error_total();
             let status = if eps0 > 3 {
@@ -375,6 +640,10 @@ impl NxdnDecoder {
             }
         }
 
+        if self.scrambler_key != 0 && stop_vf < 4 {
+            advance_nxdn_scrambler(&mut self.scrambler_lfsr, (4 - stop_vf) * 49);
+        }
+
         if valid_in_frame > 0 {
             self.frames_decoded += valid_in_frame as u64;
             self.last_sync_sample = self.sample_idx;
@@ -386,13 +655,21 @@ impl NxdnDecoder {
                     3 => "RTCH-C",
                     _ => "CH",
                 };
+                let ran_txt = self.last_ran.map(|r| format!(" • RAN {}", r)).unwrap_or_default();
+                let scr_txt = if self.scrambler_key != 0 {
+                    format!(" • Scrambler #{}", self.scrambler_key)
+                } else if self.last_cipher_type == 1 {
+                    format!(" • Scrambler (KeyID {}, brak klucza)", self.last_key_id)
+                } else {
+                    String::new()
+                };
                 out_msgs.push(DigitalMessage::with_meta(
                     "NXDN",
                     Some(format!("{} {}", rate_label, ch_type)),
                     None,
                     format!(
-                        "Mowa AMBE+2 (LICH 0x{:02X}) • {} ramek OK • FEC err: {}",
-                        lich_full, valid_in_frame, total_errs
+                        "Mowa AMBE+2 (LICH 0x{:02X}{}{} ) • {} ramek OK • FEC err: {}",
+                        lich_full, ran_txt, scr_txt, valid_in_frame, total_errs
                     ),
                     None,
                 ));
@@ -493,5 +770,141 @@ mod tests {
         );
         let peak = all_pcm.iter().map(|&x| x.abs()).max().unwrap_or(0);
         assert!(peak > 1500, "Decoded NXDN48 audio too quiet (peak={})", peak);
+    }
+
+    fn encode_nxdn_sacch_dibits(sr: u8, ran: u8, frag: &[u8; 18]) -> [u8; 30] {
+        let mut bits36 = [0u8; 36];
+        bits36[0] = (sr >> 1) & 1;
+        bits36[1] = sr & 1;
+        for i in 0..6 {
+            bits36[2 + i] = (ran >> (5 - i)) & 1;
+        }
+        bits36[8..26].copy_from_slice(frag);
+        let mut info26 = [0u8; 26];
+        info26.copy_from_slice(&bits36[0..26]);
+        let crc = nxdn_crc6(&info26);
+        for i in 0..6 {
+            bits36[26 + i] = (crc >> (5 - i)) & 1;
+        }
+        // Rate 1/2 K=5 convolutional encoder
+        let mut conv72 = [0u8; 72];
+        let mut state: u8 = 0;
+        for step in 0..36 {
+            let reg = (bits36[step] << 4) | state;
+            conv72[step * 2] = ((reg >> 4) ^ (reg >> 1) ^ reg) & 1;
+            conv72[step * 2 + 1] = ((reg >> 4) ^ (reg >> 3) ^ (reg >> 2) ^ reg) & 1;
+            state = reg >> 1;
+        }
+        // Puncture idx % 6 == 5 -> 60 bits
+        let mut punc60 = [0u8; 60];
+        let mut dst = 0usize;
+        for i in 0..72 {
+            if i % 6 != 5 {
+                punc60[dst] = conv72[i];
+                dst += 1;
+            }
+        }
+        // Interleave 12x5 (PERM_12_5)
+        let mut int60 = [0u8; 60];
+        for row in 0..5 {
+            for col in 0..12 {
+                int60[col * 5 + row] = punc60[row * 12 + col];
+            }
+        }
+        let mut dibits = [0u8; 30];
+        for i in 0..30 {
+            dibits[i] = (int60[i * 2] << 1) | int60[i * 2 + 1];
+        }
+        dibits
+    }
+
+    #[test]
+    fn test_nxdn48_scrambler_15bit_sacch_end_to_end_voice_decode() {
+        let key: u16 = 12345;
+        let mut enc = Vocoder::new(Rate::HalfRate2450x2450);
+        let mut tx_lfsr = key & 0x7FFF;
+        let mut vch_dibits = [[0u8; 36]; 4];
+        for f in 0..4 {
+            let mut pcm = [0i16; FRAME_SAMPLES];
+            for n in 0..FRAME_SAMPLES {
+                let t = (f * FRAME_SAMPLES + n) as f32 / 8000.0;
+                pcm[n] = (10_500.0 * (2.0 * PI * 480.0 * t).sin()) as i16;
+            }
+            let info_vec = enc.encode_info(&pcm).expect("AMBE+2 encode_info");
+            let mut info: [u16; 4] = info_vec.try_into().unwrap();
+            let orig_info = info;
+            apply_nxdn_scrambler_49(&mut info, &mut tx_lfsr);
+            assert_ne!(info, orig_info, "Scrambler must alter AMBE+2 payload!");
+            let cw = encode_code_vectors(&info);
+            for i in 0..36 {
+                let b1 = ((cw[NW[i]] >> NX[i]) & 1) as u8;
+                let b0 = ((cw[NY[i]] >> NZ[i]) & 1) as u8;
+                vch_dibits[f][i] = (b1 << 1) | b0;
+            }
+        }
+
+        // Encode SACCH with SR=3 (SF1 start!), RAN=17
+        let sacch_dibits = encode_nxdn_sacch_dibits(3, 17, &[0u8; 18]);
+        let (sr, ran, _) = decode_nxdn_sacch(&sacch_dibits).expect("SACCH CRC-6 decode");
+        assert_eq!(sr, 3);
+        assert_eq!(ran, 17);
+
+        let lich_byte: u8 = 0xAC;
+        let mut post = [0u8; 182];
+        for i in 0..8 {
+            let b = (lich_byte >> (7 - i)) & 1;
+            post[i] = (b << 1) | 1;
+        }
+        post[8..38].copy_from_slice(&sacch_dibits);
+        for f in 0..4 {
+            for i in 0..36 {
+                post[38 + f * 36 + i] = vch_dibits[f][i];
+            }
+        }
+        let pn95 = build_nxdn_pn95();
+        for i in 0..182 {
+            if pn95[i] != 0 {
+                post[i] ^= 0x2;
+            }
+        }
+
+        let mut syms = Vec::with_capacity(FRAME_SYMS);
+        for i in 0..FSW_SYMS {
+            let d = ((NXDN_FSW >> ((FSW_SYMS - 1 - i) * 2)) & 3) as u8;
+            syms.push(dibit_to_symbol(d));
+        }
+        for &d in &post {
+            syms.push(dibit_to_symbol(d));
+        }
+
+        let mut tx_rrc = RrcFilter::new(20, 0.2, 4);
+        let mut stream = Vec::new();
+        for _ in 0..800 {
+            stream.push(tx_rrc.process(0.0));
+        }
+        for _rep in 0..2 {
+            for &sym in &syms {
+                stream.push(0.15 * tx_rrc.process(sym * 20.0));
+                for _ in 1..20 {
+                    stream.push(0.15 * tx_rrc.process(0.0));
+                }
+            }
+        }
+        for _ in 0..2400 {
+            stream.push(tx_rrc.process(0.0));
+        }
+
+        let mut dec = NxdnDecoder::new();
+        dec.set_scrambler_key(key);
+        let mut msgs = Vec::new();
+        let mut all_pcm = Vec::new();
+        for chunk in stream.chunks(1536) {
+            all_pcm.extend_from_slice(&dec.process(chunk, VoiceAudioParams::default(), &mut msgs));
+        }
+        assert!(dec.is_synced());
+        assert_eq!(dec.last_ran, Some(17));
+        assert!(dec.frames_decoded >= 6);
+        let peak = all_pcm.iter().map(|&x| x.abs()).max().unwrap_or(0);
+        assert!(peak > 1500, "Descrambled NXDN48 audio too quiet (peak={})", peak);
     }
 }

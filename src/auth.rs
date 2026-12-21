@@ -70,11 +70,33 @@ pub struct UserChannel {
     pub dab_sid: Option<String>,
     #[serde(default)]
     pub preset_id: Option<String>,
-    /// Saved filter bandwidth (auto-captured when saving from tuner)
+    /// Saved filter bandwidth (auto-captured when saving from tuner or configured manually)
     #[serde(default)]
     pub low_cut_hz: Option<f32>,
     #[serde(default)]
     pub high_cut_hz: Option<f32>,
+    /// Predefined per-channel audio, squelch & DSP processing settings
+    #[serde(default)]
+    pub volume: Option<f32>,
+    #[serde(default)]
+    pub audio_gain_db: Option<f32>,
+    #[serde(default)]
+    pub squelch_db: Option<f32>,
+    #[serde(default)]
+    pub voice_enhance: Option<bool>,
+    #[serde(default)]
+    pub audio_comp: Option<bool>,
+    #[serde(default)]
+    pub agc_enabled: Option<bool>,
+    #[serde(default)]
+    pub nr_enabled: Option<bool>,
+    /// Optional per-channel codec settings (NXDN Scrambler key & P25 Trunking)
+    #[serde(default)]
+    pub nxdn_scrambler_key: Option<u16>,
+    #[serde(default)]
+    pub p25_trunking: Option<bool>,
+    #[serde(default)]
+    pub p25_tg_filter: Option<u16>,
     /// Expected output actions for this channel: any subset of ["voice", "data", "image"]
     #[serde(default)]
     pub outputs: Vec<String>,
@@ -524,8 +546,8 @@ impl AuthManager {
         if ch.name.is_empty() {
             bail!("Podaj nazwę kanału.");
         }
-        if ch.freq_hz < 100_000 || ch.freq_hz > 2_200_000_000 {
-            bail!("Częstotliwość poza zakresem RTL-SDR.");
+        if ch.freq_hz < crate::config::MIN_FREQ_HZ || ch.freq_hz > crate::config::MAX_FREQ_HZ {
+            bail!("Częstotliwość poza zakresem odbiornika (50 Hz – 6 GHz).");
         }
         if ch.id.trim().is_empty() {
             ch.id = format!("ch_{}", now_millis_auth());

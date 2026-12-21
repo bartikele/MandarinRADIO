@@ -210,8 +210,8 @@ impl RecorderManager {
         if clean_name.is_empty() {
             bail!("Podaj nazwę kanału do nagrywania.");
         }
-        if freq_hz < 100_000 || freq_hz > 2_200_000_000 {
-            bail!("Częstotliwość poza zakresem RTL-SDR.");
+        if freq_hz < crate::config::MIN_FREQ_HZ || freq_hz > crate::config::MAX_FREQ_HZ {
+            bail!("Częstotliwość poza zakresem odbiornika (50 Hz – 6 GHz).");
         }
         if end_ts <= start_ts + 10 {
             bail!("Czas zakończenia musi być późniejszy niż czas rozpoczęcia.");

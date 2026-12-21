@@ -2,6 +2,7 @@ pub mod dmr;
 pub mod dstar;
 pub mod external;
 pub mod ftx;
+pub mod ism433;
 pub mod m17;
 pub mod native;
 pub mod nxdn;
@@ -102,6 +103,8 @@ pub struct DigitalEngine {
     ft4: ftx::FtxDecoder,
     sstv: sstv::SstvNativeDecoder,
     pending_sstv: Vec<sstv::SstvOutput>,
+    ism433: ism433::Ism433Decoder,
+    pending_ism433: Vec<ism433::Ism433Reading>,
     ext_bridge: external::ExternalDecoderBridge,
     status_emitted: bool,
 }
@@ -129,6 +132,8 @@ impl DigitalEngine {
             ft4: ftx::FtxDecoder::new(ftx::FtxKind::Ft4),
             sstv: sstv::SstvNativeDecoder::new(),
             pending_sstv: Vec::new(),
+            ism433: ism433::Ism433Decoder::new(),
+            pending_ism433: Vec::new(),
             ext_bridge: external::ExternalDecoderBridge::new(),
             status_emitted: false,
         }
@@ -147,12 +152,29 @@ impl DigitalEngine {
             self.ft8.reset();
             self.ft4.reset();
             self.sstv.reset();
+            self.ism433.reset();
         }
         self.last_freq_hz = freq_hz;
     }
 
     pub fn take_sstv_updates(&mut self) -> Vec<sstv::SstvOutput> {
         std::mem::take(&mut self.pending_sstv)
+    }
+
+    pub fn take_ism433_updates(&mut self) -> Vec<ism433::Ism433Reading> {
+        std::mem::take(&mut self.pending_ism433)
+    }
+
+    pub fn set_nxdn_scrambler_key(&mut self, key: u16) {
+        self.nxdn.set_scrambler_key(key);
+    }
+
+    pub fn set_p25_trunking(&mut self, enabled: bool, tg_filter: u16, current_freq_hz: u64) {
+        self.p25.set_trunking_config(enabled, tg_filter, current_freq_hz);
+    }
+
+    pub fn take_p25_trunk_action(&mut self) -> Option<p25::P25TrunkAction> {
+        self.p25.take_trunk_action()
     }
 
     pub fn is_voice_synced(&self, mode: DemodMode) -> bool {
@@ -221,6 +243,7 @@ impl DigitalEngine {
         demod: &DemodOutput,
         baseband_iq: &[Complex32],
         raw_iq_u8: &[u8],
+        center_freq_hz: u64,
         raw_sample_rate: u32,
         audio: voice_common::VoiceAudioParams,
     ) -> (Vec<DigitalMessage>, Option<Vec<i16>>) {
@@ -295,7 +318,31 @@ impl DigitalEngine {
                     self.adsb.process_raw_iq(raw_iq_u8, &mut msgs);
                 }
             }
+            DemodMode::Ism433 => {
+                let readings = self.ism433.process(
+                    baseband_iq,
+                    raw_iq_u8,
+                    center_freq_hz,
+                    raw_sample_rate,
+                    self.last_freq_hz,
+                    &mut msgs,
+                );
+                self.pending_ism433.extend(readings);
+            }
             _ => {}
+        }
+
+        // Passive ISM 433 / LPD433 sensor monitoring whenever tuned inside 433.05–434.79 MHz (even in AM/NFM!)
+        if mode != DemodMode::Ism433 && ism433::Ism433Decoder::is_in_433_band(self.last_freq_hz) {
+            let readings = self.ism433.process(
+                baseband_iq,
+                raw_iq_u8,
+                center_freq_hz,
+                raw_sample_rate,
+                self.last_freq_hz,
+                &mut msgs,
+            );
+            self.pending_ism433.extend(readings);
         }
 
         // Feed active external decoder bridge if running

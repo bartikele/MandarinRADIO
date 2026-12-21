@@ -23,6 +23,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tracing::{debug, info};
 
+use crate::advanced::{
+    catalog_payload, installer::CodecInstallerManager, ActiveAdvancedConfig, AdvancedEngine,
+    CustomModeDef, CustomModeStore,
+};
 use crate::auth::{AuthManager, UserChannel, UserRole, SESSION_TTL_SECS};
 use crate::config::{default_presets, AppConfig, DemodMode};
 use crate::driver_win::{
@@ -33,6 +37,7 @@ use crate::dsp::{
     demod::{ChannelParams, Demodulator},
     digital::{
         external::probe_all_decoders,
+        ism433::Ism433Reading,
         sstv::{SstvDecodedImage, SstvOutput},
         voice_common::VoiceAudioParams,
         DigitalEngine, DigitalMessage,
@@ -94,14 +99,23 @@ pub struct SharedReceiverState {
     pub ctcss_hz: f32,
     pub dcs_code: u16,
     pub dcs_inverted: bool,
+    #[serde(default)]
+    pub nxdn_scrambler_key: u16,
+    #[serde(default)]
+    pub p25_trunking: bool,
+    #[serde(default)]
+    pub p25_tg_filter: u16,
 }
 
 impl SharedReceiverState {
     pub fn from_config(cfg: &AppConfig) -> Self {
-        let tune = if cfg.last_tune_freq_hz >= 500_000 {
+        let tune = if (crate::config::MIN_FREQ_HZ..=crate::config::MAX_FREQ_HZ)
+            .contains(&cfg.last_tune_freq_hz)
+        {
             cfg.last_tune_freq_hz
         } else {
             cfg.center_freq_hz
+                .clamp(crate::config::MIN_FREQ_HZ, crate::config::MAX_FREQ_HZ)
         };
         Self {
             tune_freq_hz: tune,
@@ -138,6 +152,9 @@ impl SharedReceiverState {
                 23
             },
             dcs_inverted: cfg.last_dcs_inverted,
+            nxdn_scrambler_key: cfg.last_nxdn_scrambler_key & 0x7FFF,
+            p25_trunking: cfg.last_p25_trunking,
+            p25_tg_filter: cfg.last_p25_tg_filter,
         }
     }
 
@@ -189,6 +206,9 @@ impl SharedReceiverState {
         cfg.last_ctcss_hz = self.ctcss_hz;
         cfg.last_dcs_code = self.dcs_code;
         cfg.last_dcs_inverted = self.dcs_inverted;
+        cfg.last_nxdn_scrambler_key = self.nxdn_scrambler_key & 0x7FFF;
+        cfg.last_p25_trunking = self.p25_trunking;
+        cfg.last_p25_tg_filter = self.p25_tg_filter;
     }
 }
 
@@ -234,6 +254,9 @@ pub struct AppState {
     pub feedback_store: Arc<FeedbackStore>,
     pub recorder: Arc<RecorderManager>,
     pub sstv_gallery: Arc<RwLock<Vec<SstvDecodedImage>>>,
+    pub ism433_sensors: Arc<RwLock<Vec<Ism433Reading>>>,
+    pub codec_installer: CodecInstallerManager,
+    pub custom_modes: Arc<CustomModeStore>,
     pub provision_state: Arc<RwLock<ProvisionState>>,
     pub receiver_state: Arc<RwLock<SharedReceiverState>>,
     pub receiver_dirty: Arc<std::sync::atomic::AtomicBool>,
@@ -323,6 +346,23 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/map/qth", post(api_map_set_qth))
         // SSTV Decoded Image Gallery
         .route("/api/sstv/images", get(api_sstv_list).delete(api_sstv_clear))
+        // ISM 433 / LPD433 Wireless Weather & Telemetry Sensors
+        .route("/api/ism433/sensors", get(api_ism433_list).delete(api_ism433_clear))
+        // PC Advanced Mode: Full 36-Category Catalog, Plug & Play Codec Installer & Custom Mode Builder
+        .route("/api/advanced/catalog", get(api_advanced_catalog))
+        .route("/api/advanced/codecs", get(api_advanced_codecs))
+        .route("/api/advanced/codecs/install", post(api_advanced_install_codec))
+        .route(
+            "/api/advanced/custom-modes",
+            get(api_advanced_list_custom).post(api_advanced_save_custom),
+        )
+        .route(
+            "/api/advanced/custom-modes/{id}",
+            delete(api_advanced_delete_custom),
+        )
+        // NTP Clock Synchronization (pool.ntp.org) for Digital Modes
+        .route("/api/ntp/status", get(api_ntp_status))
+        .route("/api/ntp/sync", post(api_ntp_sync))
         // Built-in rtl_tcp Relay Server (Share local RTL-SDR to other PCs over LAN)
         .route("/api/rtltcp/status", get(api_rtltcp_status))
         .route("/api/rtltcp/config", post(api_rtltcp_config))
@@ -620,7 +660,9 @@ async fn api_post_config(
     State(state): State<AppState>,
     Json(mut new_cfg): Json<AppConfig>,
 ) -> Json<ConfigApplyResponse> {
-    new_cfg.center_freq_hz = new_cfg.center_freq_hz.clamp(500_000, 1_766_000_000);
+    new_cfg.center_freq_hz = new_cfg
+        .center_freq_hz
+        .clamp(crate::config::MIN_FREQ_HZ, crate::config::MAX_FREQ_HZ);
     new_cfg.sample_rate = new_cfg.sample_rate.clamp(225_001, 3_200_000);
     new_cfg.fft_size = new_cfg.fft_size.next_power_of_two().clamp(1024, 16384);
     new_cfg.waterfall_fps = new_cfg.waterfall_fps.clamp(5, 60);
@@ -747,6 +789,20 @@ async fn api_driver_install() -> Json<WinDriverInstallResult> {
 
 async fn api_decoders() -> Json<Vec<crate::dsp::digital::external::DecoderStatus>> {
     Json(probe_all_decoders())
+}
+
+async fn api_ntp_status() -> Json<crate::ntp::NtpStatus> {
+    Json(crate::ntp::current_status())
+}
+
+async fn api_ntp_sync(State(state): State<AppState>) -> Json<crate::ntp::NtpStatus> {
+    let st = crate::ntp::sync_now("manual").await;
+    let _ = state.broadcast_store.events_tx.send(serde_json::json!({
+        "type": "ntp_status",
+        "ntp": st,
+        "reason": "manual",
+    }));
+    Json(st)
 }
 
 async fn api_presets() -> Json<Vec<crate::config::BandPreset>> {
@@ -1597,6 +1653,89 @@ async fn api_sstv_clear(State(state): State<AppState>) -> Json<serde_json::Value
     Json(serde_json::json!({ "ok": true }))
 }
 
+async fn api_ism433_list(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let sensors = state.ism433_sensors.read().clone();
+    Json(serde_json::json!({ "sensors": sensors }))
+}
+
+async fn api_ism433_clear(State(state): State<AppState>) -> Json<serde_json::Value> {
+    state.ism433_sensors.write().clear();
+    let _ = state.broadcast_store.events_tx.send(serde_json::json!({
+        "type": "ism433_cleared",
+    }));
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_advanced_catalog(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let custom = state.custom_modes.list();
+    Json(catalog_payload(&custom))
+}
+
+async fn api_advanced_codecs(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let codecs = state.codec_installer.list_status();
+    Json(serde_json::json!({ "codecs": codecs }))
+}
+
+#[derive(Deserialize)]
+struct InstallCodecReq {
+    codec_id: String,
+}
+
+async fn api_advanced_install_codec(
+    State(state): State<AppState>,
+    Json(req): Json<InstallCodecReq>,
+) -> Json<serde_json::Value> {
+    match state.codec_installer.install_codec(req.codec_id.trim()).await {
+        Ok(msg) => Json(serde_json::json!({
+            "ok": true,
+            "message": msg,
+            "codecs": state.codec_installer.list_status(),
+        })),
+        Err(e) => Json(serde_json::json!({
+            "ok": false,
+            "error": e,
+            "codecs": state.codec_installer.list_status(),
+        })),
+    }
+}
+
+async fn api_advanced_list_custom(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "custom_modes": state.custom_modes.list() }))
+}
+
+async fn api_advanced_save_custom(
+    State(state): State<AppState>,
+    Json(def): Json<CustomModeDef>,
+) -> Json<serde_json::Value> {
+    match state.custom_modes.upsert(def) {
+        Ok(saved) => Json(serde_json::json!({
+            "ok": true,
+            "mode": saved,
+            "custom_modes": state.custom_modes.list(),
+        })),
+        Err(e) => Json(serde_json::json!({
+            "ok": false,
+            "error": e.to_string(),
+        })),
+    }
+}
+
+async fn api_advanced_delete_custom(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    match state.custom_modes.delete(&id) {
+        Ok(()) => Json(serde_json::json!({
+            "ok": true,
+            "custom_modes": state.custom_modes.list(),
+        })),
+        Err(e) => Json(serde_json::json!({
+            "ok": false,
+            "error": e.to_string(),
+        })),
+    }
+}
+
 // ---- Built-in rtl_tcp Relay Server API ----
 
 async fn api_rtltcp_status(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -1788,6 +1927,9 @@ enum ClientMsg {
         ctcss_hz: Option<f32>,
         dcs_code: Option<u16>,
         dcs_inverted: Option<bool>,
+        nxdn_scrambler_key: Option<u16>,
+        p25_trunking: Option<bool>,
+        p25_tg_filter: Option<u16>,
         #[serde(default)]
         adpcm: Option<bool>,
     },
@@ -1817,6 +1959,12 @@ enum ClientMsg {
         width: u16,
         #[serde(default)]
         adpcm: Option<bool>,
+    },
+    /// PC Advanced Mode live feature activation & per-function configuration
+    Advanced {
+        feature_id: Option<String>,
+        #[serde(default)]
+        params: HashMap<String, serde_json::Value>,
     },
 }
 
@@ -1994,9 +2142,17 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             "map_stations": state.map_store.list_stations(),
             "rtltcp_server": state.rtltcp_server.status(),
             "active_recording": state.recorder.active_channel(),
+            "ntp": crate::ntp::current_status(),
+            "ism433_sensors": state.ism433_sensors.read().clone(),
             "client_count": clients,
         });
         let _ = ctrl_tx.send(Message::Text(init_payload.to_string().into())).await;
+        if state.receiver_state.read().mode.spec().is_digital {
+            crate::ntp::spawn_sync_and_broadcast(
+                state.broadcast_store.events_tx.clone(),
+                format!("connect:{}", state.receiver_state.read().mode.spec().label),
+            );
+        }
     }
 
     let writer_handle = tokio::spawn(async move {
@@ -2131,7 +2287,11 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let dsp_logos = state.logos.clone();
     let dsp_map = state.map_store.clone();
     let dsp_sstv = state.sstv_gallery.clone();
+    let dsp_ism433 = state.ism433_sensors.clone();
+    let dsp_hw_cmd_tx = state.hw_cmd_tx.clone();
     let dsp_rtltcp_flag = state.rtltcp_server.active_flag();
+    let adv_cfg = Arc::new(RwLock::new(ActiveAdvancedConfig::default()));
+    let dsp_adv_cfg = adv_cfg.clone();
     let dsp_out_tx = ctrl_tx.clone();
     let dsp_audio_tx = audio_tx.clone();
     let dsp_task = tokio::spawn(async move {
@@ -2142,6 +2302,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         );
         let mut demod = Demodulator::new();
         let mut digital = DigitalEngine::new();
+        let mut adv_engine = AdvancedEngine::new();
         let mut baseband_buf: Vec<Complex32> = Vec::with_capacity(8192);
         let mut dab_rx: Option<(u64, u64, u32, String, dabradio::DabReceiver)> = None;
         let mut dab_iq_buf: Vec<Complex32> = Vec::new();
@@ -2441,14 +2602,51 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 voice_enhance: params.voice_enhance,
                 audio_comp: params.audio_comp,
             };
+            {
+                let rx_cur = dsp_rx_state.read();
+                digital.set_nxdn_scrambler_key(rx_cur.nxdn_scrambler_key);
+                digital.set_p25_trunking(rx_cur.p25_trunking, rx_cur.p25_tg_filter, params.tune_freq_hz);
+            }
             let (dig_msgs, ext_pcm) = digital.process(
                 params.mode,
                 &out,
                 &baseband_buf,
                 &block.samples,
+                block.center_freq_hz,
                 block.sample_rate,
                 voice_audio,
             );
+
+            // Execute automatic P25 Trunking frequency hop (Control Channel <-> Voice Grant)
+            if params.mode == DemodMode::P25 {
+                if let Some(action) = digital.take_p25_trunk_action() {
+                    let target_hz = match action {
+                        crate::dsp::digital::p25::P25TrunkAction::TuneVoice { freq_hz, .. } => freq_hz,
+                        crate::dsp::digital::p25::P25TrunkAction::ReturnToControl { freq_hz } => freq_hz,
+                    };
+                    let mut need_center_hw = false;
+                    let snap = {
+                        let mut rx = dsp_rx_state.write();
+                        rx.tune_freq_hz = target_hz;
+                        let half = (block.sample_rate as i64) * 42 / 100;
+                        if (target_hz as i64 - rx.center_freq_hz as i64).abs() > half {
+                            rx.center_freq_hz = target_hz;
+                            need_center_hw = true;
+                        }
+                        rx.clone()
+                    };
+                    if need_center_hw {
+                        let tx = dsp_hw_cmd_tx.read().clone();
+                        let _ = tx.try_send(HardwareCommand::SetCenterFreq(target_hz));
+                    }
+                    dsp_dirty.store(true, Ordering::Release);
+                    let _ = dsp_store.events_tx.send(serde_json::json!({
+                        "type": "receiver_sync",
+                        "source_id": 0u64,
+                        "receiver": snap,
+                    }));
+                }
+            }
 
             for msg in dig_msgs {
                 // Automatically extract geographic coordinates (APRS / FT8 / FT4 / RTTY / Maidenhead QTH) and plot on map!
@@ -2458,6 +2656,31 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     "message": msg,
                 });
                 let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+            }
+
+            // Stream live ISM 433 / LPD433 wireless weather & telemetry sensor readings
+            for reading in digital.take_ism433_updates() {
+                let updated = {
+                    let mut list = dsp_ism433.write();
+                    if let Some(pos) = list.iter().position(|s| s.key == reading.key) {
+                        let prev_count = list[pos].count;
+                        let mut merged = reading.clone();
+                        merged.count = prev_count.saturating_add(1);
+                        list.remove(pos);
+                        list.insert(0, merged.clone());
+                        merged
+                    } else {
+                        list.insert(0, reading.clone());
+                        if list.len() > 48 {
+                            list.truncate(48);
+                        }
+                        reading
+                    }
+                };
+                let _ = dsp_store.events_tx.send(serde_json::json!({
+                    "type": "ism433_sensor",
+                    "sensor": updated,
+                }));
             }
 
             // Stream live SSTV VIS/progress status and completed PNG images!
@@ -2525,7 +2748,39 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }
             }
 
-            let pcm_slice = ext_pcm.as_deref().unwrap_or(&out.audio_pcm);
+            // Run PC Advanced Mode DSP engine only when user explicitly enabled a feature (zero overhead otherwise!)
+            let mut adv_pcm: Option<Vec<i16>> = None;
+            {
+                let cfg_cur = dsp_adv_cfg.read().clone();
+                adv_engine.configure(cfg_cur.active_feature_id, cfg_cur.params);
+            }
+            if adv_engine.is_active() {
+                let (adv_tel, maybe_pcm) = adv_engine.process(
+                    &baseband_buf,
+                    req_rate as f32,
+                    &out.audio_f32,
+                    &block.samples,
+                    block.center_freq_hz,
+                    block.sample_rate,
+                    params.tune_freq_hz,
+                    out.s_meter_db,
+                );
+                if let Some(p) = maybe_pcm {
+                    adv_pcm = Some(p);
+                }
+                if let Some(tel) = adv_tel {
+                    let payload = serde_json::json!({
+                        "type": "advanced_telemetry",
+                        "telemetry": tel,
+                    });
+                    let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+                }
+            }
+
+            let pcm_slice = adv_pcm
+                .as_deref()
+                .or(ext_pcm.as_deref())
+                .unwrap_or(&out.audio_pcm);
             if !pcm_slice.is_empty() {
                 let send_pcm = !dsp_muted.load(Ordering::Relaxed);
                 let use_adpcm = dsp_adpcm.load(Ordering::Relaxed);
@@ -2576,7 +2831,10 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     if state.rtltcp_server.is_active() {
                         continue;
                     }
-                    let mut new_cf = center_freq_hz;
+                    let tune_freq_hz = tune_freq_hz
+                        .map(|f| f.clamp(crate::config::MIN_FREQ_HZ, crate::config::MAX_FREQ_HZ));
+                    let mut new_cf = center_freq_hz
+                        .map(|f| f.clamp(crate::config::MIN_FREQ_HZ, crate::config::MAX_FREQ_HZ));
                     if let Some(tf) = tune_freq_hz {
                         if new_cf.is_none() {
                             let hw = state.hw_state.read().clone();
@@ -2613,6 +2871,12 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         p.high_cut_hz = high_cut_hz.unwrap_or(def_hi);
                     }
                     state.notify_receiver_changed(client_id);
+                    if spec.is_digital {
+                        crate::ntp::spawn_sync_and_broadcast(
+                            state.broadcast_store.events_tx.clone(),
+                            format!("mode:{}", spec.label),
+                        );
+                    }
                 }
                 Ok(ClientMsg::Filter {
                     low_cut_hz,
@@ -2643,6 +2907,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     ctcss_hz,
                     dcs_code,
                     dcs_inverted,
+                    nxdn_scrambler_key,
+                    p25_trunking,
+                    p25_tg_filter,
                     adpcm,
                 }) => {
                     let mut shared_changed = false;
@@ -2715,6 +2982,18 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         }
                         if let Some(inv) = dcs_inverted {
                             p.dcs_inverted = inv;
+                            shared_changed = true;
+                        }
+                        if let Some(key) = nxdn_scrambler_key {
+                            p.nxdn_scrambler_key = key & 0x7FFF;
+                            shared_changed = true;
+                        }
+                        if let Some(pt) = p25_trunking {
+                            p.p25_trunking = pt;
+                            shared_changed = true;
+                        }
+                        if let Some(tg) = p25_tg_filter {
+                            p.p25_tg_filter = tg;
                             shared_changed = true;
                         }
                     }
@@ -2821,6 +3100,11 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     client_wf_width.store(width.clamp(320, 8192), Ordering::Relaxed);
                     // Only v0.3.0-beta.8+ clients send Viewport, and all of them support 4:1 IMA-ADPCM
                     adpcm_enabled.store(adpcm.unwrap_or(true), Ordering::Relaxed);
+                }
+                Ok(ClientMsg::Advanced { feature_id, params }) => {
+                    let mut g = adv_cfg.write();
+                    g.active_feature_id = feature_id;
+                    g.params = params;
                 }
                 Err(e) => {
                     debug!("Invalid WS JSON message: {} ({})", e, txt);

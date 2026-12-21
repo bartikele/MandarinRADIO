@@ -213,6 +213,7 @@ struct SlotState {
     last_valid_voice_sample: u64,
     last_voice_log_sample: u64,
     frames_decoded: u64,
+    consec_bad_frames: u8,
     color_code: Option<u8>,
     last_lc: Option<FullLcInfo>,
 }
@@ -227,6 +228,7 @@ impl SlotState {
             last_valid_voice_sample: 0,
             last_voice_log_sample: 0,
             frames_decoded: 0,
+            consec_bad_frames: 0,
             color_code: None,
             last_lc: None,
         }
@@ -277,7 +279,8 @@ impl DmrDecoder {
             slots: [SlotState::new(), SlotState::new()],
             active_slot: 0,
             slot_phase_anchor: None,
-            audio_out: VoiceAudioOut::new(40),
+            // 60 ms prime buffer (= 1 full DMR TDMA burst) eliminates 60 ms TDMA jitter crackles!
+            audio_out: VoiceAudioOut::new(60),
             last_sync_sample: 0,
         }
     }
@@ -291,6 +294,7 @@ impl DmrDecoder {
             s.vocoder.reset();
             s.active_until_sample = 0;
             s.last_valid_voice_sample = 0;
+            s.consec_bad_frames = 0;
             s.last_lc = None;
             s.color_code = None;
         }
@@ -308,19 +312,23 @@ impl DmrDecoder {
         self.hist[(abs_idx as usize) & self.hist_mask]
     }
 
-    /// Linearly interpolated lookup at `abs_idx + frac` (`frac` in `-1.0..=1.0`).
+    /// Cubic Catmull-Rom fractional sample lookup at `abs_idx + frac` (`frac` in `-2.0..=2.0`)
+    /// for razor-sharp 4FSK eye sampling with minimal interpolation distortion.
     #[inline]
     fn hist_at_frac(&self, abs_idx: u64, frac: f32) -> f32 {
-        if frac >= 0.0 {
-            let a = self.hist_at(abs_idx);
-            let b = self.hist_at(abs_idx.wrapping_add(1));
-            a + (b - a) * frac
-        } else {
-            let f = -frac;
-            let a = self.hist_at(abs_idx);
-            let b = self.hist_at(abs_idx.saturating_sub(1));
-            a + (b - a) * f
-        }
+        let shift = frac.floor() as i64;
+        let t = frac - shift as f32;
+        let base = (abs_idx as i64 + shift).max(1) as u64;
+        let p0 = self.hist_at(base.saturating_sub(1));
+        let p1 = self.hist_at(base);
+        let p2 = self.hist_at(base.wrapping_add(1));
+        let p3 = self.hist_at(base.wrapping_add(2));
+        let t2 = t * t;
+        let t3 = t2 * t;
+        0.5 * ((2.0 * p1)
+            + (-p0 + p2) * t
+            + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+            + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
     }
 
     /// Computes normalized signed correlation against one template at `end_sync_idx`.
@@ -520,67 +528,109 @@ impl DmrDecoder {
             .end_sample
             .saturating_sub(((BURST_SYMS - 1) * SAMPLES_PER_SYM) as u64);
 
-        // On predicted embedded frames B..F, check {-1, 0, +1} sample eye offset to cancel crystal PPM drift
-        let best_shift: i64 = if burst.frame_in_superframe > 0 {
-            let mut best_s = 0i64;
-            let mut best_score = f32::NEG_INFINITY;
-            for cand in [-1i64, 0, 1] {
-                let st = (base_start as i64 + cand).max(0) as u64;
-                // Ideal 4FSK symbols sit near +-1 and +-3; score eye sharpness (penalize values near 0 or +-2)
-                let mut score = 0.0f32;
-                for k in (0..54).chain(78..132) {
-                    let raw = self.hist_at_frac(st + (k * SAMPLES_PER_SYM) as u64, burst.frac_offset);
+        // Fine sub-sample eye-center search on embedded frames B..F (-1.5 .. +1.5 in 0.25-sample steps!)
+        // Cancels crystal PPM timing drift across the entire 360 ms superframe for crystal-clear AMBE+2!
+        let best_frac = if burst.frame_in_superframe > 0 {
+            let mut best_f = burst.frac_offset;
+            let mut best_mse = f32::INFINITY;
+            for step_i in -6..=6i32 {
+                let cand_f = burst.frac_offset + step_i as f32 * 0.25;
+                let mut mse = 0.0f32;
+                for k in (2..54).chain(78..130) {
+                    let raw = self.hist_at_frac(base_start + (k * SAMPLES_PER_SYM) as u64, cand_f);
                     let x = (raw - burst.dc) * burst.scale;
-                    let d = (x.abs() - 2.0).abs(); // maximal (1.0) at +-1 and +-3, minimal (0.0) at +-2
-                    score += d;
+                    let ideal = dibit_to_symbol(symbol_to_dibit(x));
+                    let e = x - ideal;
+                    mse += e * e;
                 }
-                if score > best_score {
-                    best_score = score;
-                    best_s = cand;
+                if mse < best_mse {
+                    best_mse = mse;
+                    best_f = cand_f;
                 }
             }
-            best_s
+            best_f
         } else {
-            0
+            burst.frac_offset
         };
 
-        let burst_start = (base_start as i64 + best_shift).max(0) as u64;
-
-        // Extract raw samples for all 132 symbols
+        // Extract raw samples for all 132 symbols using Catmull-Rom cubic fractional lookup
         let mut raw_syms = [0.0f32; BURST_SYMS];
         for k in 0..BURST_SYMS {
             raw_syms[k] = self.hist_at_frac(
-                burst_start + (k * SAMPLES_PER_SYM) as u64,
-                burst.frac_offset,
+                base_start + (k * SAMPLES_PER_SYM) as u64,
+                best_frac,
             );
         }
 
-        // Gently adapt DC offset on embedded B..F frames using interior payload symbols
-        // (skipping edge symbols 0..2 / 130..132 which can carry simplex DMO PA ramp transients)
-        let dc = if burst.frame_in_superframe > 0 {
-            let mut psum = 0.0f32;
+        // Decision-Directed MMSE 4-Level Gain & DC Equalizer (2 fast iterations over interior symbols)
+        // Keeps the 4FSK symbols locked precisely onto {-3, -1, +1, +3} even under deviation mismatch,
+        // RTL-SDR frequency offset, or mobile fading — drastically cuts AMBE+2 bit errors!
+        let mut dc = burst.dc;
+        let mut scale = burst.scale;
+        for _iter in 0..2 {
+            let mut sum_x = 0.0f32;
+            let mut sum_y = 0.0f32;
+            let mut sum_xx = 0.0f32;
+            let mut sum_xy = 0.0f32;
+            let mut n = 0.0f32;
             for k in (2..54).chain(78..130) {
-                psum += raw_syms[k];
+                let r = raw_syms[k];
+                let est = (r - dc) * scale;
+                if est.abs() <= 4.5 {
+                    let target = dibit_to_symbol(symbol_to_dibit(est));
+                    sum_x += r;
+                    sum_y += target;
+                    sum_xx += r * r;
+                    sum_xy += r * target;
+                    n += 1.0;
+                }
             }
-            let payload_mean = psum / 104.0;
-            burst.dc * 0.7 + payload_mean * 0.3
-        } else {
-            burst.dc
-        };
+            if n >= 64.0 {
+                let mx = sum_x / n;
+                let my = sum_y / n;
+                let var_x = (sum_xx / n) - mx * mx;
+                let cov_xy = (sum_xy / n) - mx * my;
+                if var_x > 1e-6 && cov_xy > 1e-6 {
+                    let fitted_scale = (cov_xy / var_x).clamp(burst.scale * 0.65, burst.scale * 1.45);
+                    let fitted_dc = mx - my / fitted_scale;
+                    // Blend smoothly with SYNC-derived anchor to prevent drift on bursty noise
+                    let alpha = if burst.frame_in_superframe > 0 { 0.55 } else { 0.35 };
+                    scale = scale * (1.0 - alpha) + fitted_scale * alpha;
+                    dc = dc * (1.0 - alpha) + fitted_dc * alpha;
+                }
+            }
+        }
+
+        // Carry improved timing/DC/scale forward to remaining predicted frames in this superframe!
+        if burst.frame_in_superframe > 0 {
+            for p in &mut self.pending {
+                if p.slot_idx == burst.slot_idx && p.frame_in_superframe > burst.frame_in_superframe {
+                    p.frac_offset = best_frac;
+                    p.dc = dc;
+                    p.scale = scale;
+                }
+            }
+        }
 
         let mut syms = [0.0f32; BURST_SYMS];
         let mut energy = 0.0f32;
+        let mut eye_mse_sum = 0.0f32;
         for k in 0..BURST_SYMS {
-            let norm = (raw_syms[k] - dc) * burst.scale;
+            let norm = (raw_syms[k] - dc) * scale;
             syms[k] = norm;
             if (2..130).contains(&k) {
                 energy += norm * norm;
+                let ideal = dibit_to_symbol(symbol_to_dibit(norm));
+                let err = norm - ideal;
+                eye_mse_sum += err * err;
             }
         }
         let rms = (energy / 128.0).sqrt();
         if rms < 0.7 || rms > 6.5 {
             return;
         }
+        // Estimated per-symbol noise variance for exact Gaussian max-log-MAP soft LLRs!
+        let sym_noise_var = (eye_mse_sum / 128.0).clamp(0.06, 1.8);
 
         if !burst.is_voice {
             // Extract DMR Slot Type (20 bits split around SYNC: syms 49..54 = 10 bits, syms 78..83 = 10 bits)
@@ -635,13 +685,13 @@ impl DmrDecoder {
 
         let slot_idx = burst.slot_idx;
         let other = 1 - slot_idx;
-        // Switch active audio slot immediately to TS1/TS2 (including DMO Voice TS2!) if the other slot
-        // hasn't produced valid voice in the last 120 ms (2 bursts).
+        // Switch active audio slot only if the other slot has been silent >= 300 ms (5 bursts),
+        // preventing dual-slot repeater stuttering!
         let other_has_recent_voice = self.slots[other].last_valid_voice_sample > 0
             && self
                 .sample_idx
                 .saturating_sub(self.slots[other].last_valid_voice_sample)
-                < 5760;
+                < 14_400;
         if !other_has_recent_voice {
             self.active_slot = slot_idx;
         }
@@ -652,7 +702,7 @@ impl DmrDecoder {
         let mut pcm_8k = [0i16; FRAME_SAMPLES];
 
         for f_syms in &frame_syms {
-            let llrs = symbols_to_soft_llrs(f_syms);
+            let llrs = symbols_to_soft_llrs(f_syms, sym_noise_var);
             let slot = &mut self.slots[slot_idx];
             if slot.vocoder.decode_soft_into(&llrs, &mut pcm_8k).is_ok() {
                 let stats = slot.vocoder.last_stats();
@@ -665,9 +715,25 @@ impl DmrDecoder {
                 if eps0 <= 3 && !is_muted {
                     valid_in_burst += 1;
                     total_fec_errs += epst as u16;
-                }
-                if emit_audio {
-                    self.audio_out.push_8k(&pcm_8k);
+                    slot.consec_bad_frames = 0;
+                    if emit_audio {
+                        self.audio_out.push_8k(&pcm_8k);
+                    }
+                } else {
+                    // Bad / corrupted frame concealment: smoothly attenuate instead of emitting metallic R2-D2 screeches!
+                    slot.consec_bad_frames = slot.consec_bad_frames.saturating_add(1);
+                    if emit_audio {
+                        if slot.consec_bad_frames <= 2 {
+                            let atten = if slot.consec_bad_frames == 1 { 0.45 } else { 0.18 };
+                            for s in &mut pcm_8k {
+                                *s = (*s as f32 * atten) as i16;
+                            }
+                            self.audio_out.push_8k(&pcm_8k);
+                        } else {
+                            pcm_8k.fill(0);
+                            self.audio_out.push_8k(&pcm_8k);
+                        }
+                    }
                 }
             }
         }
@@ -723,15 +789,23 @@ fn symbol_to_dibit(x: f32) -> u8 {
     }
 }
 
-/// Converts 36 normalized 4FSK symbols (ideal levels -3, -1, +1, +3) into 72 soft LLR values (`i8`)
-/// matching `blip25-vocoder` convention (`s > 0` => bit 1, `s <= 0` => bit 0).
-fn symbols_to_soft_llrs(syms: &[f32; 36]) -> [i8; 72] {
+/// Converts 36 normalized 4FSK symbols (ideal levels -3, -1, +1, +3) into 72 noise-variance-calibrated
+/// max-log-MAP soft LLRs (`i8`, `blip25-vocoder` convention: `s > 0` => bit 1, `s <= 0` => bit 0).
+fn symbols_to_soft_llrs(syms: &[f32; 36], noise_var: f32) -> [i8; 72] {
+    let inv_2var = (1.0 / (2.0 * noise_var.max(0.06))).clamp(0.4, 8.0);
+    let scale = 14.0 * inv_2var;
     let mut llrs = [0i8; 72];
     for (i, &x) in syms.iter().enumerate() {
-        // Bit 1 (MSB): 0 for {+3, +1}, 1 for {-1, -3} -> LLR = -x
-        let b1 = (-x * 40.0).round().clamp(-127.0, 127.0) as i8;
-        // Bit 0 (LSB): 1 for {+3, -3}, 0 for {+1, -1} -> LLR = |x| - 2.0
-        let b0 = ((x.abs() - 2.0) * 60.0).round().clamp(-127.0, 127.0) as i8;
+        let d_p3 = (x - 3.0) * (x - 3.0);
+        let d_p1 = (x - 1.0) * (x - 1.0);
+        let d_m1 = (x + 1.0) * (x + 1.0);
+        let d_m3 = (x + 3.0) * (x + 3.0);
+        // Bit 1 (MSB): 1 for {-1, -3}, 0 for {+1, +3} -> LLR = min(d_0) - min(d_1)
+        let llr_msb = (d_p1.min(d_p3) - d_m1.min(d_m3)) * scale;
+        // Bit 0 (LSB): 1 for {+3, -3}, 0 for {+1, -1} -> LLR = min(d_0) - min(d_1)
+        let llr_lsb = (d_p1.min(d_m1) - d_p3.min(d_m3)) * scale;
+        let b1 = llr_msb.round().clamp(-127.0, 127.0) as i8;
+        let b0 = llr_lsb.round().clamp(-127.0, 127.0) as i8;
         llrs[2 * i] = if b1 == 0 { -1 } else { b1 };
         llrs[2 * i + 1] = if b0 == 0 { -1 } else { b0 };
     }
@@ -1048,5 +1122,100 @@ mod tests {
         );
         let peak = all_pcm.iter().map(|&x| x.abs()).max().unwrap_or(0);
         assert!(peak > 1500, "Decoded DMO Voice TS2 audio too quiet (peak={})", peak);
+    }
+
+    #[test]
+    fn test_dmr_noisy_channel_mmse_equalizer_and_maxlogmap_llrs() {
+        // Simulate a degraded RF DMR superframe (Frame A + Frame B + Frame C):
+        // - Gain mismatch + slow fading across bursts (0.78 -> 1.12)
+        // - Frequency/DC offset drift (+0.14)
+        // - Additive channel noise on the FM discriminator baseband
+        let mut enc = Vocoder::new(Rate::HalfRate3600x2450);
+        let mut ambe_dibits = [[0u8; 36]; 9];
+        for f in 0..9 {
+            let mut pcm = [0i16; FRAME_SAMPLES];
+            for n in 0..FRAME_SAMPLES {
+                let t = (f * FRAME_SAMPLES + n) as f32 / 8000.0;
+                let s = 9_500.0 * (2.0 * PI * 380.0 * t).sin()
+                    + 4_500.0 * (2.0 * PI * 760.0 * t).sin();
+                pcm[n] = s as i16;
+            }
+            let wire9 = enc.encode_pcm(&pcm).expect("AMBE+2 encode");
+            for i in 0..36 {
+                ambe_dibits[f][i] = (wire9[i / 4] >> (6 - 2 * (i % 4))) & 3;
+            }
+        }
+
+        let bs_voice_sync = hex48_to_symbols(0x755FD7DF75F7);
+        let make_burst = |idx_base: usize, with_sync: bool| -> [f32; BURST_SYMS] {
+            let mut b = [0.0f32; BURST_SYMS];
+            for i in 0..36 {
+                b[i] = dibit_to_symbol(ambe_dibits[idx_base][i]);
+            }
+            for i in 0..18 {
+                b[36 + i] = dibit_to_symbol(ambe_dibits[idx_base + 1][i]);
+                b[78 + i] = dibit_to_symbol(ambe_dibits[idx_base + 1][18 + i]);
+            }
+            if with_sync {
+                b[54..78].copy_from_slice(&bs_voice_sync);
+            }
+            for i in 0..36 {
+                b[96 + i] = dibit_to_symbol(ambe_dibits[idx_base + 2][i]);
+            }
+            b
+        };
+
+        let mut seed = 0xCAFE_BABEu32;
+        let mut next_noise = || -> f32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let u1 = ((seed >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0;
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let u2 = ((seed >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0;
+            (u1 + u2) * 0.045 // realistic discriminator noise
+        };
+
+        let mut tx_rrc = RrcFilter::new();
+        let mut stream = Vec::new();
+        for _ in 0..(100 * SAMPLES_PER_SYM) {
+            stream.push(tx_rrc.process(0.0) + 0.14 + next_noise());
+        }
+        // Frame A (sync) + Frame B (embedded, faded 0.78x) + Frame C (embedded, boosted 1.12x)
+        let burst_gains = [0.18f32, 0.18 * 0.78, 0.18 * 1.12];
+        for (cyc, &gain) in burst_gains.iter().enumerate() {
+            let vb = make_burst(cyc * 3, cyc == 0);
+            for &sym in &vb {
+                stream.push(gain * tx_rrc.process(sym * 10.0) + 0.14 + next_noise());
+                for _ in 1..SAMPLES_PER_SYM {
+                    stream.push(gain * tx_rrc.process(0.0) + 0.14 + next_noise());
+                }
+            }
+            // Opposite TS2 idle + guards (156 syms)
+            for _ in 0..(156 * SAMPLES_PER_SYM) {
+                stream.push(gain * tx_rrc.process(0.0) + 0.14 + next_noise());
+            }
+        }
+        for _ in 0..(180 * SAMPLES_PER_SYM) {
+            stream.push(tx_rrc.process(0.0) + 0.14 + next_noise());
+        }
+
+        let mut dec = DmrDecoder::new();
+        let mut msgs = Vec::new();
+        let mut all_pcm = Vec::new();
+        for chunk in stream.chunks(1536) {
+            all_pcm.extend_from_slice(&dec.process(chunk, VoiceAudioParams::default(), &mut msgs));
+        }
+
+        assert!(dec.is_synced(), "DmrDecoder failed to sync on noisy/offset DMR stream!");
+        assert!(
+            dec.slots[0].frames_decoded >= 9,
+            "Expected all 9 AMBE+2 frames (A+B+C) decoded under fading/noise/DC drift, got {}",
+            dec.slots[0].frames_decoded
+        );
+        let peak = all_pcm.iter().map(|&x| x.abs()).max().unwrap_or(0);
+        assert!(
+            peak > 1500,
+            "Decoded noisy DMR voice audio too quiet (peak={})",
+            peak
+        );
     }
 }

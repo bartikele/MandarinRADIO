@@ -104,6 +104,35 @@ case "$CMD" in
     version|-v|--version)
         dpkg-query -W -f='mandarinsdr ${Version} (${Architecture})\n' mandarinsdr 2>/dev/null || mandarinsdr --version
         ;;
+    install-decoders)
+        require_root
+        shift || true
+        export DEBIAN_FRONTEND=noninteractive
+        dpkg --configure -a || true
+        ALLOWED_PKGS=(rtl-433 multimon-ng codec2 direwolf wsjtx fldigi dump1090-mutability welle.io ffmpeg sox qsstv)
+        REQ_PKGS=()
+        if [[ "$#" -eq 0 || "${1:-}" == "all" ]]; then
+            REQ_PKGS=("${ALLOWED_PKGS[@]}")
+        else
+            for arg in "$@"; do
+                for ok in "${ALLOWED_PKGS[@]}"; do
+                    if [[ "$arg" == "$ok" ]]; then
+                        REQ_PKGS+=("$arg")
+                    fi
+                done
+            done
+        fi
+        if [[ "${#REQ_PKGS[@]}" -eq 0 ]]; then
+            echo "Brak obsługiwanych pakietów APT do instalacji." >&2
+            exit 1
+        fi
+        echo "==> Instalacja koderów/dekoderów SDR: ${REQ_PKGS[*]}"
+        apt-get update || true
+        for pkg in "${REQ_PKGS[@]}"; do
+            apt-get install -y "$pkg" || echo "Pominięto niedostępny pakiet: $pkg"
+        done
+        echo "==> Instalacja koderów zakończona."
+        ;;
     help|-h|--help|*)
         cat <<'EOF'
 MandarinSDR CLI Manager (Raspberry Pi 4B / Debian)

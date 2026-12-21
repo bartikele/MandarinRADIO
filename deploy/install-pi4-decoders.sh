@@ -8,9 +8,10 @@ sudo apt-get update
 sudo apt-get install -y \
   build-essential cmake git pkg-config \
   libcodec2-dev codec2 \
+  rtl-433 multimon-ng direwolf fldigi qsstv sox ffmpeg \
   welle.io \
   wsjtx \
-  libsndfile1-dev libfftw3-dev libitpp-dev libpulse-dev
+  libsndfile1-dev libfftw3-dev libitpp-dev libpulse-dev || true
 
 echo ""
 echo "=== Blacklisting kernel DVB-T driver for RTL-SDR V3 ==="

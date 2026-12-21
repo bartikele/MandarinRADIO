@@ -1,3 +1,4 @@
+mod advanced;
 mod auth;
 mod config;
 mod driver_win;
@@ -5,6 +6,7 @@ mod dsp;
 mod feedback;
 mod logos;
 mod map;
+mod ntp;
 mod presets;
 mod recorder;
 mod scanner;
@@ -462,6 +464,12 @@ async fn main() -> Result<()> {
         broadcast_store.events_tx.clone(),
     ));
 
+    // Initial background SNTPv4 clock sync against pool.ntp.org for digital modes (FT8/FT4/WSPR)
+    {
+        let ntp_ev = broadcast_store.events_tx.clone();
+        crate::ntp::spawn_sync_and_broadcast(ntp_ev, "startup".to_string());
+    }
+
     // Debounced background config persistence (saves live operator changes to rustsdr.json every ~1.5s if dirty)
     {
         let cfg_save = app_cfg.clone();
@@ -493,6 +501,9 @@ async fn main() -> Result<()> {
         feedback_store,
         recorder: recorder_mgr,
         sstv_gallery: Arc::new(RwLock::new(Vec::new())),
+        ism433_sensors: Arc::new(RwLock::new(Vec::new())),
+        codec_installer: crate::advanced::installer::CodecInstallerManager::new(),
+        custom_modes: Arc::new(crate::advanced::CustomModeStore::load_or_default()),
         provision_state: Arc::new(RwLock::new(web::ProvisionState::default())),
         receiver_state,
         receiver_dirty,

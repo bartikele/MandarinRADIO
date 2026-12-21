@@ -34,18 +34,17 @@ impl Default for VoiceAudioParams {
     }
 }
 
-/// Returns a warm, natural `blip25-vocoder` post-decode configuration (instead of `ClassicalConfig::default()`
-/// which cut below 250 Hz and boosted +3 dB at 2.5 kHz, making AMBE+2 sound overly thin & robotic!).
+/// Returns a crystal-clear, natural `blip25-vocoder` post-decode configuration:
+/// gentle 105 Hz sub-rumble cut, smooth 8 ms fade after concealed frames (zero clicks/chops).
 pub fn warm_vocoder_enhancement() -> EnhancementMode {
     EnhancementMode::Classical(ClassicalConfig {
         biquads: [
-            // Gentle 115 Hz sub-rumble filter preserves full male/female chest warmth (130-260 Hz)
-            Some(VocoderBiquad::high_pass(8_000.0, 115.0, 0.707)),
+            Some(VocoderBiquad::high_pass(8_000.0, 105.0, 0.707)),
             None,
         ],
         compressor: None,
-        // 6 ms raised-cosine fade-in after concealed frames removes clicks & chop artifacts
-        boundary_fade_samples: 48,
+        // 8 ms raised-cosine fade-in after concealed frames removes clicks & chop artifacts
+        boundary_fade_samples: 64,
         output_gain_db: 0.0,
     })
 }
@@ -165,16 +164,19 @@ pub struct VoiceAudioOut {
     h0: f32,
     h1: f32,
     h2: f32,
-    // 4th-order Butterworth reconstruction LPF (2 cascaded biquads @ 3.15 kHz)
+    // 4th-order Butterworth reconstruction LPF (2 cascaded biquads @ 3.4 kHz)
     recon_lpf1: Biquad,
     recon_lpf2: Biquad,
-    // Toggleable Digital Voice De-Robotizer / Naturalizer EQ chain (at 48 kHz)
-    hpf_120: Biquad,
-    warm_shelf: Biquad,    // +3.8 dB @ 210 Hz (restores human chest warmth)
-    presence_eq: Biquad,   // +2.0 dB @ 1350 Hz (natural speech intelligibility)
-    derobot_cut: Biquad,   // -4.5 dB @ 2850 Hz (removes metallic AMBE/MBE tin-can buzz)
-    smooth_lpf: Biquad,    // 2.95 kHz gentle upper roll-off when De-Robotizer is active
-    // Smooth RMS Compressor / Leveler state
+    // Studio Digital Voice De-Robotizer & Crystal Speech EQ chain (at 48 kHz)
+    hpf_105_a: Biquad,
+    hpf_105_b: Biquad,
+    warm_shelf: Biquad,    // +2.4 dB @ 190 Hz (natural human chest fullness without boom)
+    boxy_dip: Biquad,      // -1.8 dB @ 520 Hz (removes muffled telephone boxiness)
+    presence_eq: Biquad,   // +2.6 dB @ 1650 Hz (crisp consonant & vocal intelligibility)
+    derobot_cut: Biquad,   // -4.2 dB @ 3050 Hz (eliminates metallic AMBE/MBE tin-can buzz)
+    smooth_lpf: Biquad,    // 3.30 kHz silky top-end roll-off
+    // Click-free start/stop fade & smooth RMS Compressor / Leveler state
+    fade_gain: f32,
     comp_env: f32,
     queue: VecDeque<f32>,
     primed: bool,
@@ -187,14 +189,17 @@ impl VoiceAudioOut {
             h0: 0.0,
             h1: 0.0,
             h2: 0.0,
-            recon_lpf1: Biquad::lowpass(VOICE_SAMPLE_RATE, 3_350.0, 0.5412),
-            recon_lpf2: Biquad::lowpass(VOICE_SAMPLE_RATE, 3_350.0, 1.3066),
-            hpf_120: Biquad::highpass(VOICE_SAMPLE_RATE, 120.0, 0.707),
-            warm_shelf: Biquad::low_shelf(VOICE_SAMPLE_RATE, 210.0, 3.8),
-            presence_eq: Biquad::peaking_eq(VOICE_SAMPLE_RATE, 1_350.0, 0.9, 2.0),
-            derobot_cut: Biquad::peaking_eq(VOICE_SAMPLE_RATE, 2_850.0, 1.2, -4.5),
-            smooth_lpf: Biquad::lowpass(VOICE_SAMPLE_RATE, 2_950.0, 0.707),
-            comp_env: 0.08,
+            recon_lpf1: Biquad::lowpass(VOICE_SAMPLE_RATE, 3_450.0, 0.5412),
+            recon_lpf2: Biquad::lowpass(VOICE_SAMPLE_RATE, 3_450.0, 1.3066),
+            hpf_105_a: Biquad::highpass(VOICE_SAMPLE_RATE, 105.0, 0.5412),
+            hpf_105_b: Biquad::highpass(VOICE_SAMPLE_RATE, 105.0, 1.3066),
+            warm_shelf: Biquad::low_shelf(VOICE_SAMPLE_RATE, 190.0, 2.4),
+            boxy_dip: Biquad::peaking_eq(VOICE_SAMPLE_RATE, 520.0, 1.2, -1.8),
+            presence_eq: Biquad::peaking_eq(VOICE_SAMPLE_RATE, 1_650.0, 1.0, 2.6),
+            derobot_cut: Biquad::peaking_eq(VOICE_SAMPLE_RATE, 3_050.0, 1.4, -4.2),
+            smooth_lpf: Biquad::lowpass(VOICE_SAMPLE_RATE, 3_300.0, 0.707),
+            fade_gain: 0.0,
+            comp_env: 0.10,
             queue: VecDeque::with_capacity(16384),
             primed: false,
             prime_samples: (prime_ms * 48).clamp(960, 4800),
@@ -205,14 +210,17 @@ impl VoiceAudioOut {
         self.h0 = 0.0;
         self.h1 = 0.0;
         self.h2 = 0.0;
-        self.recon_lpf1 = Biquad::lowpass(VOICE_SAMPLE_RATE, 3_350.0, 0.5412);
-        self.recon_lpf2 = Biquad::lowpass(VOICE_SAMPLE_RATE, 3_350.0, 1.3066);
-        self.hpf_120 = Biquad::highpass(VOICE_SAMPLE_RATE, 120.0, 0.707);
-        self.warm_shelf = Biquad::low_shelf(VOICE_SAMPLE_RATE, 210.0, 3.8);
-        self.presence_eq = Biquad::peaking_eq(VOICE_SAMPLE_RATE, 1_350.0, 0.9, 2.0);
-        self.derobot_cut = Biquad::peaking_eq(VOICE_SAMPLE_RATE, 2_850.0, 1.2, -4.5);
-        self.smooth_lpf = Biquad::lowpass(VOICE_SAMPLE_RATE, 2_950.0, 0.707);
-        self.comp_env = 0.08;
+        self.recon_lpf1 = Biquad::lowpass(VOICE_SAMPLE_RATE, 3_450.0, 0.5412);
+        self.recon_lpf2 = Biquad::lowpass(VOICE_SAMPLE_RATE, 3_450.0, 1.3066);
+        self.hpf_105_a = Biquad::highpass(VOICE_SAMPLE_RATE, 105.0, 0.5412);
+        self.hpf_105_b = Biquad::highpass(VOICE_SAMPLE_RATE, 105.0, 1.3066);
+        self.warm_shelf = Biquad::low_shelf(VOICE_SAMPLE_RATE, 190.0, 2.4);
+        self.boxy_dip = Biquad::peaking_eq(VOICE_SAMPLE_RATE, 520.0, 1.2, -1.8);
+        self.presence_eq = Biquad::peaking_eq(VOICE_SAMPLE_RATE, 1_650.0, 1.0, 2.6);
+        self.derobot_cut = Biquad::peaking_eq(VOICE_SAMPLE_RATE, 3_050.0, 1.4, -4.2);
+        self.smooth_lpf = Biquad::lowpass(VOICE_SAMPLE_RATE, 3_300.0, 0.707);
+        self.fade_gain = 0.0;
+        self.comp_env = 0.10;
         self.queue.clear();
         self.primed = false;
     }
@@ -259,10 +267,14 @@ impl VoiceAudioOut {
         for _ in 0..out_len {
             if self.primed {
                 if let Some(mut s) = self.queue.pop_front() {
-                    // 1. Toggleable De-Robotizer / Warm Vocal Naturalizer EQ
+                    // Click-free 4 ms smooth fade-in on voice start
+                    self.fade_gain = (self.fade_gain + 0.005).min(1.0);
+
+                    // 1. Toggleable Studio Crystal Voice & De-Robotizer EQ
                     if audio.voice_enhance {
-                        s = self.hpf_120.process(s);
+                        s = self.hpf_105_b.process(self.hpf_105_a.process(s));
                         s = self.warm_shelf.process(s);
+                        s = self.boxy_dip.process(s);
                         s = self.presence_eq.process(s);
                         s = self.derobot_cut.process(s);
                         s = self.smooth_lpf.process(s);
@@ -274,22 +286,24 @@ impl VoiceAudioOut {
                     // 3. Toggleable Broadcast Voice Compressor / Soft Limiter
                     if audio.audio_comp {
                         let mag = s.abs();
-                        // Fast attack (~8 ms), smooth speech release (~160 ms)
-                        let rate = if mag > self.comp_env { 0.0026 } else { 0.00013 };
+                        // Fast attack (~8 ms), smooth speech release (~180 ms)
+                        let rate = if mag > self.comp_env { 0.0024 } else { 0.00011 };
                         self.comp_env += rate * (mag - self.comp_env);
-                        let target_gain = (0.34 / (self.comp_env + 0.055)).clamp(0.5, 4.2);
-                        s = (s * target_gain).tanh() * 0.92;
+                        let target_gain = (0.35 / (self.comp_env + 0.060)).clamp(0.5, 3.6);
+                        s = (s * target_gain).tanh() * 0.93;
                     } else {
                         s = (s * 1.45).clamp(-0.98, 0.98);
                     }
 
-                    let scaled = (s * vol * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                    let scaled = (s * self.fade_gain * vol * 32767.0).clamp(-32768.0, 32767.0) as i16;
                     pcm_out.push(scaled);
                 } else {
                     self.primed = false;
+                    self.fade_gain = 0.0;
                     pcm_out.push(0);
                 }
             } else {
+                self.fade_gain = 0.0;
                 pcm_out.push(0);
             }
         }

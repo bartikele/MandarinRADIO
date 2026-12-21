@@ -78,8 +78,12 @@ impl RtlTcpBackend {
             rtl_agc: false,
         };
 
+        let clamped_init = init_freq.clamp(crate::config::MIN_FREQ_HZ, crate::config::MAX_FREQ_HZ);
+        backend.center_freq_hz = clamped_init;
         backend.send_cmd(0x02, init_rate).await?;
-        backend.send_cmd(0x01, init_freq as u32).await?;
+        backend
+            .send_cmd(0x01, clamped_init.min(u32::MAX as u64) as u32)
+            .await?;
         backend.send_cmd(0x03, 0).await?; // Auto gain
         Ok(backend)
     }
@@ -95,7 +99,8 @@ impl RtlTcpBackend {
     async fn apply_command(&mut self, cmd: HardwareCommand) -> Result<()> {
         match cmd {
             HardwareCommand::SetCenterFreq(f) => {
-                self.center_freq_hz = f.clamp(500_000, 1_766_000_000);
+                self.center_freq_hz =
+                    f.clamp(crate::config::MIN_FREQ_HZ, crate::config::MAX_FREQ_HZ);
                 if self.direct_sampling == DirectSamplingMode::AutoHf {
                     let want_q = self.center_freq_hz < 24_000_000;
                     if want_q != self.direct_sampling_active {
@@ -103,7 +108,8 @@ impl RtlTcpBackend {
                         self.send_cmd(0x09, if want_q { 2 } else { 0 }).await?;
                     }
                 }
-                self.send_cmd(0x01, self.center_freq_hz as u32).await?;
+                self.send_cmd(0x01, self.center_freq_hz.min(u32::MAX as u64) as u32)
+                    .await?;
             }
             HardwareCommand::SetSampleRate(r) => {
                 self.sample_rate = r.clamp(225_001, 3_200_000);

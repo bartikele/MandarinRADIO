@@ -184,8 +184,8 @@ impl PresetStore {
         if ch.name.is_empty() {
             bail!("Podaj nazwę kanału.");
         }
-        if ch.freq_hz < 100_000 || ch.freq_hz > 2_200_000_000 {
-            bail!("Częstotliwość poza zakresem RTL-SDR (0.1 – 2200 MHz).");
+        if ch.freq_hz < crate::config::MIN_FREQ_HZ || ch.freq_hz > crate::config::MAX_FREQ_HZ {
+            bail!("Częstotliwość poza zakresem odbiornika (50 Hz – 6 GHz).");
         }
         if ch.id.trim().is_empty() {
             ch.id = format!("pre_{}", now_millis());

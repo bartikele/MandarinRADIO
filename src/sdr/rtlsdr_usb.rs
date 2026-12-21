@@ -574,7 +574,7 @@ impl RtlSdrUsb {
     /// Returns the RF frequency that the R828D PLL must tune to (including +28.8 MHz HF upconversion!).
     async fn r828d_select_v4_band(&mut self, freq_hz: u64) -> Result<u64> {
         let (reg05_in, reg06_in, rf_freq, path, upconv) = if freq_hz < V4_UPCONVERTER_OFFSET_HZ {
-            // HF Band (500 kHz - 28.8 MHz): CABLE2 input + active 28.8 MHz upconverter
+            // ELF / VLF / LF / MF / HF Band (50 Hz - 28.8 MHz): CABLE2 input + active 28.8 MHz upconverter
             (
                 0x00u8,
                 0x40u8,
@@ -685,8 +685,8 @@ impl RtlSdrUsb {
 
         let ni = (nint.saturating_sub(13)) / 4;
         let si = nint.saturating_sub(4 * ni + 13);
-        self.r82xx_write_reg(0x14, (ni as u8) + ((si as u8) << 6))
-            .await?;
+        let reg14 = (ni.min(63) as u8) | (((si & 0x03) as u8) << 6);
+        self.r82xx_write_reg(0x14, reg14).await?;
 
         let sdm: u16 = ((vco_fra / pll_ref_2) * 65536.0).round() as u16;
         if sdm == 0 {
@@ -758,7 +758,8 @@ impl RtlSdrUsb {
     }
 
     pub async fn set_center_freq(&mut self, freq_hz: u64) -> Result<()> {
-        let freq_hz = freq_hz.clamp(500_000, 1_766_000_000);
+        const R82XX_MAX_RF_HZ: u64 = 1_766_000_000;
+        let freq_hz = freq_hz.clamp(crate::config::MIN_FREQ_HZ, crate::config::MAX_FREQ_HZ);
         self.center_freq_hz = freq_hz;
 
         // RTL-SDR Blog V4 uses its built-in 28.8 MHz HF Upconverter instead of Direct Sampling!
@@ -807,8 +808,17 @@ impl RtlSdrUsb {
                 self.v4_upconverter_active = false;
                 freq_hz
             };
-            let lo_freq = effective_rf_hz + R82XX_IF_FREQ as u64;
-            self.r82xx_set_mux((effective_rf_hz / 1000) as u32).await?;
+            let pll_rf_hz = if effective_rf_hz > R82XX_MAX_RF_HZ {
+                warn!(
+                    "Żądana częstotliwość {} Hz przekracza fizyczny limit syntezera R82xx ({} Hz); utrzymywanie górnego zakresu tunera",
+                    effective_rf_hz, R82XX_MAX_RF_HZ
+                );
+                R82XX_MAX_RF_HZ
+            } else {
+                effective_rf_hz
+            };
+            let lo_freq = pll_rf_hz + R82XX_IF_FREQ as u64;
+            self.r82xx_set_mux((pll_rf_hz / 1000) as u32).await?;
             self.r82xx_set_pll(lo_freq).await?;
             self.set_i2c_repeater(false).await?;
         }

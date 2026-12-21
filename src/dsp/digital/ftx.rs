@@ -13,7 +13,6 @@ use mfsk_core::prelude::*;
 use mfsk_core::{Ft4, Ft8};
 use std::f32::consts::PI;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::DigitalMessage;
 
@@ -110,6 +109,8 @@ pub struct FtxDecoder {
     lpf: AntiAliasLpf,
     decim_cnt: usize,
     cur_slot: Option<u64>,
+    last_ntp_seq: u64,
+    last_ntp_offset_us: i64,
     slot_buf: Vec<f32>,
     tx: Sender<WorkerCmd>,
     rx: Receiver<DigitalMessage>,
@@ -157,6 +158,8 @@ impl FtxDecoder {
             lpf: AntiAliasLpf::new(3_400.0),
             decim_cnt: 0,
             cur_slot: None,
+            last_ntp_seq: crate::ntp::sync_sequence(),
+            last_ntp_offset_us: crate::ntp::current_offset_us(),
             slot_buf: Vec::with_capacity(kind.max_samples_12k() + 2048),
             tx: cmd_tx,
             rx: msg_rx,
@@ -180,10 +183,20 @@ impl FtxDecoder {
             out_msgs.push(m);
         }
 
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        // Re-align slot immediately if a fresh pool.ntp.org sync shifted the clock by > 200 ms
+        let ntp_seq = crate::ntp::sync_sequence();
+        if ntp_seq != self.last_ntp_seq {
+            let new_off = crate::ntp::current_offset_us();
+            let delta_us = (new_off - self.last_ntp_offset_us).abs();
+            self.last_ntp_seq = ntp_seq;
+            self.last_ntp_offset_us = new_off;
+            if delta_us > 200_000 {
+                self.cur_slot = None;
+                self.slot_buf.clear();
+            }
+        }
+
+        let now_ms = crate::ntp::synced_unix_ms();
         let slot_ms = self.kind.slot_ms();
         let slot_idx = now_ms / slot_ms;
         let max_len = self.kind.max_samples_12k();
@@ -215,6 +228,11 @@ impl FtxDecoder {
                     });
                 }
                 self.cur_slot = Some(slot_idx);
+                let elapsed_ms = now_ms % slot_ms;
+                if elapsed_ms > 50 {
+                    let pad_samples = ((elapsed_ms as usize) * 12).min(max_len);
+                    self.slot_buf.resize(pad_samples, 0.0);
+                }
             }
             _ => {}
         }

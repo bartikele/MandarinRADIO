@@ -41,9 +41,9 @@ install -m 0644 "${ROOT_DIR}/deploy/mandarinsdr.default" "${STAGE}/etc/default/m
 install -m 0644 "${ROOT_DIR}/deploy/99-rtlsdr.rules" "${STAGE}/etc/udev/rules.d/99-mandarinsdr-rtlsdr.rules"
 install -m 0644 "${ROOT_DIR}/deploy/blacklist-mandarinsdr-rtlsdr.conf" "${STAGE}/etc/modprobe.d/blacklist-mandarinsdr-rtlsdr.conf"
 
-# Scoped sudoers rule allowing ONLY RadioServer Admin panel to trigger `mandarinsdr-ctl update`
+# Scoped sudoers rule allowing ONLY RadioServer Admin/Advanced panel to trigger `mandarinsdr-ctl update` and `install-decoders`
 cat > "${STAGE}/etc/sudoers.d/mandarinsdr-update" <<'SUDOEOF'
-mandarinsdr ALL=(root) NOPASSWD: /usr/bin/mandarinsdr-ctl update
+mandarinsdr ALL=(root) NOPASSWD: /usr/bin/mandarinsdr-ctl update, /usr/bin/mandarinsdr-ctl install-decoders *
 SUDOEOF
 chmod 0440 "${STAGE}/etc/sudoers.d/mandarinsdr-update"
 

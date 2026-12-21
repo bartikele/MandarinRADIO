@@ -647,7 +647,8 @@ async fn handle_rtltcp_client(
                 let param = u32::from_be_bytes([cmd_buf[1], cmd_buf[2], cmd_buf[3], cmd_buf[4]]);
                 let hw_cmd = match cmd_id {
                     0x01 => {
-                        let f = (param as u64).clamp(500_000, 1_766_000_000);
+                        let f = (param as u64)
+                            .clamp(crate::config::MIN_FREQ_HZ, crate::config::MAX_FREQ_HZ);
                         if let Some(ref cb) = on_remote_tune {
                             cb(f);
                         }

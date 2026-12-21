@@ -107,13 +107,29 @@ pub struct Demodulator {
     last_clarity_db: f32,
 
     nfm_deemph: OnePoleLpf,
-    nfm_hpf: Biquad,
-    nfm_lpf: Biquad,
+    nfm_hpf1: Biquad,
+    nfm_hpf2: Biquad,
+    nfm_lpf1: Biquad,
+    nfm_lpf2: Biquad,
+    // Out-of-band FM discriminator noise sensor (5.5 kHz HPF) for adaptive de-hiss & anti-pumping!
+    nfm_oob_hpf1: Biquad,
+    nfm_oob_hpf2: Biquad,
+    nfm_oob_noise_env: f32,
+    nfm_voice_env: f32,
+    nfm_dehiss_lpf: Biquad,
+    nfm_dehiss_shelf: Biquad,
+    // 2-band adaptive Wiener noise suppressor (core 300-1550 Hz + upper 1550-3000 Hz)
+    nr_lo_lpf: Biquad,
+    nr_lo_noise: f32,
+    nr_hi_noise: f32,
+    nr_hi_gain: f32,
+    nr_lo_gain: f32,
     // Toggleable NFM / Comms Voice EQ + Compressor/Leveler (at 48 kHz)
     voice_warm_eq: Biquad,
     voice_clarity_eq: Biquad,
     voice_hiss_lpf: Biquad,
     audio_comp_env: f32,
+    nfm_squelch_gain: f32,
     tone_decoder: ToneDecoder,
     last_tone_freq_hz: u64,
     last_tone_mode: DemodMode,
@@ -126,7 +142,6 @@ pub struct Demodulator {
     sam_freq: f32,
     sam_lock_avg: f32,
 
-    nr_env: f32,
     last_deemph_us: f32,
 }
 
@@ -157,13 +172,32 @@ impl Demodulator {
             last_bass_db: 2.5,
             last_clarity_db: 2.0,
 
-            nfm_deemph: OnePoleLpf::from_tau(rate_aud, 530e-6),
-            nfm_hpf: Biquad::highpass(rate_aud, 280.0, 0.707),
-            nfm_lpf: Biquad::lowpass(rate_aud, 3_400.0, 0.707),
-            voice_warm_eq: Biquad::low_shelf(rate_aud, 280.0, 2.5),
-            voice_clarity_eq: Biquad::peaking_eq(rate_aud, 1_800.0, 1.0, 3.0),
-            voice_hiss_lpf: Biquad::lowpass(rate_aud, 3_050.0, 0.707),
-            audio_comp_env: 0.08,
+            nfm_deemph: OnePoleLpf::from_tau(rate_aud, 680e-6),
+            // 4th-order Butterworth 300 Hz HPF (strips all CTCSS/DCS tones & low rumble)
+            nfm_hpf1: Biquad::highpass(rate_aud, 300.0, 0.5412),
+            nfm_hpf2: Biquad::highpass(rate_aud, 300.0, 1.3066),
+            // 4th-order Butterworth 2.95 kHz LPF (-24 dB/oct brickwall kills parabolic FM f^2 hiss!)
+            nfm_lpf1: Biquad::lowpass(rate_aud, 2_950.0, 0.5412),
+            nfm_lpf2: Biquad::lowpass(rate_aud, 2_950.0, 1.3066),
+            // Out-of-band FM hiss detector (> 5.5 kHz on raw discriminator, pure noise measure!)
+            nfm_oob_hpf1: Biquad::highpass(rate_aud, 5_500.0, 0.707),
+            nfm_oob_hpf2: Biquad::highpass(rate_aud, 5_500.0, 0.707),
+            nfm_oob_noise_env: 0.0,
+            nfm_voice_env: 0.0,
+            // Adaptive De-Hiss soft filter engaged smoothly when FM hiss rises
+            nfm_dehiss_lpf: Biquad::lowpass(rate_aud, 2_250.0, 0.707),
+            nfm_dehiss_shelf: Biquad::peaking_eq(rate_aud, 2_550.0, 0.9, -5.5),
+            // 2-band adaptive Wiener noise reducer (1550 Hz crossover)
+            nr_lo_lpf: Biquad::lowpass(rate_aud, 1_550.0, 0.707),
+            nr_lo_noise: 0.004,
+            nr_hi_noise: 0.004,
+            nr_hi_gain: 1.0,
+            nr_lo_gain: 1.0,
+            voice_warm_eq: Biquad::low_shelf(rate_aud, 260.0, 2.0),
+            voice_clarity_eq: Biquad::peaking_eq(rate_aud, 1_450.0, 1.05, 1.8),
+            voice_hiss_lpf: Biquad::lowpass(rate_aud, 2_750.0, 0.707),
+            audio_comp_env: 0.10,
+            nfm_squelch_gain: 1.0,
             tone_decoder: ToneDecoder::new(),
             last_tone_freq_hz: 0,
             last_tone_mode: DemodMode::Wfm,
@@ -175,7 +209,6 @@ impl Demodulator {
             sam_freq: 0.0,
             sam_lock_avg: 0.0,
 
-            nr_env: 0.0,
             last_deemph_us: 50.0,
         }
     }
@@ -343,12 +376,26 @@ impl Demodulator {
                     self.prev_iq = c;
                     let raw = fast_atan2(prod.im, prod.re) * 0.55;
                     let sample = if is_nfm_voice {
-                        // Feed flat discriminator into CTCSS/DCS detector before stripping sub-audible tones from speaker
+                        // 1. Feed flat discriminator into CTCSS/DCS detector before stripping sub-audible tones
                         self.tone_decoder.process_sample_48k(if self.squelch_open { raw } else { 0.0 });
-                        // Calibrated NFM gain (+13.6 dB makeup for +/-2.5 kHz narrowband deviation + 530us de-emphasis)
-                        // + 3.4 kHz audio LPF to remove out-of-band discriminator hiss!
-                        let voice = self.nfm_lpf.process(self.nfm_hpf.process(self.nfm_deemph.process(raw)));
-                        voice * 4.8
+                        // 2. Measure out-of-band FM discriminator hiss (> 5.5 kHz — contains ZERO voice, PURE FM noise!)
+                        let oob = self.nfm_oob_hpf2.process(self.nfm_oob_hpf1.process(raw)).abs();
+                        self.nfm_oob_noise_env = self.nfm_oob_noise_env * 0.996 + oob * 0.004;
+                        // 3. Clean 680us de-emphasis + 4th-order 300 Hz HPF + 4th-order 2.95 kHz brickwall LPF
+                        // Gain 6.0x compensates 680us de-emphasis at 1 kHz so +/-1.5..2.5 kHz NFM stays loud & clear
+                        let de = self.nfm_deemph.process(raw);
+                        let hp = self.nfm_hpf2.process(self.nfm_hpf1.process(de));
+                        let lp = self.nfm_lpf2.process(self.nfm_lpf1.process(hp));
+                        let mut voice = lp * 6.0;
+                        // Track voice RMS envelope
+                        self.nfm_voice_env = self.nfm_voice_env * 0.997 + voice.abs() * 0.003;
+                        // 4. Adaptive De-Hiss: when out-of-band FM hiss is elevated, gently tame 2.2-3.0 kHz sizzle!
+                        let hiss_blend = ((self.nfm_oob_noise_env - 0.022) / 0.14).clamp(0.0, 0.90);
+                        if hiss_blend > 0.04 {
+                            let smooth = self.nfm_dehiss_shelf.process(self.nfm_dehiss_lpf.process(voice));
+                            voice = voice * (1.0 - hiss_blend) + smooth * hiss_blend;
+                        }
+                        voice
                     } else {
                         raw
                     };
@@ -356,7 +403,7 @@ impl Demodulator {
                 }
             }
 
-            DemodMode::Am => {
+            DemodMode::Am | DemodMode::Adsb | DemodMode::Ism433 => {
                 for &c in iq {
                     let env = (c.re * c.re + c.im * c.im).sqrt();
                     let mut s = self.am_dc.process(env);
@@ -424,8 +471,7 @@ impl Demodulator {
             | DemodMode::RadeU
             | DemodMode::Drm
             | DemodMode::Tetra
-            | DemodMode::Dab
-            | DemodMode::Adsb => {
+            | DemodMode::Dab => {
                 let use_agc = params.agc_enabled
                     && !matches!(
                         params.mode,
@@ -467,10 +513,33 @@ impl Demodulator {
             DemodMode::Fm | DemodMode::Am | DemodMode::Sam | DemodMode::Lsb | DemodMode::Usb
         );
 
-        for &s in &audio_f32 {
-            let mut out = if effective_squelch_open { s } else { 0.0 };
+        let is_nfm = params.mode == DemodMode::Fm;
+        // Estimate instantaneous NFM speech quality (0.0 = pure static hiss, 1.0 = clean quiet carrier)
+        // Used to prevent compressor noise-pumping and smoothly duck steady hiss between syllables!
+        let nfm_clean_factor = if is_nfm {
+            let ratio = self.nfm_voice_env / (self.nfm_oob_noise_env * 2.2 + 0.008);
+            ((ratio - 0.38) / 1.10).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        // High-frequency FM noise-squelch soft ducking when channel has pure unsquelched white hiss (no carrier)
+        let nfm_pure_noise_duck = if is_nfm && self.nfm_oob_noise_env > 0.16 {
+            let excess = ((self.nfm_oob_noise_env - 0.16) / 0.28).clamp(0.0, 1.0);
+            1.0 - excess * (1.0 - nfm_clean_factor) * 0.86
+        } else {
+            1.0
+        };
+        // OOB-guided in-band FM noise floor prediction (instantaneous, zero speech leakage!)
+        let oob_lo_est = if is_nfm { self.nfm_oob_noise_env * 0.42 } else { 0.0 };
+        let oob_hi_est = if is_nfm { self.nfm_oob_noise_env * 0.34 } else { 0.0 };
 
-            if effective_squelch_open {
+        for &s in &audio_f32 {
+            // Click-free 4 ms squelch envelope ramp
+            let sq_target = if effective_squelch_open { 1.0 } else { 0.0 };
+            self.nfm_squelch_gain += (sq_target - self.nfm_squelch_gain) * 0.015;
+            let mut out = s * self.nfm_squelch_gain;
+
+            if self.nfm_squelch_gain > 0.001 {
                 // 1. Toggleable Communications Voice Processor EQ (NFM / AM / SAM / SSB)
                 if is_comms_analog && params.voice_enhance {
                     out = self.voice_warm_eq.process(out);
@@ -478,34 +547,72 @@ impl Demodulator {
                     out = self.voice_hiss_lpf.process(out);
                 }
 
-                // 2. Digital Audio Gain Boost (0..+24 dB)
+                // 2. OOB-guided 2-band adaptive Wiener hiss suppressor (gentle on noisy NFM, stronger when NR is ON!)
+                if (is_nfm && self.nfm_oob_noise_env > 0.022) || params.nr_enabled {
+                    let lo = self.nr_lo_lpf.process(out);
+                    let hi = out - lo;
+                    let lo_m = lo.abs();
+                    let hi_m = hi.abs();
+                    // Asymmetric minimum-statistics noise floor tracker (23x faster down than up)
+                    if lo_m < self.nr_lo_noise {
+                        self.nr_lo_noise += 0.008 * (lo_m - self.nr_lo_noise);
+                    } else {
+                        self.nr_lo_noise += 0.00035 * (lo_m - self.nr_lo_noise);
+                    }
+                    if hi_m < self.nr_hi_noise {
+                        self.nr_hi_noise += 0.009 * (hi_m - self.nr_hi_noise);
+                    } else {
+                        self.nr_hi_noise += 0.00040 * (hi_m - self.nr_hi_noise);
+                    }
+
+                    // Upper band (1.55-3.0 kHz) carries most annoying FM hiss -> stronger Wiener suppression
+                    let (lo_over, hi_over, floor_lo, floor_hi) = if params.nr_enabled {
+                        (1.85f32, 2.60f32, 0.10f32, 0.04f32)
+                    } else {
+                        // Gentle always-on NFM de-hiss proportional to OOB FM hiss
+                        let amt = ((self.nfm_oob_noise_env - 0.022) / 0.15).clamp(0.0, 1.0);
+                        (1.10 + amt * 0.40, 1.25 + amt * 1.05, 1.0 - amt * 0.50, 1.0 - amt * 0.78)
+                    };
+
+                    let eff_lo_n = self.nr_lo_noise.max(oob_lo_est);
+                    let eff_hi_n = self.nr_hi_noise.max(oob_hi_est);
+                    let lo_p = lo_m * lo_m + 1e-8;
+                    let hi_p = hi_m * hi_m + 1e-8;
+                    let lo_np = (eff_lo_n * lo_over).powi(2);
+                    let hi_np = (eff_hi_n * hi_over).powi(2);
+                    let t_lo = ((lo_p - lo_np) / lo_p).clamp(floor_lo, 1.0);
+                    let t_hi = ((hi_p - hi_np) / hi_p).clamp(floor_hi, 1.0);
+                    self.nr_lo_gain += (t_lo - self.nr_lo_gain) * 0.015;
+                    self.nr_hi_gain += (t_hi - self.nr_hi_gain) * 0.018;
+                    out = lo * self.nr_lo_gain + hi * self.nr_hi_gain;
+                }
+
+                // Duck pure unsquelched white noise on NFM when no voice is present
+                out *= nfm_pure_noise_duck;
+
+                // 3. Digital Audio Gain Boost (0..+24 dB)
                 if params.audio_gain_db > 0.05 {
                     out *= boost_lin;
                 }
 
-                // 3. Toggleable Broadcast RMS Compressor / Leveler (boosts quiet stations, soft-limits peaks)
+                // 4. Anti-Pumping Broadcast RMS Compressor / Leveler
+                // Limits upward makeup gain when NFM channel is noisy/idle so background hiss NEVER pumps up!
                 if is_comms_analog && params.audio_comp {
                     let mag = out.abs();
-                    let rate = if mag > self.audio_comp_env { 0.0026 } else { 0.00012 };
+                    let rate = if mag > self.audio_comp_env { 0.0028 } else { 0.00010 };
                     self.audio_comp_env += rate * (mag - self.audio_comp_env);
-                    let comp_gain = (0.36 / (self.audio_comp_env + 0.055)).clamp(0.45, 4.8);
+                    let max_makeup = if is_nfm {
+                        1.0 + 3.4 * nfm_clean_factor
+                    } else {
+                        4.4
+                    };
+                    let comp_gain = (0.36 / (self.audio_comp_env + 0.065)).clamp(0.45, max_makeup);
                     out = (out * comp_gain).tanh() * 0.92;
                 } else if params.audio_gain_db > 0.05 {
-                    // Gentle soft-clip protection when digital boost is turned up without compressor
                     out = (out * 0.95).tanh();
                 }
 
                 out *= vol;
-
-                // 4. Toggleable Noise Reduction (soft spectral gate)
-                if params.nr_enabled {
-                    let mag = out.abs();
-                    self.nr_env = self.nr_env * 0.995 + mag * 0.005;
-                    let floor = (self.nr_env * 0.45).min(0.08);
-                    if mag < floor {
-                        out *= (mag / (floor + 1e-6)).powi(2);
-                    }
-                }
             }
 
             let clamped = (out.clamp(-0.99, 0.99) * 32767.0) as i16;
@@ -579,6 +686,84 @@ mod tests {
             "Expected DSP processors + +12 dB gain to lift quiet NFM >= 3x (off={}, on={})",
             peak_q_off,
             peak_q_on
+        );
+    }
+
+    #[test]
+    fn test_nfm_hiss_suppression_and_anti_pumping() {
+        // 1. Clean +/- 1.5 kHz NFM 1 kHz voice tone reference
+        let mut ph = 0.0f32;
+        let mut iq_clean = Vec::with_capacity(14_400);
+        for i in 0..14_400 {
+            let t = i as f32 / AUDIO_RATE as f32;
+            let inst_freq = 1_500.0 * (TAU * 1000.0 * t).sin();
+            ph = (ph + TAU * inst_freq / AUDIO_RATE as f32).rem_euclid(TAU);
+            iq_clean.push(Complex32::new(ph.cos(), ph.sin()));
+        }
+
+        // 2. Pure FM discriminator noise (unsquelched weak/empty channel — deterministic LCG AWGN IQ)
+        let mut seed = 0x1234_5678u32;
+        let mut next_u = || -> f32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0
+        };
+        let mut iq_noise = Vec::with_capacity(19_200);
+        for _ in 0..19_200 {
+            iq_noise.push(Complex32::new(next_u(), next_u()));
+        }
+
+        let rms = |pcm: &[i16]| -> f32 {
+            let sum: f64 = pcm.iter().map(|&s| (s as f64) * (s as f64)).sum();
+            (sum / pcm.len().max(1) as f64).sqrt() as f32
+        };
+
+        let mut p_base = ChannelParams::default();
+        p_base.mode = DemodMode::Fm;
+        p_base.volume = 1.0;
+        p_base.squelch_db = -130.0; // force squelch open so we test pure NFM de-hiss & anti-pumping!
+        p_base.audio_comp = false;
+        p_base.nr_enabled = false;
+
+        let mut dem_clean = Demodulator::new();
+        let out_clean = dem_clean.demodulate(&iq_clean, &p_base);
+        let rms_clean = rms(&out_clean.audio_pcm[4800..]);
+
+        let mut dem_noise_raw = Demodulator::new();
+        let out_noise_raw = dem_noise_raw.demodulate(&iq_noise, &p_base);
+        let rms_noise_raw = rms(&out_noise_raw.audio_pcm[9600..]);
+
+        // Pure FM hiss must be strongly suppressed compared to clean voice
+        assert!(
+            rms_noise_raw < rms_clean * 0.45,
+            "NFM hiss too loud vs clean voice! rms_noise_raw={:.1}, rms_clean={:.1}",
+            rms_noise_raw,
+            rms_clean
+        );
+
+        // Enabling audio_comp must NOT pump pure hiss up by 3x-4x!
+        let mut p_comp = p_base.clone();
+        p_comp.audio_comp = true;
+        let mut dem_noise_comp = Demodulator::new();
+        let out_noise_comp = dem_noise_comp.demodulate(&iq_noise, &p_comp);
+        let rms_noise_comp = rms(&out_noise_comp.audio_pcm[9600..]);
+        assert!(
+            rms_noise_comp < rms_noise_raw * 1.45,
+            "Compressor pumped NFM hiss! raw={:.1}, comp={:.1}",
+            rms_noise_raw,
+            rms_noise_comp
+        );
+
+        // Enabling 2-band Wiener NR must reduce NFM hiss even further
+        let mut p_nr = p_base.clone();
+        p_nr.nr_enabled = true;
+        let mut dem_noise_nr = Demodulator::new();
+        let out_noise_nr = dem_noise_nr.demodulate(&iq_noise, &p_nr);
+        let rms_noise_nr = rms(&out_noise_nr.audio_pcm[9600..]);
+        assert!(
+            rms_noise_nr < rms_noise_raw * 0.85,
+            "2-band Wiener NR did not attenuate NFM hiss enough! raw={:.1}, nr={:.1}",
+            rms_noise_raw,
+            rms_noise_nr
         );
     }
 }
