@@ -143,6 +143,7 @@ impl DigitalEngine {
         if self.last_freq_hz != 0 && (freq_hz as i64 - self.last_freq_hz as i64).abs() > 40_000 {
             self.rds.reset();
             self.rtty.reset();
+            self.aprs.reset();
             self.dmr.reset();
             self.p25.reset();
             self.nxdn.reset();

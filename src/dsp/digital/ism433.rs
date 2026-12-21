@@ -464,11 +464,13 @@ impl Ism433Decoder {
 fn decode_ook_burst(pulses: &[(f32, f32)], freq_hz: u64, snr_db: f32) -> Vec<Ism433Reading> {
     let mut results = Vec::new();
 
-    // 1. Pulse-Distance Profile A: short gap ~1000 µs (0), long gap ~2000 µs (1), sync >= 2900 µs
-    //    Covers Nexus / TFA / Rubicson / Solight / Sencor / Bresser 3CH / Acurite 606TX
+    // 1. Pulse-Distance Profile A: short gap ~1000 µs (0), long gap ~2000 µs (1), sync >= 2850 µs
+    //    Covers Nexus / TFA / Rubicson / Solight / Sencor / Bresser 3CH / GT-WT-02
     let frames_a = extract_ppm_frames(pulses, 160.0, 950.0, 650.0, 1450.0, 1500.0, 2750.0, 2850.0);
     for (bits, reps) in collapse_duplicate_frames(&frames_a) {
-        if let Some(r) = try_decode_profile_a(&bits, reps, freq_hz, snr_db) {
+        if let Some(r) = try_decode_profile_a(&bits, reps, freq_hz, snr_db)
+            .or_else(|| try_decode_profile_b(&bits, reps, freq_hz, snr_db))
+        {
             results.push(r);
         }
     }
@@ -477,10 +479,12 @@ fn decode_ook_burst(pulses: &[(f32, f32)], freq_hz: u64, snr_db: f32) -> Vec<Ism
     }
 
     // 2. Pulse-Distance Profile B: short gap ~2000 µs (0), long gap ~4000 µs (1), sync >= 5800 µs
-    //    Covers Prologue / Technoline / Auriol / Lidl / Alecto V1 / Ventus / Hama
+    //    Covers Prologue / Technoline / Auriol / Lidl / Alecto V1 / Ventus / Hama (and stretched Nexus/GT-WT-02)
     let frames_b = extract_ppm_frames(pulses, 180.0, 1000.0, 1350.0, 2750.0, 2850.0, 5400.0, 5800.0);
     for (bits, reps) in collapse_duplicate_frames(&frames_b) {
-        if let Some(r) = try_decode_profile_b(&bits, reps, freq_hz, snr_db) {
+        if let Some(r) = try_decode_profile_b(&bits, reps, freq_hz, snr_db)
+            .or_else(|| try_decode_profile_a(&bits, reps, freq_hz, snr_db))
+        {
             results.push(r);
         }
     }
@@ -692,44 +696,146 @@ fn crc8_poly31(data: &[u8], init: u8) -> u8 {
     crc
 }
 
-/// Profile A (1000µs / 2000µs): Nexus, Rubicson/TFA, Bresser 3CH, Acurite 606TX.
+/// Profile A (1000µs / 2000µs): Nexus, Rubicson/TFA, Solight, Sencor, Bresser 3CH, GT-WT-02.
 fn try_decode_profile_a(
     bits: &[u8],
     reps: usize,
     freq_hz: u64,
     snr_db: f32,
 ) -> Option<Ism433Reading> {
-    // 1. Bresser 3CH Thermo-Hygro (40 bits, 5 bytes with additive checksum)
-    if bits.len() == 40 {
-        let v = bits_to_u64(bits);
-        let b0 = ((v >> 32) & 0xFF) as u8;
-        let b1 = ((v >> 24) & 0xFF) as u8;
-        let b2 = ((v >> 16) & 0xFF) as u8;
-        let b3 = ((v >> 8) & 0xFF) as u8;
-        let b4 = (v & 0xFF) as u8;
-        if b4 == b0.wrapping_add(b1).wrapping_add(b2).wrapping_add(b3)
-            && (b0 != 0 || b1 != 0 || b2 != 0)
-        {
-            let ch = (b1 >> 4) & 0x03;
-            let batt_ok = (b1 & 0x80) != 0;
-            let temp_raw = (((b1 & 0x0F) as u16) << 8) | (b2 as u16);
-            let temp_f = (temp_raw as f32 - 900.0) / 10.0;
-            let temp_c = ((temp_f - 32.0) * 5.0 / 9.0 * 10.0).round() / 10.0;
-            let hum = b3;
-            if (1..=3).contains(&ch) && (-45.0..=70.0).contains(&temp_c) && hum <= 100 {
-                let id_str = format!("{:02X}", b0);
+    // 1. Bresser 3CH Thermo-Hygro (40 bits, or 41 bits with trailing/leading stop bit; additive checksum)
+    if bits.len() == 40 || bits.len() == 41 {
+        let windows: &[&[u8]] = if bits.len() == 40 {
+            &[bits]
+        } else {
+            &[&bits[..40], &bits[1..41]]
+        };
+        for &w in windows {
+            let v = bits_to_u64(w);
+            let b0 = ((v >> 32) & 0xFF) as u8;
+            let b1 = ((v >> 24) & 0xFF) as u8;
+            let b2 = ((v >> 16) & 0xFF) as u8;
+            let b3 = ((v >> 8) & 0xFF) as u8;
+            let b4 = (v & 0xFF) as u8;
+            if b4 == b0.wrapping_add(b1).wrapping_add(b2).wrapping_add(b3)
+                && (b0 != 0 || b1 != 0 || b2 != 0)
+            {
+                let ch = (b1 >> 4) & 0x03;
+                let batt_ok = (b1 & 0x80) != 0;
+                let temp_raw = (((b1 & 0x0F) as u16) << 8) | (b2 as u16);
+                let temp_f = (temp_raw as f32 - 900.0) / 10.0;
+                let temp_c = ((temp_f - 32.0) * 5.0 / 9.0 * 10.0).round() / 10.0;
+                let hum = b3;
+                if (1..=3).contains(&ch) && (-45.0..=70.0).contains(&temp_c) && hum <= 100 {
+                    let id_str = format!("{:02X}", b0);
+                    return Some(Ism433Reading {
+                        key: format!("Bresser-{}-CH{}", id_str, ch),
+                        protocol: "Bresser 3CH".to_string(),
+                        sensor_id: id_str,
+                        channel: Some(ch),
+                        temperature_c: Some(temp_c),
+                        humidity_pct: Some(hum),
+                        battery_ok: Some(batt_ok),
+                        pressure_hpa: None,
+                        wind_ms: None,
+                        rain_mm: None,
+                        extra: None,
+                        raw_hex: bits_to_hex(bits),
+                        freq_hz,
+                        snr_db,
+                        timestamp_ms: DigitalMessage::now_ms(),
+                        count: 1,
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Nexus / Rubicson / TFA / Sencor / Solight / GreenBlue (36 bits, or 37 bits with trailing/leading stop bit!)
+    //    Example real 37-bit capture: E38050F5A0 -> ID=E3, BAT=OK, CH=1, Temp=+8.0°C (0x050), Marker=0xF, Hum=90% (0x5A) + stop 0
+    if bits.len() == 36 || bits.len() == 37 {
+        let windows: &[&[u8]] = if bits.len() == 36 {
+            &[bits]
+        } else {
+            &[&bits[..36], &bits[1..37]]
+        };
+        for &w in windows {
+            let v = bits_to_u64(w);
+            let id = ((v >> 28) & 0xFF) as u8;
+            let batt_ok = ((v >> 27) & 1) != 0;
+            let zero_bit = ((v >> 26) & 1) as u8;
+            let ch_raw = ((v >> 24) & 0x03) as u8;
+            let temp_raw = ((v >> 12) & 0x0FFF) as u16;
+            let const_nib = ((v >> 8) & 0x0F) as u8;
+            let tail = (v & 0xFF) as u8;
+
+            let temp_tenths = sign_extend_12(temp_raw);
+            let temp_c = temp_tenths as f32 / 10.0;
+
+            // 2a. Rubicson / TFA 30.3197 CRC-8 variant (tail == CRC8(b0..b3) over first 28 bits)
+            if const_nib == 0x0F && (-45.0..=70.0).contains(&temp_c) {
+                let b0 = ((v >> 28) & 0xFF) as u8;
+                let b1 = ((v >> 20) & 0xFF) as u8;
+                let b2 = ((v >> 12) & 0xFF) as u8;
+                let b3 = ((v >> 4) & 0xFF) as u8;
+                let crc_ok = crc8_poly31(&[b0, b1, b2, b3 & 0xF0], 0x6C) == tail
+                    || crc8_poly31(&[b0, b1, b2], 0x6C) == tail
+                    || crc8_poly31(&[b0, b1, b2], 0x00) == tail;
+                if crc_ok && tail > 100 {
+                    let ch = (ch_raw + 1).min(3);
+                    let id_str = format!("{:02X}", id);
+                    return Some(Ism433Reading {
+                        key: format!("Rubicson-{}-CH{}", id_str, ch),
+                        protocol: "Rubicson / TFA".to_string(),
+                        sensor_id: id_str,
+                        channel: Some(ch),
+                        temperature_c: Some(temp_c),
+                        humidity_pct: None,
+                        battery_ok: Some(batt_ok),
+                        pressure_hpa: None,
+                        wind_ms: None,
+                        rain_mm: None,
+                        extra: Some("CRC-8 OK".to_string()),
+                        raw_hex: bits_to_hex(bits),
+                        freq_hz,
+                        snr_db,
+                        timestamp_ms: DigitalMessage::now_ms(),
+                        count: 1,
+                    });
+                }
+            }
+
+            // 2b. Standard Nexus / TFA / Sencor / Solight / FreeTec (const nibble 0xF, hum 0..100 or 0xFF)
+            if const_nib == 0x0F
+                && (zero_bit == 0 || reps >= 3)
+                && ch_raw <= 2
+                && (-45.0..=70.0).contains(&temp_c)
+                && (tail <= 100 || tail == 0xFF)
+                && (reps >= 2 || (tail > 0 && tail <= 100))
+            {
+                let ch = ch_raw + 1;
+                let id_str = format!("{:02X}", id);
+                let hum = if tail <= 100 && tail > 0 {
+                    Some(tail)
+                } else {
+                    None
+                };
                 return Some(Ism433Reading {
-                    key: format!("Bresser-{}-CH{}", id_str, ch),
-                    protocol: "Bresser 3CH".to_string(),
+                    key: format!("Nexus-{}-CH{}", id_str, ch),
+                    protocol: "Nexus / TFA".to_string(),
                     sensor_id: id_str,
                     channel: Some(ch),
                     temperature_c: Some(temp_c),
-                    humidity_pct: Some(hum),
+                    humidity_pct: hum,
                     battery_ok: Some(batt_ok),
                     pressure_hpa: None,
                     wind_ms: None,
                     rain_mm: None,
-                    extra: None,
+                    extra: if zero_bit != 0 {
+                        Some("Przycisk TX".to_string())
+                    } else {
+                        None
+                    },
                     raw_hex: bits_to_hex(bits),
                     freq_hz,
                     snr_db,
@@ -740,80 +846,44 @@ fn try_decode_profile_a(
         }
     }
 
-    // 2. Nexus / Rubicson / TFA / Sencor / Solight (36 bits)
-    if bits.len() == 36 {
+    // 3. Globaltronics GT-WT-02 (37 bits: ID[8] B[1] Btn[1] CH[2] Temp[12] Hum[7] Checksum[6])
+    if bits.len() == 37 && reps >= 2 {
         let v = bits_to_u64(bits);
-        let id = ((v >> 28) & 0xFF) as u8;
-        let batt_ok = ((v >> 27) & 1) != 0;
-        let zero_bit = ((v >> 26) & 1) as u8;
-        let ch_raw = ((v >> 24) & 0x03) as u8;
-        let temp_raw = ((v >> 12) & 0x0FFF) as u16;
-        let const_nib = ((v >> 8) & 0x0F) as u8;
-        let tail = (v & 0xFF) as u8;
-
-        let temp_tenths = sign_extend_12(temp_raw);
-        let temp_c = temp_tenths as f32 / 10.0;
-
-        // 2a. Rubicson / TFA 30.3197 CRC-8 variant (tail == CRC8(b0..b3) over first 28 bits)
-        if const_nib == 0x0F && (-45.0..=70.0).contains(&temp_c) {
-            let b0 = ((v >> 28) & 0xFF) as u8;
-            let b1 = ((v >> 20) & 0xFF) as u8;
-            let b2 = ((v >> 12) & 0xFF) as u8;
-            let b3 = ((v >> 4) & 0xFF) as u8;
-            let crc_ok = crc8_poly31(&[b0, b1, b2, b3 & 0xF0], 0x6C) == tail
-                || crc8_poly31(&[b0, b1, b2], 0x6C) == tail
-                || crc8_poly31(&[b0, b1, b2], 0x00) == tail;
-            if crc_ok && tail > 100 {
-                let ch = (ch_raw + 1).min(3);
-                let id_str = format!("{:02X}", id);
-                return Some(Ism433Reading {
-                    key: format!("Rubicson-{}-CH{}", id_str, ch),
-                    protocol: "Rubicson / TFA".to_string(),
-                    sensor_id: id_str,
-                    channel: Some(ch),
-                    temperature_c: Some(temp_c),
-                    humidity_pct: None,
-                    battery_ok: Some(batt_ok),
-                    pressure_hpa: None,
-                    wind_ms: None,
-                    rain_mm: None,
-                    extra: Some("CRC-8 OK".to_string()),
-                    raw_hex: bits_to_hex(bits),
-                    freq_hz,
-                    snr_db,
-                    timestamp_ms: DigitalMessage::now_ms(),
-                    count: 1,
-                });
-            }
-        }
-
-        // 2b. Standard Nexus / TFA / Sencor / FreeTec (const nibble 0xF, zero bit 0, hum 0..100 or 0xFF)
-        if const_nib == 0x0F
-            && zero_bit == 0
-            && ch_raw <= 2
+        let id = ((v >> 29) & 0xFF) as u8;
+        let batt_low = ((v >> 28) & 1) != 0;
+        let btn = ((v >> 27) & 1) != 0;
+        let ch_raw = ((v >> 25) & 0x03) as u8;
+        let temp_raw = ((v >> 13) & 0x0FFF) as u16;
+        let hum_raw = ((v >> 6) & 0x7F) as u8;
+        let rx_chk = (v & 0x3F) as u8;
+        // GT-WT-02 6-bit checksum: sum of 4-bit nibbles over bits 0..31 (aligned to 4-bit boundary)
+        let b0 = ((v >> 29) & 0xFF) as u8;
+        let b1 = ((v >> 21) & 0xFF) as u8;
+        let b2 = ((v >> 13) & 0xFF) as u8;
+        let b3 = ((v >> 5) & 0xFF) as u8;
+        let nib_sum = ((b0 >> 4) + (b0 & 0x0F) + (b1 >> 4) + (b1 & 0x0F)
+            + (b2 >> 4) + (b2 & 0x0F) + (b3 >> 4) + ((b3 >> 1) & 0x07))
+            & 0x3F;
+        let temp_c = sign_extend_12(temp_raw) as f32 / 10.0;
+        if ch_raw <= 2
             && (-45.0..=70.0).contains(&temp_c)
-            && (tail <= 100 || tail == 0xFF)
-            && (reps >= 2 || (tail > 0 && tail <= 100))
+            && (hum_raw <= 100 || hum_raw == 10 || hum_raw == 110)
+            && (rx_chk == nib_sum || rx_chk == (nib_sum.wrapping_add(1) & 0x3F))
         {
             let ch = ch_raw + 1;
             let id_str = format!("{:02X}", id);
-            let hum = if tail <= 100 && tail > 0 {
-                Some(tail)
-            } else {
-                None
-            };
             return Some(Ism433Reading {
-                key: format!("Nexus-{}-CH{}", id_str, ch),
-                protocol: "Nexus / TFA".to_string(),
+                key: format!("GTWT02-{}-CH{}", id_str, ch),
+                protocol: "GT-WT-02 (Globaltronics)".to_string(),
                 sensor_id: id_str,
                 channel: Some(ch),
                 temperature_c: Some(temp_c),
-                humidity_pct: hum,
-                battery_ok: Some(batt_ok),
+                humidity_pct: if hum_raw <= 100 { Some(hum_raw) } else { None },
+                battery_ok: Some(!batt_low),
                 pressure_hpa: None,
                 wind_ms: None,
                 rain_mm: None,
-                extra: None,
+                extra: if btn { Some("Przycisk TX".to_string()) } else { None },
                 raw_hex: bits_to_hex(bits),
                 freq_hz,
                 snr_db,
@@ -833,9 +903,31 @@ fn try_decode_profile_b(
     freq_hz: u64,
     snr_db: f32,
 ) -> Option<Ism433Reading> {
-    if bits.len() != 36 {
+    if bits.len() != 36 && bits.len() != 37 {
         return None;
     }
+    let windows: &[&[u8]] = if bits.len() == 36 {
+        &[bits]
+    } else {
+        &[&bits[..36], &bits[1..37]]
+    };
+
+    for &w in windows {
+        if let Some(r) = try_decode_profile_b_36(w, bits, reps, freq_hz, snr_db) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+fn try_decode_profile_b_36(
+    bits: &[u8],
+    orig_bits: &[u8],
+    reps: usize,
+    freq_hz: u64,
+    snr_db: f32,
+) -> Option<Ism433Reading> {
+    let raw_hex = bits_to_hex(orig_bits);
 
     // 1. Alecto V1 / Auriol Z31130 / Ventus / Hama (9 LSB-first nibbles with strict checksum!)
     let mut nibs = [0u8; 9];
@@ -879,7 +971,7 @@ fn try_decode_profile_b(
                 wind_ms: None,
                 rain_mm: None,
                 extra: Some("Suma kontrolna OK".to_string()),
-                raw_hex: bits_to_hex(bits),
+                raw_hex,
                 freq_hz,
                 snr_db,
                 timestamp_ms: DigitalMessage::now_ms(),
@@ -908,7 +1000,7 @@ fn try_decode_profile_b(
                 wind_ms: Some(wind_ms),
                 rain_mm: None,
                 extra: None,
-                raw_hex: bits_to_hex(bits),
+                raw_hex,
                 freq_hz,
                 snr_db,
                 timestamp_ms: DigitalMessage::now_ms(),
@@ -933,7 +1025,7 @@ fn try_decode_profile_b(
                 wind_ms: None,
                 rain_mm: Some(rain_mm),
                 extra: None,
-                raw_hex: bits_to_hex(bits),
+                raw_hex,
                 freq_hz,
                 snr_db,
                 timestamp_ms: DigitalMessage::now_ms(),
@@ -978,7 +1070,7 @@ fn try_decode_profile_b(
             wind_ms: None,
             rain_mm: None,
             extra: if btn { Some("Przycisk TX".to_string()) } else { None },
-            raw_hex: bits_to_hex(bits),
+            raw_hex,
             freq_hz,
             snr_db,
             timestamp_ms: DigitalMessage::now_ms(),
@@ -1357,5 +1449,26 @@ mod tests {
         assert_eq!(r.channel, Some(3));
         assert!((r.temperature_c.unwrap() - 20.0).abs() < 0.15);
         assert_eq!(r.humidity_pct, Some(47));
+    }
+
+    #[test]
+    fn test_ism433_37bit_nexus_e38050f5a0_real_capture() {
+        // Real-world 37-bit OOK-433 capture from user: HEX E38050F5A0 (36-bit Nexus + trailing 0 stop bit)
+        // E3 = ID, 8 = BAT OK + CH1, 050 = +8.0 C, F = marker, 5A = 90% RH, 0 = trailing stop bit
+        let bits37 = u64_to_bits(0xE38050F5A0u64 >> 3, 37);
+        assert_eq!(bits_to_hex(&bits37), "E38050F5A0");
+        let pulses = encode_ppm_burst(&bits37, 4, 500.0, 1000.0, 2000.0, 4000.0);
+        let iq = synth_ook_iq(&pulses, 48_000.0);
+        let mut dec = Ism433Decoder::new();
+        let mut msgs = Vec::new();
+        let readings = dec.process_baseband_iq(&iq, 48_000.0, 433_920_000, &mut msgs);
+        assert_eq!(readings.len(), 1, "Expected 37-bit E38050F5A0 to decode as Nexus / TFA");
+        let r = &readings[0];
+        assert_eq!(r.protocol, "Nexus / TFA");
+        assert_eq!(r.sensor_id, "E3");
+        assert_eq!(r.channel, Some(1));
+        assert_eq!(r.battery_ok, Some(true));
+        assert!((r.temperature_c.unwrap() - 8.0).abs() < 0.05);
+        assert_eq!(r.humidity_pct, Some(90));
     }
 }

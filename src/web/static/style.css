@@ -4175,6 +4175,75 @@ html {
   }
 }
 
+/* ---- FT8 / FT4 Quick Frequency Picker Ribbon ---- */
+.ftx-freq-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  background: rgba(14, 16, 22, 0.9);
+  border: 1px solid #242936;
+  border-radius: 10px;
+}
+.ftx-freq-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ftx-freq-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #cfd6e4;
+}
+.ftx-freq-select {
+  min-width: 210px;
+  max-width: 100%;
+  background: #12151d;
+  border: 1px solid #2e3444;
+  color: #f4f4f5;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.ftx-freq-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ftx-freq-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: #151922;
+  border: 1px solid #272d3d;
+  color: #d4d8e2;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.ftx-freq-pill:hover {
+  border-color: var(--mandarin);
+  background: rgba(255, 140, 0, 0.12);
+  color: #fff;
+}
+.ftx-freq-pill.active {
+  background: linear-gradient(135deg, rgba(255, 140, 0, 0.28), rgba(255, 184, 0, 0.16));
+  border-color: var(--mandarin);
+  color: #fff;
+  font-weight: 600;
+}
+.ftx-freq-pill .ftx-band {
+  color: var(--mandarin);
+  font-weight: 700;
+}
+.ftx-freq-pill.active .ftx-band {
+  color: #ffd066;
+}
+
 /* =========================================================================
    PC-ONLY ADVANCED MODE ("TRYB ZAAWANSOWANY") WORKBENCH
    ========================================================================= */

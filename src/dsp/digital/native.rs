@@ -1294,17 +1294,16 @@ impl PocsagDecoder {
 }
 
 // ============================================================================
-// 6. APRS / AX.25 1200 BAUD BELL 202 AFSK DECODER
+// 6. APRS / AX.25 1200 BAUD BELL 202 AFSK DECODER (Dire-Wolf-Style Multi-Slicer)
 // ============================================================================
 
-pub struct AprsDecoder {
-    sample_rate: f32,
-    p1200: f32,
-    p2200: f32,
-    m_i: f32,
-    m_q: f32,
-    s_i: f32,
-    s_q: f32,
+const APRS_DECIM: usize = 4; // 48 kHz -> 12 kHz (exact 10 samples/bit @ 1200 baud!)
+const APRS_CORR_LEN: usize = 12; // 1.000 ms @ 12 kHz -> 1200 Hz & 2200 Hz exact orthogonal (df*T = 1.000)!
+const APRS_TWIST_GAINS: [f32; 5] = [1.00, 0.54, 0.36, 0.74, 1.45];
+
+struct AprsSlicer {
+    space_gain: f32,
+    lpf: Biquad,
     prev_tone: bool,
     bit_phase: f32,
     last_nrzi: bool,
@@ -1313,18 +1312,14 @@ pub struct AprsDecoder {
     cur_byte: u8,
     cur_bit: u8,
     frame: Vec<u8>,
+    bit_confs: Vec<f32>,
 }
 
-impl AprsDecoder {
-    pub fn new(sample_rate: f32) -> Self {
+impl AprsSlicer {
+    fn new(decim_rate: f32, space_gain: f32) -> Self {
         Self {
-            sample_rate,
-            p1200: 0.0,
-            p2200: 0.0,
-            m_i: 0.0,
-            m_q: 0.0,
-            s_i: 0.0,
-            s_q: 0.0,
+            space_gain,
+            lpf: Biquad::lowpass(decim_rate, 850.0, 0.707),
             prev_tone: false,
             bit_phase: 0.0,
             last_nrzi: false,
@@ -1333,120 +1328,345 @@ impl AprsDecoder {
             cur_byte: 0,
             cur_bit: 0,
             frame: Vec::with_capacity(350),
+            bit_confs: Vec::with_capacity(2800),
         }
     }
 
-    pub fn process(&mut self, fm_audio: &[f32], out: &mut Vec<DigitalMessage>) {
-        let s1200 = TAU * 1200.0 / self.sample_rate;
-        let s2200 = TAU * 2200.0 / self.sample_rate;
-        let bit_step = 1200.0 / self.sample_rate;
-
-        for &x in fm_audio {
-            let (s1, c1) = self.p1200.sin_cos();
-            let (s2, c2) = self.p2200.sin_cos();
-            self.p1200 = (self.p1200 + s1200) % TAU;
-            self.p2200 = (self.p2200 + s2200) % TAU;
-
-            self.m_i += 0.12 * (x * c1 - self.m_i);
-            self.m_q += 0.12 * (x * s1 - self.m_q);
-            self.s_i += 0.12 * (x * c2 - self.s_i);
-            self.s_q += 0.12 * (x * s2 - self.s_q);
-
-            let tone = (self.m_i * self.m_i + self.m_q * self.m_q)
-                >= (self.s_i * self.s_i + self.s_q * self.s_q);
-
-            if tone != self.prev_tone {
-                self.prev_tone = tone;
-                self.bit_phase = 0.5;
-            }
-            self.bit_phase += bit_step;
-            if self.bit_phase >= 1.0 {
-                self.bit_phase -= 1.0;
-                // NRZI: transition = 0, no transition = 1
-                let bit = tone == self.last_nrzi;
-                self.last_nrzi = tone;
-                self.handle_hdlc_bit(bit, out);
-            }
-        }
+    fn reset(&mut self) {
+        self.prev_tone = false;
+        self.bit_phase = 0.0;
+        self.last_nrzi = false;
+        self.ones_cnt = 0;
+        self.in_frame = false;
+        self.cur_byte = 0;
+        self.cur_bit = 0;
+        self.frame.clear();
+        self.bit_confs.clear();
     }
 
-    fn handle_hdlc_bit(&mut self, bit: bool, out: &mut Vec<DigitalMessage>) {
+    /// Feed one 12 kHz matched-filter (mark_mag, space_mag) pair; returns decoded AX.25 frame bytes on valid FCS.
+    fn push_mags(&mut self, mark_mag: f32, space_mag: f32, bit_step: f32) -> Option<Vec<u8>> {
+        let sg = space_mag * self.space_gain;
+        let norm_diff = (mark_mag - sg) / (mark_mag + sg + 1e-6);
+        let smooth = self.lpf.process(norm_diff);
+        let tone = smooth >= 0.0;
+
+        // Proportional DPLL clock recovery (never hard-snaps on noisy zero-crossings!)
+        if tone != self.prev_tone {
+            self.prev_tone = tone;
+            let err = 0.5 - self.bit_phase;
+            let k = if self.in_frame { 0.25 } else { 0.55 };
+            self.bit_phase = (self.bit_phase + err * k).clamp(0.0, 0.999);
+        }
+
+        self.bit_phase += bit_step;
+        if self.bit_phase >= 1.0 {
+            self.bit_phase -= 1.0;
+            // NRZI: transition = 0, no transition = 1
+            let bit = tone == self.last_nrzi;
+            self.last_nrzi = tone;
+            return self.handle_hdlc_bit(bit, smooth.abs());
+        }
+        None
+    }
+
+    fn handle_hdlc_bit(&mut self, bit: bool, conf: f32) -> Option<Vec<u8>> {
         if bit {
             self.ones_cnt += 1;
             if self.ones_cnt >= 7 {
-                // Abort
                 self.in_frame = false;
                 self.frame.clear();
-                return;
+                self.bit_confs.clear();
+                return None;
             }
         } else {
             if self.ones_cnt == 6 {
-                // HDLC Flag 0x7E
-                if self.in_frame && self.frame.len() >= 18 {
-                    self.parse_ax25(out);
+                // HDLC Flag 0x7E: its first 7 bits (0,1,1,1,1,1,1) sit in cur_byte (cur_bit == 7)
+                // while all complete AX.25 payload + FCS bytes are already flushed into self.frame.
+                let mut completed = None;
+                if self.in_frame && self.frame.len() >= 18 && self.cur_bit == 7 {
+                    completed = self.verify_or_fix_frame();
                 }
                 self.in_frame = true;
                 self.frame.clear();
+                self.bit_confs.clear();
                 self.cur_byte = 0;
                 self.cur_bit = 0;
                 self.ones_cnt = 0;
-                return;
+                return completed;
             }
             if self.ones_cnt == 5 {
                 // Stuffed zero -> discard
                 self.ones_cnt = 0;
-                return;
+                return None;
             }
             self.ones_cnt = 0;
         }
 
         if self.in_frame {
-            if bit {
-                self.cur_byte |= 1 << self.cur_bit;
-            }
-            self.cur_bit += 1;
-            if self.cur_bit == 8 {
-                if self.frame.len() < 340 {
-                    self.frame.push(self.cur_byte);
+            if self.frame.len() < 340 {
+                if bit {
+                    self.cur_byte |= 1 << self.cur_bit;
                 }
-                self.cur_byte = 0;
-                self.cur_bit = 0;
+                self.bit_confs.push(conf);
+                self.cur_bit += 1;
+                if self.cur_bit == 8 {
+                    self.frame.push(self.cur_byte);
+                    self.cur_byte = 0;
+                    self.cur_bit = 0;
+                }
+            }
+        }
+        None
+    }
+
+    fn verify_or_fix_frame(&self) -> Option<Vec<u8>> {
+        let len = self.frame.len();
+        if len < 18 {
+            return None;
+        }
+        let rx_fcs = u16::from_le_bytes([self.frame[len - 2], self.frame[len - 1]]);
+        if crc16_ccitt(&self.frame[..len - 2]) == rx_fcs {
+            return Some(self.frame.clone());
+        }
+
+        // Single-bit error recovery (Dire Wolf FIX_BITS=1) on lowest-confidence soft bits
+        if len <= 330 && self.bit_confs.len() >= len * 8 {
+            let total_bits = len * 8;
+            let mut lowest: [(usize, f32); 4] = [(usize::MAX, f32::MAX); 4];
+            for (idx, &c) in self.bit_confs[..total_bits].iter().enumerate() {
+                if c < lowest[3].1 {
+                    lowest[3] = (idx, c);
+                    let mut j = 3;
+                    while j > 0 && lowest[j].1 < lowest[j - 1].1 {
+                        lowest.swap(j, j - 1);
+                        j -= 1;
+                    }
+                }
+            }
+            let mut cand = self.frame.clone();
+            for &(bit_pos, _) in &lowest {
+                if bit_pos >= total_bits {
+                    continue;
+                }
+                let byte_i = bit_pos / 8;
+                let bit_i = bit_pos % 8;
+                cand[byte_i] ^= 1 << bit_i;
+                let fcs = u16::from_le_bytes([cand[len - 2], cand[len - 1]]);
+                if crc16_ccitt(&cand[..len - 2]) == fcs && is_valid_ax25_header(&cand) {
+                    return Some(cand);
+                }
+                cand[byte_i] ^= 1 << bit_i;
+            }
+        }
+        None
+    }
+}
+
+pub struct AprsDecoder {
+    decim_rate: f32,
+    hpf1: Biquad,
+    hpf2: Biquad,
+    lpf1: Biquad,
+    lpf2: Biquad,
+    decim_cnt: usize,
+    ring: [f32; APRS_CORR_LEN],
+    ring_idx: usize,
+    cos1200: [f32; APRS_CORR_LEN],
+    sin1200: [f32; APRS_CORR_LEN],
+    cos2200: [f32; APRS_CORR_LEN],
+    sin2200: [f32; APRS_CORR_LEN],
+    slicers: Vec<AprsSlicer>,
+    sample_clock: u64,
+    recent_dedup: Vec<(u16, usize, u64)>,
+}
+
+impl AprsDecoder {
+    pub fn new(sample_rate: f32) -> Self {
+        let decim_rate = sample_rate / APRS_DECIM as f32;
+        let mut cos1200 = [0.0f32; APRS_CORR_LEN];
+        let mut sin1200 = [0.0f32; APRS_CORR_LEN];
+        let mut cos2200 = [0.0f32; APRS_CORR_LEN];
+        let mut sin2200 = [0.0f32; APRS_CORR_LEN];
+        for k in 0..APRS_CORR_LEN {
+            // Mild raised-cosine taper keeps exact 1200/2200 Hz orthogonality with low sidelobes
+            let w = 0.85 - 0.15 * (TAU * k as f32 / (APRS_CORR_LEN - 1) as f32).cos();
+            let a1 = TAU * 1200.0 * k as f32 / decim_rate;
+            let a2 = TAU * 2200.0 * k as f32 / decim_rate;
+            cos1200[k] = a1.cos() * w;
+            sin1200[k] = a1.sin() * w;
+            cos2200[k] = a2.cos() * w;
+            sin2200[k] = a2.sin() * w;
+        }
+        let slicers = APRS_TWIST_GAINS
+            .iter()
+            .map(|&g| AprsSlicer::new(decim_rate, g))
+            .collect();
+
+        Self {
+            decim_rate,
+            // 4th-order Butterworth 680 Hz HPF + 2750 Hz LPF @ 48 kHz (strips DC, CTCSS & FM hiss)
+            hpf1: Biquad::highpass(sample_rate, 680.0, 0.5412),
+            hpf2: Biquad::highpass(sample_rate, 680.0, 1.3066),
+            lpf1: Biquad::lowpass(sample_rate, 2_750.0, 0.5412),
+            lpf2: Biquad::lowpass(sample_rate, 2_750.0, 1.3066),
+            decim_cnt: 0,
+            ring: [0.0; APRS_CORR_LEN],
+            ring_idx: 0,
+            cos1200,
+            sin1200,
+            cos2200,
+            sin2200,
+            slicers,
+            sample_clock: 0,
+            recent_dedup: Vec::with_capacity(16),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.decim_cnt = 0;
+        self.ring = [0.0; APRS_CORR_LEN];
+        self.ring_idx = 0;
+        for s in &mut self.slicers {
+            s.reset();
+        }
+    }
+
+    pub fn process(&mut self, fm_audio: &[f32], out: &mut Vec<DigitalMessage>) {
+        let bit_step = 1200.0 / self.decim_rate;
+
+        for &raw in fm_audio {
+            // 4th-order 680-2750 Hz bandpass at 48 kHz before 4x decimation
+            let hp = self.hpf2.process(self.hpf1.process(raw));
+            let bp = self.lpf2.process(self.lpf1.process(hp));
+
+            self.decim_cnt += 1;
+            if self.decim_cnt < APRS_DECIM {
+                continue;
+            }
+            self.decim_cnt = 0;
+            self.sample_clock = self.sample_clock.wrapping_add(1);
+
+            self.ring[self.ring_idx] = bp;
+            self.ring_idx = (self.ring_idx + 1) % APRS_CORR_LEN;
+
+            // Exact 1.0 ms quadrature matched filter for Mark (1200 Hz) and Space (2200 Hz)
+            let mut m_i = 0.0f32;
+            let mut m_q = 0.0f32;
+            let mut s_i = 0.0f32;
+            let mut s_q = 0.0f32;
+            for k in 0..APRS_CORR_LEN {
+                let s = self.ring[(self.ring_idx + k) % APRS_CORR_LEN];
+                m_i += s * self.cos1200[k];
+                m_q += s * self.sin1200[k];
+                s_i += s * self.cos2200[k];
+                s_q += s * self.sin2200[k];
+            }
+            let mark_mag = (m_i * m_i + m_q * m_q).sqrt();
+            let space_mag = (s_i * s_i + s_q * s_q).sqrt();
+
+            // Feed all 5 twist-equalized slicers in parallel and deduplicate identical AX.25 packets
+            let mut decoded_frames: Vec<Vec<u8>> = Vec::new();
+            for slicer in &mut self.slicers {
+                if let Some(frame) = slicer.push_mags(mark_mag, space_mag, bit_step) {
+                    decoded_frames.push(frame);
+                }
+            }
+            for frame in decoded_frames {
+                self.emit_ax25_dedup(&frame, out);
             }
         }
     }
 
-    fn parse_ax25(&self, out: &mut Vec<DigitalMessage>) {
-        let len = self.frame.len();
+    fn emit_ax25_dedup(&mut self, frame: &[u8], out: &mut Vec<DigitalMessage>) {
+        let len = frame.len();
         if len < 18 {
             return;
         }
-        // Verify CRC-16/CCITT FCS
-        let rx_fcs = u16::from_le_bytes([self.frame[len - 2], self.frame[len - 1]]);
-        let calc_fcs = crc16_ccitt(&self.frame[..len - 2]);
-        if rx_fcs != calc_fcs {
+        let fcs = u16::from_le_bytes([frame[len - 2], frame[len - 1]]);
+        let now = self.sample_clock;
+        // Drop entries older than 1.5 seconds (18,000 samples @ 12 kHz)
+        let dedup_win = (self.decim_rate * 1.5) as u64;
+        self.recent_dedup
+            .retain(|&(_, _, t)| now.saturating_sub(t) < dedup_win);
+        if self
+            .recent_dedup
+            .iter()
+            .any(|&(prev_fcs, prev_len, _)| prev_fcs == fcs && prev_len == len)
+        {
             return;
         }
-
-        let dst = ax25_callsign(&self.frame[0..7]);
-        let src = ax25_callsign(&self.frame[7..14]);
-        let mut via_list = Vec::new();
-        let mut idx = 14;
-        while idx + 7 <= len - 2 && (self.frame[idx - 1] & 1) == 0 {
-            let digi = ax25_callsign(&self.frame[idx..idx + 7]);
-            let heard = (self.frame[idx + 6] & 0x80) != 0;
-            if !digi.is_empty() {
-                via_list.push(if heard { format!("{}*", digi) } else { digi });
-            }
-            idx += 7;
+        if self.recent_dedup.len() >= 16 {
+            self.recent_dedup.remove(0);
         }
-        let target_path = if via_list.is_empty() {
-            dst
-        } else {
-            format!("{} via {}", dst, via_list.join(","))
-        };
-        // Skip Control + PID bytes
-        if idx + 2 < len - 2 {
-            let info = String::from_utf8_lossy(&self.frame[idx + 2..len - 2]).to_string();
+        self.recent_dedup.push((fcs, len, now));
+
+        parse_ax25_frame(frame, out);
+    }
+}
+
+fn is_valid_ax25_header(frame: &[u8]) -> bool {
+    let len = frame.len();
+    if len < 18 {
+        return false;
+    }
+    // Check dst & src callsign bytes are valid shifted uppercase ASCII or space
+    for &b in frame[0..6].iter().chain(frame[7..13].iter()) {
+        let ch = b >> 1;
+        if !(ch == b' ' || ch.is_ascii_uppercase() || ch.is_ascii_digit()) {
+            return false;
+        }
+    }
+    // Walk address field to find end-of-address bit (LSB == 1)
+    let mut idx = 14usize;
+    let mut hops = 0usize;
+    while (frame[idx - 1] & 1) == 0 {
+        if idx + 7 > len - 2 || hops >= 8 {
+            return false;
+        }
+        idx += 7;
+        hops += 1;
+    }
+    if idx + 2 > len - 2 {
+        return false;
+    }
+    // Standard APRS UI frame has Control = 0x03 (UI) and PID = 0xF0 (No Layer 3)
+    let ctrl = frame[idx];
+    let pid = frame[idx + 1];
+    ctrl == 0x03 && (pid == 0xF0 || pid == 0xCF || pid == 0xCC)
+}
+
+fn parse_ax25_frame(frame: &[u8], out: &mut Vec<DigitalMessage>) {
+    let len = frame.len();
+    if len < 18 {
+        return;
+    }
+    let dst = ax25_callsign(&frame[0..7]);
+    let src = ax25_callsign(&frame[7..14]);
+    if src.is_empty() || dst.is_empty() {
+        return;
+    }
+    let mut via_list = Vec::new();
+    let mut idx = 14;
+    while idx + 7 <= len - 2 && (frame[idx - 1] & 1) == 0 {
+        let digi = ax25_callsign(&frame[idx..idx + 7]);
+        let heard = (frame[idx + 6] & 0x80) != 0;
+        if !digi.is_empty() {
+            via_list.push(if heard { format!("{}*", digi) } else { digi });
+        }
+        idx += 7;
+    }
+    let target_path = if via_list.is_empty() {
+        dst
+    } else {
+        format!("{} via {}", dst, via_list.join(","))
+    };
+    // Skip Control + PID bytes
+    if idx + 2 < len - 2 {
+        let info = String::from_utf8_lossy(&frame[idx + 2..len - 2])
+            .trim_end_matches(['\r', '\n', '\0'])
+            .to_string();
+        if !info.is_empty() {
             out.push(DigitalMessage::with_meta(
                 "APRS",
                 Some(src),
@@ -1777,5 +1997,119 @@ mod tests {
         assert_eq!(snap.ps, "MANDARIN");
         assert_eq!(snap.pty_code, 10);
         assert!(snap.tp);
+    }
+
+    #[test]
+    fn test_aprs_bell202_flat_preemph_and_noisy_end_to_end() {
+        // Build a real AX.25 UI APRS packet:
+        // SP5XYZ-9 > APRS via WIDE1-1,WIDE2-1 :!5213.78N/02100.73E>MandarinSDR Test
+        let encode_addr = |call: &str, ssid: u8, last: bool| -> [u8; 7] {
+            let mut out = [b' ' << 1; 7];
+            for (i, b) in call.bytes().take(6).enumerate() {
+                out[i] = b << 1;
+            }
+            out[6] = 0x60 | ((ssid & 0x0F) << 1) | if last { 1 } else { 0 };
+            out
+        };
+        let mut ax = Vec::new();
+        ax.extend_from_slice(&encode_addr("APRS", 0, false));
+        ax.extend_from_slice(&encode_addr("SP5XYZ", 9, false));
+        ax.extend_from_slice(&encode_addr("WIDE1", 1, false));
+        ax.extend_from_slice(&encode_addr("WIDE2", 1, true));
+        ax.push(0x03); // UI Control
+        ax.push(0xF0); // PID no Layer 3
+        let payload = b"!5213.78N/02100.73E>MandarinSDR Test";
+        ax.extend_from_slice(payload);
+        let fcs = crc16_ccitt(&ax);
+        ax.extend_from_slice(&fcs.to_le_bytes());
+
+        // HDLC framing: 20 preamble flags 0x7E + bit-stuffed body + 6 closing flags 0x7E
+        let mut hdlc_bits = Vec::new();
+        for _ in 0..20 {
+            for b in 0..8 {
+                hdlc_bits.push((0x7E >> b) & 1);
+            }
+        }
+        let mut ones = 0u8;
+        for &byte in &ax {
+            for b in 0..8 {
+                let bit = (byte >> b) & 1;
+                hdlc_bits.push(bit);
+                if bit == 1 {
+                    ones += 1;
+                    if ones == 5 {
+                        hdlc_bits.push(0); // bit stuffing
+                        ones = 0;
+                    }
+                } else {
+                    ones = 0;
+                }
+            }
+        }
+        for _ in 0..6 {
+            for b in 0..8 {
+                hdlc_bits.push((0x7E >> b) & 1);
+            }
+        }
+
+        // Synthesize continuous-phase Bell 202 AFSK (1200 Hz Mark / 2200 Hz Space) @ 48 kSPS
+        let synth_afsk = |space_twist: f32, dc_off: f32, ctcss_amp: f32, noise_amp: f32| -> Vec<f32> {
+            let sr = 48_000.0f32;
+            let spb = 40usize; // 48000 / 1200 = 40
+            let mut audio = vec![dc_off; 4000];
+            let mut nrzi_tone = true;
+            let mut ph = 0.0f32;
+            let mut seed = 0x1357_9BDFu32;
+            let mut next_n = || -> f32 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (((seed >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0) * noise_amp
+            };
+            let mut sample_idx = 0usize;
+            for &bit in &hdlc_bits {
+                if bit == 0 {
+                    nrzi_tone = !nrzi_tone;
+                }
+                let (freq, amp) = if nrzi_tone {
+                    (1200.0f32, 0.25f32)
+                } else {
+                    (2200.0f32, 0.25f32 * space_twist)
+                };
+                let dph = TAU * freq / sr;
+                for _ in 0..spb {
+                    let t = sample_idx as f32 / sr;
+                    let sub = ctcss_amp * (TAU * 100.0 * t).sin();
+                    let hiss = next_n();
+                    audio.push(dc_off + sub + amp * ph.sin() + hiss);
+                    ph = (ph + dph) % TAU;
+                    sample_idx += 1;
+                }
+            }
+            audio.extend(std::iter::repeat(dc_off).take(4000));
+            audio
+        };
+
+        // Case 1: Flat AFSK (0 dB twist) + DC offset
+        let mut dec1 = AprsDecoder::new(48_000.0);
+        let mut msgs1 = Vec::new();
+        dec1.process(&synth_afsk(1.0, 0.35, 0.0, 0.01), &mut msgs1);
+        assert_eq!(msgs1.len(), 1, "Flat AFSK should decode exactly 1 deduplicated APRS packet");
+        assert_eq!(msgs1[0].source.as_deref(), Some("SP5XYZ-9"));
+        assert_eq!(msgs1[0].target.as_deref(), Some("APRS via WIDE1-1,WIDE2-1"));
+        assert_eq!(msgs1[0].text, "!5213.78N/02100.73E>MandarinSDR Test");
+
+        // Case 2: Standard FM pre-emphasized APRS (+6 dB = 2.0x Space twist) + 100 Hz CTCSS + noise!
+        let mut dec2 = AprsDecoder::new(48_000.0);
+        let mut msgs2 = Vec::new();
+        dec2.process(&synth_afsk(2.0, -0.20, 0.15, 0.04), &mut msgs2);
+        assert_eq!(msgs2.len(), 1, "Pre-emphasized (+6 dB twist) FM APRS must decode cleanly!");
+        assert_eq!(msgs2[0].source.as_deref(), Some("SP5XYZ-9"));
+        assert_eq!(msgs2[0].text, "!5213.78N/02100.73E>MandarinSDR Test");
+
+        // Case 3: Heavy over-emphasized handheld (+9 dB = 2.8x Space twist)!
+        let mut dec3 = AprsDecoder::new(48_000.0);
+        let mut msgs3 = Vec::new();
+        dec3.process(&synth_afsk(2.8, 0.10, 0.10, 0.03), &mut msgs3);
+        assert_eq!(msgs3.len(), 1, "Heavy (+9 dB twist) handheld APRS must decode cleanly!");
+        assert_eq!(msgs3[0].source.as_deref(), Some("SP5XYZ-9"));
     }
 }

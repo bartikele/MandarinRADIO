@@ -448,7 +448,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.12 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.13 - by Mandarin<sup>&copy;</sup> 2026</span>
       </div>
     </footer>
   </div>
@@ -765,6 +765,13 @@
             <button id="btn-td-clear" class="btn btn-sm" title="Wyczyść okno"><svg class="ico"><use href="#i-trash"/></svg> Wyczyść</button>
           </div>
         </div>
+        <div id="ftx-freq-bar" class="ftx-freq-bar hidden" aria-label="Lista częstotliwości FT8 / FT4">
+          <div class="ftx-freq-head">
+            <span class="ftx-freq-label" id="ftx-freq-label">Częstotliwości FT8 (USB):</span>
+            <select id="ftx-freq-select" class="ftx-freq-select tnum" aria-label="Wybierz pasmo FT8/FT4"></select>
+          </div>
+          <div id="ftx-freq-pills" class="ftx-freq-pills"></div>
+        </div>
         <div id="td-output" class="td-output" aria-live="polite"></div>
       </section>
 
@@ -803,14 +810,14 @@
         <div class="td-header">
           <div class="td-title-wrap">
             <svg class="ico"><use href="#i-radio"/></svg>
-            <span class="pill pill-accent">ISM 433</span>
+            <span class="pill pill-accent">LPD / ISM 433</span>
             <strong>Czujniki Pogodowe i Telemetria LPD433 / ISM 433 MHz</strong>
             <span class="pill tnum" id="ism433-count-pill">0 czujników</span>
-            <span class="mode-desc" id="ism433-status-text">Nasłuch OOK/ASK na 433.920 MHz i kanale LPD433 (Nexus, TFA, Prologue, Auriol, Alecto, Bresser, Oregon, EV1527)…</span>
+            <span class="mode-desc" id="ism433-status-text">NFM + dekoder OOK/ASK na 433.920 MHz i kanale LPD433 (Nexus, TFA, Prologue, Auriol, Alecto, Bresser, Oregon, EV1527)…</span>
           </div>
           <div class="td-actions">
-            <button id="btn-ism433-tune-920" class="btn btn-sm btn-primary" title="Nastrój na główną częstotliwość czujników 433.920 MHz (ISM 433)">433.920 ISM</button>
-            <button id="btn-ism433-tune-lpd" class="btn btn-sm" title="LPD433 Kanał 1 (433.075 MHz)">LPD Ch1</button>
+            <button id="btn-ism433-tune-920" class="btn btn-sm btn-primary" title="Nastrój na główną częstotliwość czujników 433.920 MHz (LPD/ISM 433 NFM)">433.920 ISM</button>
+            <button id="btn-ism433-tune-lpd" class="btn btn-sm" title="LPD433 Kanał 1 (433.075 MHz, NFM + czujniki)">LPD Ch1</button>
             <button id="btn-ism433-clear" class="btn btn-sm" title="Wyczyść listę czujników"><svg class="ico"><use href="#i-trash"/></svg> Wyczyść</button>
           </div>
         </div>
@@ -1019,8 +1026,8 @@
                 <option value="250000">250 kSPS</option>
                 <option value="1024000">1.024 MSPS</option>
                 <option value="1536000">1.536 MSPS</option>
-                <option value="2048000">2.048 MSPS</option>
-                <option value="2400000" selected>2.400 MSPS</option>
+                <option value="2048000" selected>2.048 MSPS</option>
+                <option value="2400000">2.400 MSPS</option>
                 <option value="2560000">2.560 MSPS</option>
               </select>
             </div>
@@ -1366,7 +1373,7 @@
                     <option value="rtty">RTTY</option>
                     <option value="sstv">SSTV</option>
                     <option value="adsb">ADS-B</option>
-                    <option value="ism433">ISM 433 (Czujniki)</option>
+                    <option value="ism433">LPD / ISM 433 (Czujniki)</option>
                   </select>
                 </div>
                 <div class="form-row">
@@ -1564,8 +1571,8 @@
                 <div class="form-row"><label>Sample Rate</label>
                   <select id="set-rate">
                     <option value="250000">250 kSPS</option><option value="1024000">1.024 MSPS</option>
-                    <option value="1536000">1.536 MSPS</option><option value="2048000">2.048 MSPS</option>
-                    <option value="2400000" selected>2.400 MSPS (Zalecane)</option><option value="2560000">2.560 MSPS</option>
+                    <option value="1536000">1.536 MSPS</option><option value="2048000" selected>2.048 MSPS (Zalecane)</option>
+                    <option value="2400000">2.400 MSPS</option><option value="2560000">2.560 MSPS</option>
                   </select>
                 </div>
                 <div class="form-row"><label>Korekcja PPM</label><input id="set-ppm" type="number" min="-200" max="200" value="0" /></div>
@@ -1599,7 +1606,7 @@
                   <select id="set-default-mode">
                     <option value="wfm">WFM</option><option value="fm">NFM</option><option value="am">AM</option>
                     <option value="usb">USB</option><option value="lsb">LSB</option><option value="cw">CW</option>
-                    <option value="aprs">APRS 2m</option><option value="dab">DAB+</option>
+                    <option value="aprs">APRS 2m</option><option value="dab">DAB+</option><option value="ism433">LPD / ISM 433</option>
                   </select>
                 </div>
                 <div class="form-row"><label>FPS Waterfalla (<span id="set-fps-val" class="tnum">30 FPS</span>)</label>
@@ -1782,7 +1789,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.12</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.13</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -1932,7 +1939,7 @@
                     <option value="wspr">WSPR</option>
                     <option value="sstv">SSTV</option>
                     <option value="adsb">ADS-B</option>
-                    <option value="ism433">ISM 433 (Czujniki)</option>
+                    <option value="ism433">LPD / ISM 433 (Czujniki)</option>
                   </select>
                 </div>
                 <div class="form-row" id="usr-cust-dmr-wrap" style="display:none">
@@ -2193,7 +2200,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.12</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.13</div>
           </div>
         </aside>
       </div>

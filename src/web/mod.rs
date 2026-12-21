@@ -973,7 +973,7 @@ async fn api_oobe_start(
         let mut cfg = state.app_cfg.write();
         cfg.backend_mode = crate::config::BackendMode::Usb;
         cfg.usb_device_index = req.usb_device_index;
-        cfg.sample_rate = 2_400_000;
+        cfg.sample_rate = 2_048_000;
         cfg.fft_size = 4096;
         cfg.waterfall_fps = 30;
         cfg.v4_notch_filter = true;
@@ -1059,9 +1059,9 @@ async fn run_initial_server_provisioning(state: AppState) {
         let mut p = state.provision_state.write();
         p.progress_pct = 55;
         p.stage = "optimize_rate".to_string();
-        p.message = "Ustawianie próbkowania 2.400 MSPS i kalibracja toru RF...".to_string();
+        p.message = "Ustawianie próbkowania 2.048 MSPS i kalibracja toru RF...".to_string();
     }
-    state.send_hw_cmd(HardwareCommand::SetSampleRate(2_400_000)).await;
+    state.send_hw_cmd(HardwareCommand::SetSampleRate(2_048_000)).await;
     state.send_hw_cmd(HardwareCommand::SetDirectSampling(DirectSamplingMode::AutoHf)).await;
     state.send_hw_cmd(HardwareCommand::SetV4NotchFilter(true)).await;
     state.send_hw_cmd(HardwareCommand::SetGainAuto(true)).await;
@@ -1094,7 +1094,7 @@ async fn run_initial_server_provisioning(state: AppState) {
     // 4. Persist setup_completed = true permanently to rustsdr.json
     {
         let mut cfg = state.app_cfg.write();
-        cfg.sample_rate = 2_400_000;
+        cfg.sample_rate = 2_048_000;
         cfg.setup_completed = true;
         cfg.show_startup_wizard = false;
         let _ = cfg.save();

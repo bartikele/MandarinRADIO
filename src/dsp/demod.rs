@@ -359,8 +359,9 @@ impl Demodulator {
             | DemodMode::Ysf
             | DemodMode::DStar
             | DemodMode::P25
-            | DemodMode::Nxdn => {
-                let is_nfm_voice = matches!(params.mode, DemodMode::Fm);
+            | DemodMode::Nxdn
+            | DemodMode::Ism433 => {
+                let is_nfm_voice = matches!(params.mode, DemodMode::Fm | DemodMode::Ism433);
                 if is_nfm_voice {
                     if self.last_tone_mode != DemodMode::Fm || self.last_tone_freq_hz != params.tune_freq_hz {
                         self.tone_decoder.reset();
@@ -403,7 +404,7 @@ impl Demodulator {
                 }
             }
 
-            DemodMode::Am | DemodMode::Adsb | DemodMode::Ism433 => {
+            DemodMode::Am | DemodMode::Adsb => {
                 for &c in iq {
                     let env = (c.re * c.re + c.im * c.im).sqrt();
                     let mut s = self.am_dc.process(env);
@@ -510,10 +511,10 @@ impl Demodulator {
         let boost_lin = 10.0f32.powf(params.audio_gain_db.clamp(0.0, 24.0) / 20.0);
         let is_comms_analog = matches!(
             params.mode,
-            DemodMode::Fm | DemodMode::Am | DemodMode::Sam | DemodMode::Lsb | DemodMode::Usb
+            DemodMode::Fm | DemodMode::Ism433 | DemodMode::Am | DemodMode::Sam | DemodMode::Lsb | DemodMode::Usb
         );
 
-        let is_nfm = params.mode == DemodMode::Fm;
+        let is_nfm = matches!(params.mode, DemodMode::Fm | DemodMode::Ism433);
         // Estimate instantaneous NFM speech quality (0.0 = pure static hiss, 1.0 = clean quiet carrier)
         // Used to prevent compressor noise-pumping and smoothly duck steady hiss between syllables!
         let nfm_clean_factor = if is_nfm {

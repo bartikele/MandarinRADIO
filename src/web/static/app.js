@@ -13,7 +13,7 @@
     clientId: 0,
     activeView: 'sdr',
     centerFreqHz: 100_000_000,
-    sampleRate: 2_400_000,
+    sampleRate: 2_048_000,
     tuneFreqHz: 100_000_000,
     mode: 'wfm',
     lowCutHz: -110000,
@@ -740,7 +740,7 @@
   function defaultOutputsForMode(mode) {
     const m = String(mode || '').toLowerCase();
     if (m === 'sstv') return ['image'];
-    if (['dmr', 'ysf', 'dstar', 'm17', 'p25', 'nxdn'].includes(m)) return ['voice', 'data'];
+    if (['dmr', 'ysf', 'dstar', 'm17', 'p25', 'nxdn', 'ism433'].includes(m)) return ['voice', 'data'];
     if (['aprs', 'ft8', 'ft4', 'rtty', 'psk31', 'pocsag', 'wspr', 'adsb', 'dig', 'data'].includes(m)) return ['data'];
     return ['voice'];
   }
@@ -1063,6 +1063,102 @@
     drm: { stream: false, title: 'Tekst i stacje — DRM', placeholder: 'Nasłuchiwanie DRM — komunikaty tekstowe stacji pojawią się tutaj...' },
   };
 
+  const FTX_FREQ_PRESETS = {
+    ft8: [
+      { band: '160m', freq: 1_840_000, label: '1.840 MHz' },
+      { band: '80m', freq: 3_573_000, label: '3.573 MHz' },
+      { band: '60m', freq: 5_357_000, label: '5.357 MHz' },
+      { band: '40m', freq: 7_074_000, label: '7.074 MHz' },
+      { band: '30m', freq: 10_136_000, label: '10.136 MHz' },
+      { band: '20m', freq: 14_074_000, label: '14.074 MHz' },
+      { band: '17m', freq: 18_100_000, label: '18.100 MHz' },
+      { band: '15m', freq: 21_074_000, label: '21.074 MHz' },
+      { band: '12m', freq: 24_915_000, label: '24.915 MHz' },
+      { band: '10m', freq: 28_074_000, label: '28.074 MHz' },
+      { band: '6m', freq: 50_313_000, label: '50.313 MHz' },
+      { band: '4m', freq: 70_154_000, label: '70.154 MHz' },
+      { band: '2m', freq: 144_174_000, label: '144.174 MHz' },
+      { band: '70cm', freq: 432_174_000, label: '432.174 MHz' },
+    ],
+    ft4: [
+      { band: '80m', freq: 3_575_000, label: '3.575 MHz' },
+      { band: '40m', freq: 7_047_500, label: '7.0475 MHz' },
+      { band: '30m', freq: 10_140_000, label: '10.140 MHz' },
+      { band: '20m', freq: 14_080_000, label: '14.080 MHz' },
+      { band: '17m', freq: 18_104_000, label: '18.104 MHz' },
+      { band: '15m', freq: 21_140_000, label: '21.140 MHz' },
+      { band: '12m', freq: 24_919_000, label: '24.919 MHz' },
+      { band: '10m', freq: 28_180_000, label: '28.180 MHz' },
+      { band: '6m', freq: 50_318_000, label: '50.318 MHz' },
+      { band: '2m', freq: 144_170_000, label: '144.170 MHz' },
+      { band: '70cm', freq: 432_170_000, label: '432.170 MHz' },
+    ],
+  };
+
+  function tuneFtxPreset(modeId, item) {
+    if (!item) return;
+    setTuneFreq(item.freq, true);
+    if (state.mode !== modeId) {
+      selectMode(modeId, { autoTune: false });
+    } else {
+      updateFtxFreqBar();
+    }
+    const modeLbl = modeId.toUpperCase();
+    appendDigitalLog({
+      protocol: modeLbl,
+      kind: 'status',
+      text: `Nastrojono ${item.band} ${modeLbl}: ${item.label} (USB).`,
+    });
+  }
+
+  function updateFtxFreqBar() {
+    const bar = $('ftx-freq-bar');
+    if (!bar) return;
+    const list = FTX_FREQ_PRESETS[state.mode];
+    bar.classList.toggle('hidden', !list);
+    if (!list) return;
+
+    const modeLbl = state.mode.toUpperCase();
+    if ($('ftx-freq-label')) {
+      $('ftx-freq-label').textContent = `Częstotliwości ${modeLbl} (USB):`;
+    }
+
+    const activeItem = list.find((x) => Math.abs(state.tuneFreqHz - x.freq) <= 1_000) || null;
+    const sel = $('ftx-freq-select');
+    if (sel) {
+      if (sel.dataset.mode !== state.mode) {
+        sel.dataset.mode = state.mode;
+        sel.innerHTML = `<option value="">— Wybierz pasmo ${modeLbl} —</option>` + list.map(
+          (x) => `<option value="${x.freq}">${x.band} — ${x.label} (${modeLbl} USB)</option>`
+        ).join('');
+      }
+      sel.value = activeItem ? String(activeItem.freq) : '';
+    }
+
+    const pills = $('ftx-freq-pills');
+    if (pills) {
+      if (pills.dataset.mode !== state.mode) {
+        pills.dataset.mode = state.mode;
+        pills.innerHTML = list.map((x) => (
+          `<button type="button" class="ftx-freq-pill tnum" data-freq="${x.freq}" title="${x.band} ${modeLbl} (${x.label} USB)">`
+          + `<span class="ftx-band">${x.band}</span><span>${x.label}</span></button>`
+        )).join('');
+        pills.querySelectorAll('.ftx-freq-pill').forEach((btn) => {
+          btn.onclick = () => {
+            const f = Number(btn.dataset.freq);
+            const curList = FTX_FREQ_PRESETS[state.mode] || [];
+            const item = curList.find((x) => x.freq === f);
+            if (item) tuneFtxPreset(state.mode, item);
+          };
+        });
+      }
+      pills.querySelectorAll('.ftx-freq-pill').forEach((btn) => {
+        const f = Number(btn.dataset.freq);
+        btn.classList.toggle('active', !!activeItem && activeItem.freq === f);
+      });
+    }
+  }
+
   function clearTextDecoderWindow() {
     state.tdStreamText = '';
     state.tdItems = [];
@@ -1089,6 +1185,7 @@
     const title = $('td-title');
     if (badge) badge.textContent = spec ? spec.label : state.mode.toUpperCase();
     if (title) title.textContent = cfg.title;
+    updateFtxFreqBar();
     renderTextDecoderOutput();
   }
 
@@ -3122,7 +3219,7 @@
       const in433 = state.tuneFreqHz >= 433_050_000 && state.tuneFreqHz <= 434_790_000;
       if (!in433) {
         setTuneFreq(433_920_000, true);
-        appendDigitalLog({ protocol: 'ISM433', kind: 'status', text: 'Tryb ISM 433 (AM / OOK): automatycznie nastrojono na 433.920 MHz (czujniki pogodowe i telemetria).' });
+        appendDigitalLog({ protocol: 'ISM433', kind: 'status', text: 'Tryb LPD/ISM 433 (NFM + OOK/ASK): automatycznie nastrojono na 433.920 MHz (czujniki pogodowe i telemetria).' });
       }
     }
 
@@ -3260,7 +3357,7 @@
         || p.id === 'ham_70cm_dv' || p.id === 'mar_ais' || p.id === 'air_acars'
       );
       let tier = 1;
-      if (isNarrowSpecialty && modeMatches) tier = 0;
+      if ((isNarrowSpecialty && modeMatches) || (p.id === 'cit_lpd433' && modeId === 'ism433')) tier = 0;
       else if (isNarrowSpecialty && !modeMatches) tier = 2;
       return { p, tier, span, modeRank: modeMatches ? 0 : 1 };
     });
@@ -3372,13 +3469,27 @@
 
   function applyBandPreset(p) {
     if (!p) return;
-    sendJson({ type: 'hw', sample_rate: p.sample_rate });
-    setTuneFreq(p.tune_freq_hz, false);
+    closeBandPicker();
+    if (p.sample_rate && p.sample_rate !== state.sampleRate) {
+      sendJson({ type: 'hw', sample_rate: p.sample_rate });
+    }
+    const prevCenter = state.centerFreqHz;
+    state.centerFreqHz = p.center_freq_hz;
+    state.viewCenterOffsetHz = 0;
+    state.tuneFreqHz = p.tune_freq_hz;
+    state.rds = null;
+    state.lastRdsLogoKey = '';
+    applyToneDetectUi({ ctcss_hz: null, dcs_code: null, dcs_inverted: false, dcs_label: null });
     sendJson({ type: 'tune', tune_freq_hz: p.tune_freq_hz, center_freq_hz: p.center_freq_hz });
     selectMode(p.mode, { autoTune: false });
     state.activeBandId = p.id || p.name;
     if ($('band-picker-label')) $('band-picker-label').textContent = p.name;
-    closeBandPicker();
+    renderFreqDigits();
+    drawRuler();
+    updateBroadcastBars();
+    if (p.center_freq_hz !== prevCenter) {
+      checkRecordingPausedOnTune(p.center_freq_hz);
+    }
   }
 
   function openBandPicker() {
@@ -3488,7 +3599,8 @@
       };
     });
     listEl.querySelectorAll('.band-picker-item').forEach((row) => {
-      row.onclick = () => {
+      row.onclick = (e) => {
+        e.stopPropagation();
         const p = (state.presets || []).find((x) => (x.id || x.name) === row.dataset.bandId);
         if (p) applyBandPreset(p);
       };
@@ -3547,6 +3659,16 @@
     state.hardware = hw;
     state.centerFreqHz = hw.center_freq_hz;
     state.sampleRate = hw.sample_rate;
+    if ($('hw-rate')) {
+      const rateOpts = Array.from($('hw-rate').options).map((o) => Number(o.value));
+      let bestRate = rateOpts[0] || hw.sample_rate;
+      let bestDiff = Math.abs(bestRate - hw.sample_rate);
+      for (const r of rateOpts) {
+        const d = Math.abs(r - hw.sample_rate);
+        if (d < bestDiff) { bestDiff = d; bestRate = r; }
+      }
+      if (bestDiff <= 50_000) $('hw-rate').value = String(bestRate);
+    }
     if ($('hw-device-name')) $('hw-device-name').textContent = hw.device_name;
     if ($('hud-rate')) $('hud-rate').textContent = hw.connected ? `${(hw.sample_rate / 1e6).toFixed(3)} MSPS` : 'OFFLINE';
 
@@ -4717,13 +4839,21 @@
     state.sstvActiveId = null;
     renderSstvGallery();
   };
+  if ($('ftx-freq-select')) {
+    $('ftx-freq-select').onchange = (e) => {
+      const f = Number(e.target.value);
+      const list = FTX_FREQ_PRESETS[state.mode] || [];
+      const item = list.find((x) => x.freq === f);
+      if (item) tuneFtxPreset(state.mode, item);
+    };
+  }
   if ($('btn-ism433-tune-920')) $('btn-ism433-tune-920').onclick = () => {
     setTuneFreq(433_920_000, true);
     selectMode('ism433', { autoTune: false });
   };
   if ($('btn-ism433-tune-lpd')) $('btn-ism433-tune-lpd').onclick = () => {
     setTuneFreq(433_075_000, true);
-    selectMode('fm', { autoTune: false });
+    selectMode('ism433', { autoTune: false });
   };
   if ($('btn-ism433-clear')) $('btn-ism433-clear').onclick = async () => {
     try { await apiFetch('/api/ism433/sensors', { method: 'DELETE' }); } catch (_) {}
@@ -5383,7 +5513,7 @@
       backend_mode: $('set-backend').value, hardware_model: $('set-model').value,
       usb_device_index: Number($('set-usb-device').value) || 0,
       rtl_tcp_addr: $('set-rtltcp').value.trim() || '127.0.0.1:1234',
-      center_freq_hz: parsedFreq, sample_rate: Number($('set-rate').value) || 2_400_000,
+      center_freq_hz: parsedFreq, sample_rate: Number($('set-rate').value) || 2_048_000,
       ppm: Number($('set-ppm').value) || 0, v4_notch_filter: $('set-v4-notch').checked,
       fft_size: Number($('set-fft').value) || 4096, waterfall_fps: Number($('set-fps').value) || 30,
       waterfall_smoothing: Number($('set-smooth').value) || 0.45,
@@ -6466,7 +6596,7 @@
     const scheds = state.recordingsData.schedules || [];
     if (!scheds.length) return;
     const nowSec = Math.floor(Date.now() / 1000);
-    const halfSpan = (state.sampleRate || 2_400_000) * 0.45;
+    const halfSpan = (state.sampleRate || 2_048_000) * 0.45;
     const interrupted = scheds.find((s) =>
       s.start_ts <= nowSec && s.end_ts > nowSec && Math.abs(s.freq_hz - newCenterHz) > halfSpan
     );
@@ -6932,7 +7062,7 @@
       default_mode: cm.default_mode,
       low_cut_hz: cm.low_cut_hz,
       high_cut_hz: cm.high_cut_hz,
-      sample_rate_hint: 2_400_000,
+      sample_rate_hint: 2_048_000,
       codec_id: null,
       has_visual: true,
       visual_kind: 'frames',
