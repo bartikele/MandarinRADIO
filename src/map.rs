@@ -548,9 +548,16 @@ impl MapStore {
 }
 
 fn save_map(map: &HashMap<String, StationFix>) {
-    let list: Vec<&StationFix> = map.values().collect();
-    if let Ok(json) = serde_json::to_string_pretty(&list) {
-        let _ = std::fs::write(MAP_STATIONS_FILE, json);
+    #[cfg(not(test))]
+    {
+        let list: Vec<&StationFix> = map.values().collect();
+        if let Ok(json) = serde_json::to_string_pretty(&list) {
+            let _ = std::fs::write(MAP_STATIONS_FILE, json);
+        }
+    }
+    #[cfg(test)]
+    {
+        let _ = map;
     }
 }
 

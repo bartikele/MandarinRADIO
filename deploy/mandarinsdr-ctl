@@ -13,6 +13,48 @@ set -euo pipefail
 CMD="${1:-status}"
 APT_LIST="/etc/apt/sources.list.d/mandarinsdr.list"
 
+if [[ -d /var/lib/mandarinsdr ]]; then
+    UPD_STATUS_FILE="/var/lib/mandarinsdr/update-status.json"
+    UPD_LOG_FILE="/var/lib/mandarinsdr/update.log"
+else
+    UPD_STATUS_FILE="/tmp/mandarinsdr-update-status.json"
+    UPD_LOG_FILE="/tmp/mandarinsdr-update.log"
+fi
+
+UPD_LAST_PCT=5
+UPD_TARGET_VER=""
+
+json_escape() {
+    local s="${1:-}"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/}"
+    s="${s//$'\t'/ }"
+    printf '%s' "$s"
+}
+
+write_update_status() {
+    local state="$1"
+    local pct="$2"
+    local stage="$3"
+    local msg="$4"
+    local ver="${5:-$UPD_TARGET_VER}"
+    UPD_LAST_PCT="$pct"
+    local now
+    now="$(date +%s 2>/dev/null || echo 0)"
+    local tmp="${UPD_STATUS_FILE}.tmp.$$"
+    printf '{"state":"%s","percent":%d,"stage":"%s","message":"%s","target_version":"%s","updated_at":%s}\n' \
+        "$(json_escape "$state")" \
+        "$pct" \
+        "$(json_escape "$stage")" \
+        "$(json_escape "$msg")" \
+        "$(json_escape "$ver")" \
+        "$now" > "$tmp" 2>/dev/null || return 0
+    chmod 644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$UPD_STATUS_FILE" 2>/dev/null || true
+}
+
 require_root() {
     if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
         echo "Uruchom z sudo: sudo mandarinsdr-ctl ${CMD}" >&2
@@ -34,33 +76,95 @@ case "$CMD" in
            && grep -q "mandarinsdr\.service" /proc/self/cgroup 2>/dev/null \
            && command -v systemd-run >/dev/null 2>&1; then
             UNIT_NAME="mandarinsdr-updater-$(date +%s)"
-            echo "==> Uruchamianie aktualizacji w niezależnej usłudze systemd (${UNIT_NAME})..."
+            : > "$UPD_LOG_FILE" 2>/dev/null || true
+            chmod 644 "$UPD_LOG_FILE" 2>/dev/null || true
+            write_update_status "running" 10 "init" "Uruchamianie niezależnego procesu aktualizacji (systemd)..."
+            echo "==> Uruchamianie aktualizacji w niezależnej usłudze systemd (${UNIT_NAME})..." | tee -a "$UPD_LOG_FILE"
             systemd-run --no-block --collect \
                 --unit="${UNIT_NAME}" \
                 --description="MandarinSDR APT Updater" \
                 --setenv="MANDARINSDR_DETACHED=1" \
                 /usr/bin/mandarinsdr-ctl update
-            echo "==> Aktualizacja uruchomiona w tle. Serwer zrestartuje się automatycznie za ok. 10-20 s."
+            echo "==> Aktualizacja uruchomiona w tle. Postęp widoczny na żywo w panelu WWW." | tee -a "$UPD_LOG_FILE"
             exit 0
         fi
 
+        if [[ "${MANDARINSDR_DETACHED:-0}" == "1" ]]; then
+            touch "$UPD_LOG_FILE" 2>/dev/null || true
+            chmod 644 "$UPD_LOG_FILE" 2>/dev/null || true
+            exec >> "$UPD_LOG_FILE" 2>&1
+        fi
+
+        trap 'rc=$?; write_update_status "error" "$UPD_LAST_PCT" "error" "Aktualizacja przerwana (kod błędu: ${rc}). Sprawdź dziennik APT poniżej."; exit "$rc"' ERR
+
         export DEBIAN_FRONTEND=noninteractive
-        # Auto-recover if a previous dpkg run was interrupted
+        OLD_VER="$(dpkg-query -W -f='${Version}' mandarinsdr 2>/dev/null || mandarinsdr --version 2>/dev/null | awk '{print $NF}' || echo '')"
+        OLD_PID="$(systemctl show -p MainPID --value mandarinsdr.service 2>/dev/null || echo '0')"
+
+        # Step 1: Auto-recover if a previous dpkg run was interrupted
+        write_update_status "running" 18 "dpkg_check" "Sprawdzanie spójności pakietów (dpkg --configure -a)..."
+        echo "==> [18%] Sprawdzanie bazy pakietów dpkg..."
         dpkg --configure -a || true
 
         if [[ -f "$APT_LIST" ]]; then
-            echo "==> Aktualizowanie MandarinSDR przez APT..."
+            # Step 2: Update APT package index
+            write_update_status "running" 32 "apt_update" "Pobieranie listy pakietów z repozytorium APT..."
+            echo "==> [32%] Aktualizacja indeksu APT (mandarinsdr.list)..."
             apt-get update -o Dir::Etc::sourcelist="sources.list.d/mandarinsdr.list" \
                            -o Dir::Etc::sourceparts="-" \
                            -o APT::Get::List-Cleanup="0"
+
+            CAND_VER="$(apt-cache policy mandarinsdr 2>/dev/null | awk '/Candidate:/ {print $2}' || true)"
+            if [[ -n "$CAND_VER" && "$CAND_VER" != "(none)" ]]; then
+                UPD_TARGET_VER="$CAND_VER"
+            fi
+
+            # Step 3: Download package archive first so progress visibly tracks download vs install
+            write_update_status "running" 50 "apt_download" "Pobieranie pakietu mandarinsdr ${UPD_TARGET_VER:+v${UPD_TARGET_VER} }z repozytorium..." "$UPD_TARGET_VER"
+            echo "==> [50%] Pobieranie pakietu mandarinsdr (${UPD_TARGET_VER:-najnowszy})..."
+            apt-get install -d -y --only-upgrade mandarinsdr || apt-get install -d -y mandarinsdr
+
+            # Step 4: Unpack & install new version
+            write_update_status "running" 72 "apt_install" "Rozpakowywanie i instalacja nowej wersji (dpkg)..." "$UPD_TARGET_VER"
+            echo "==> [72%] Instalowanie pakietu mandarinsdr..."
             apt-get install -y --only-upgrade mandarinsdr || apt-get install -y mandarinsdr
-            systemctl restart --no-block mandarinsdr.service
-            echo "==> Gotowe! Zainstalowana wersja: $(mandarinsdr --version 2>/dev/null || dpkg-query -W -f='${Version}\n' mandarinsdr 2>/dev/null || echo unknown)"
+
+            NEW_VER="$(dpkg-query -W -f='${Version}' mandarinsdr 2>/dev/null || mandarinsdr --version 2>/dev/null | awk '{print $NF}' || echo "${UPD_TARGET_VER:-unknown}")"
+            UPD_TARGET_VER="$NEW_VER"
+            NEW_PID="$(systemctl show -p MainPID --value mandarinsdr.service 2>/dev/null || echo '0')"
+
+            # Step 5: Server restart phase
+            if [[ -n "$OLD_VER" && "$NEW_VER" == "$OLD_VER" && "$NEW_PID" == "$OLD_PID" ]]; then
+                echo "==> [100%] Zainstalowana wersja (v${NEW_VER}) jest już najnowsza."
+                write_update_status "done" 100 "done" "RadioServer v${NEW_VER} jest już w najnowszej wersji." "$NEW_VER"
+            else
+                write_update_status "restarting" 90 "restarting" "Restartowanie serwera RadioServer (v${NEW_VER})..." "$NEW_VER"
+                echo "==> [90%] Restartowanie usługi mandarinsdr.service (v${NEW_VER})..."
+                if [[ "$NEW_PID" == "$OLD_PID" || "$NEW_PID" == "0" ]]; then
+                    systemctl restart --no-block mandarinsdr.service || true
+                fi
+                # Wait briefly for the service to become active again
+                for _i in $(seq 1 20); do
+                    sleep 1
+                    CUR_PID="$(systemctl show -p MainPID --value mandarinsdr.service 2>/dev/null || echo '0')"
+                    if systemctl is-active --quiet mandarinsdr.service && [[ "$CUR_PID" != "0" && "$CUR_PID" != "$OLD_PID" ]]; then
+                        break
+                    fi
+                done
+                write_update_status "done" 100 "done" "Aktualizacja zakończona! Serwer działa w wersji v${NEW_VER}." "$NEW_VER"
+                echo "==> [100%] Gotowe! Zainstalowana wersja: v${NEW_VER}"
+            fi
         elif [[ -n "${2:-}" && -f "${2:-}" ]]; then
+            write_update_status "running" 55 "apt_install" "Instalacja lokalnego pakietu ${2}..."
             echo "==> Instalacja lokalnego pakietu ${2}..."
             apt-get install -y --reinstall "$(realpath "$2")"
-            systemctl restart --no-block mandarinsdr.service
+            NEW_VER="$(dpkg-query -W -f='${Version}' mandarinsdr 2>/dev/null || echo 'unknown')"
+            write_update_status "restarting" 90 "restarting" "Restartowanie serwera RadioServer (v${NEW_VER})..." "$NEW_VER"
+            systemctl restart --no-block mandarinsdr.service || true
+            sleep 2
+            write_update_status "done" 100 "done" "Zainstalowano lokalny pakiet v${NEW_VER}." "$NEW_VER"
         else
+            write_update_status "error" 20 "error" "Brak skonfigurowanego repozytorium APT (${APT_LIST})."
             echo "Brak skonfigurowanego repozytorium APT ($APT_LIST)."
             echo "Użyj:"
             echo "  sudo mandarinsdr-ctl update /sciezka/do/mandarinsdr_NOWA_arm64.deb"

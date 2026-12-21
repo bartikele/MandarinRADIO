@@ -110,6 +110,15 @@ fi
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     systemctl daemon-reload
     systemctl enable mandarinsdr.service
+    # Notify Web UI progress tracker right before restarting the service
+    if [[ -f /var/lib/mandarinsdr/update-status.json ]] && grep -q '"state":"running"' /var/lib/mandarinsdr/update-status.json 2>/dev/null; then
+        _NOW="$(date +%s 2>/dev/null || echo 0)"
+        _VER="$(dpkg-query -W -f='${Version}' mandarinsdr 2>/dev/null || echo '')"
+        printf '{"state":"restarting","percent":88,"stage":"restarting","message":"Instalacja zakończona! Restartowanie serwera RadioServer...","target_version":"%s","updated_at":%s}\n' \
+            "$_VER" "$_NOW" > /var/lib/mandarinsdr/update-status.json.tmp 2>/dev/null || true
+        chmod 644 /var/lib/mandarinsdr/update-status.json.tmp 2>/dev/null || true
+        mv -f /var/lib/mandarinsdr/update-status.json.tmp /var/lib/mandarinsdr/update-status.json 2>/dev/null || true
+    fi
     systemctl restart --no-block mandarinsdr.service
     IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
     echo ""

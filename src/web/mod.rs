@@ -17,9 +17,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicU16, AtomicU8, AtomicUsize, Ordering},
-    Arc,
+    Arc, OnceLock,
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static SERVER_BOOT: OnceLock<(Instant, u64)> = OnceLock::new();
+
+fn server_boot_info() -> (u64, u64) {
+    let &(inst, boot_ms) = SERVER_BOOT.get_or_init(|| {
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(1);
+        (Instant::now(), ms)
+    });
+    (boot_ms, inst.elapsed().as_secs())
+}
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tracing::{debug, info};
 
@@ -287,6 +300,7 @@ impl AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    let _ = server_boot_info();
     let protected = Router::new()
         .route("/api/status", get(api_status))
         .route("/api/config", get(api_get_config).post(api_post_config))
@@ -333,6 +347,7 @@ pub fn build_router(state: AppState) -> Router {
         // Admin Software Update Checker & Pi 4B APT Upgrader
         .route("/api/admin/update/check", get(api_admin_update_check))
         .route("/api/admin/update/apply", post(api_admin_update_apply))
+        .route("/api/admin/update/status", get(api_admin_update_status))
         .route("/api/bookmarks", get(api_list_bookmarks).post(api_add_bookmark))
         .route("/api/bookmarks/{id}", delete(api_delete_bookmark))
         // FM & DAB+ Scanners, Ensembles & Real Station Logos
@@ -383,6 +398,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/icon.png", get(serve_logo_png))
         .route("/api/auth/login", post(api_auth_login))
         .route("/api/auth/me", get(api_auth_me))
+        .route("/api/version", get(api_version))
         // First-Boot Setup Wizard (OOBE) endpoints — strictly guarded by !setup_completed
         .route("/api/oobe/devices", get(api_oobe_devices))
         .route("/api/oobe/start", post(api_oobe_start))
@@ -3870,6 +3886,105 @@ async fn api_admin_recording_toggle(
 
 // ---- Admin Software Update Checker & Raspberry Pi APT Upgrader ----
 
+fn update_status_paths() -> (std::path::PathBuf, std::path::PathBuf) {
+    let var_dir = std::path::Path::new("/var/lib/mandarinsdr");
+    if var_dir.is_dir() {
+        (
+            var_dir.join("update-status.json"),
+            var_dir.join("update.log"),
+        )
+    } else {
+        (
+            std::env::temp_dir().join("mandarinsdr-update-status.json"),
+            std::env::temp_dir().join("mandarinsdr-update.log"),
+        )
+    }
+}
+
+async fn api_version() -> Json<serde_json::Value> {
+    let (boot_id, uptime_s) = server_boot_info();
+    Json(serde_json::json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "boot_id": boot_id,
+        "uptime_s": uptime_s,
+    }))
+}
+
+async fn api_admin_update_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    let (boot_id, uptime_s) = server_boot_info();
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let (status_path, log_path) = update_status_paths();
+
+    let mut state_str = "idle".to_string();
+    let mut percent: u8 = 0;
+    let mut stage = "idle".to_string();
+    let mut message = "Brak aktywnej aktualizacji.".to_string();
+    let mut target_version = String::new();
+    let mut updated_at: u64 = 0;
+
+    if let Ok(raw) = std::fs::read_to_string(&status_path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(s) = v.get("state").and_then(|x| x.as_str()) {
+                state_str = s.to_string();
+            }
+            if let Some(p) = v.get("percent").and_then(|x| x.as_u64()) {
+                percent = p.min(100) as u8;
+            }
+            if let Some(st) = v.get("stage").and_then(|x| x.as_str()) {
+                stage = st.to_string();
+            }
+            if let Some(m) = v.get("message").and_then(|x| x.as_str()) {
+                message = m.to_string();
+            }
+            if let Some(tv) = v.get("target_version").and_then(|x| x.as_str()) {
+                target_version = tv.to_string();
+            }
+            if let Some(ts) = v.get("updated_at").and_then(|x| x.as_u64()) {
+                updated_at = ts;
+            }
+        }
+    }
+
+    let log_tail = std::fs::read_to_string(&log_path)
+        .map(|full| {
+            let lines: Vec<&str> = full.lines().collect();
+            let start = lines.len().saturating_sub(45);
+            lines[start..].join("\n")
+        })
+        .unwrap_or_default();
+
+    Json(serde_json::json!({
+        "ok": true,
+        "state": state_str,
+        "percent": percent,
+        "stage": stage,
+        "message": message,
+        "target_version": target_version,
+        "updated_at": updated_at,
+        "current_version": current,
+        "boot_id": boot_id,
+        "uptime_s": uptime_s,
+        "log": log_tail,
+    }))
+    .into_response()
+}
+
 async fn api_admin_update_check(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(tok) = extract_token(&headers) else {
         return (
@@ -3943,6 +4058,23 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
     }
     #[cfg(target_os = "linux")]
     {
+        let (boot_id, _) = server_boot_info();
+        let (status_path, log_path) = update_status_paths();
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let init_json = serde_json::json!({
+            "state": "running",
+            "percent": 5,
+            "stage": "init",
+            "message": "Inicjalizacja aktualizacji APT (mandarinsdr-ctl)...",
+            "target_version": "",
+            "updated_at": now_s,
+        });
+        let _ = std::fs::write(&status_path, init_json.to_string());
+        let _ = std::fs::write(&log_path, "==> [5%] Rozpoczynanie aktualizacji RadioServer...\n");
+
         let out = tokio::process::Command::new("sh")
             .arg("-c")
             .arg("sudo -n /usr/bin/mandarinsdr-ctl update 2>&1")
@@ -3957,10 +4089,25 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
                 } else {
                     "Błąd aktualizacji APT — sprawdź uprawnienia lub uruchom w terminalu: sudo dpkg --configure -a && sudo apt update && sudo apt upgrade -y"
                 };
+                if !o.status.success() {
+                    let err_json = serde_json::json!({
+                        "state": "error",
+                        "percent": 5,
+                        "stage": "error",
+                        "message": hint,
+                        "target_version": "",
+                        "updated_at": now_s,
+                    });
+                    let _ = std::fs::write(&status_path, err_json.to_string());
+                    let _ = std::fs::write(&log_path, &log);
+                }
                 return Json(serde_json::json!({
                     "ok": o.status.success(),
+                    "started": o.status.success(),
+                    "current_version": env!("CARGO_PKG_VERSION"),
+                    "boot_id": boot_id,
                     "message": if o.status.success() {
-                        "Aktualizacja APT uruchomiona — serwer zrestartuje się automatycznie za kilkanaście sekund."
+                        "Aktualizacja APT uruchomiona — postęp jest śledzony na żywo."
                     } else {
                         hint
                     },
@@ -3969,9 +4116,20 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
                 .into_response();
             }
             Err(e) => {
+                let msg = format!("Nie udało się uruchomić APT: {}", e);
+                let err_json = serde_json::json!({
+                    "state": "error",
+                    "percent": 5,
+                    "stage": "error",
+                    "message": &msg,
+                    "target_version": "",
+                    "updated_at": now_s,
+                });
+                let _ = std::fs::write(&status_path, err_json.to_string());
                 return Json(serde_json::json!({
                     "ok": false,
-                    "message": format!("Nie udało się uruchomić APT: {}", e),
+                    "started": false,
+                    "message": msg,
                 }))
                 .into_response();
             }
@@ -3979,8 +4137,12 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let (boot_id, _) = server_boot_info();
         Json(serde_json::json!({
             "ok": false,
+            "started": false,
+            "current_version": env!("CARGO_PKG_VERSION"),
+            "boot_id": boot_id,
             "message": "Automatyczna aktualizacja APT jest dostępna na Raspberry Pi (Linux). Na Windows pobierz nową wersję z GitHub Releases.",
         }))
         .into_response()

@@ -238,6 +238,7 @@ pub enum DemodMode {
     Sstv,
     Adsb,
     Ism433,
+    Stqc,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -642,6 +643,18 @@ impl DemodMode {
                 external_tool: None,
                 description: "LPD433 / ISM 433 — Czujniki pogodowe i telemetria (NFM + dekoder OOK/ASK 433.92 MHz: Nexus, TFA, Prologue, Auriol, Alecto, Bresser, Oregon, EV1527)",
             },
+            DemodMode::Stqc => ModeSpec {
+                id: self,
+                label: "STQC",
+                category: "digital_data",
+                carrier_mode: DemodMode::Fm,
+                default_low_cut: -6_250.0,
+                default_high_cut: 6_250.0,
+                is_digital: true,
+                native_decoder: true,
+                external_tool: None,
+                description: "STQC / DSP-50 — Selektywne wywołanie OSP / PSP (NFM 12.5 kHz, tony 980/1197/1446/1795/2105 Hz, 100% Native Rust)",
+            },
         }
     }
 
@@ -651,7 +664,7 @@ impl DemodMode {
             Wfm, Fm, Am, Sam, Lsb, Usb, Cw, Data,
             M17, FreeDv, RadeL, RadeU, Tetra, Dmr, Ysf, DStar, P25, Nxdn,
             Drm, Dab, Hdr,
-            Dig, Aprs, Pocsag, Rtty, Psk31, Ft8, Ft4, Wspr, Sstv, Adsb, Ism433,
+            Dig, Aprs, Pocsag, Stqc, Rtty, Psk31, Ft8, Ft4, Wspr, Sstv, Adsb, Ism433,
         ]
         .into_iter()
         .map(DemodMode::spec)
@@ -773,6 +786,7 @@ pub fn default_presets() -> Vec<BandPreset> {
         band!("srv_vhf_mid", "VHF Mid Band — Służby (66–87.5 MHz)", "Służby i Telekom", 66_000_000, 87_499_999, 78_000_000, 78_000_000, 2_048_000, DemodMode::Fm, false),
         band!("srv_rail", "Kolej PKP / UIC VHF (150.100–150.825 MHz)", "Służby i Telekom", 150_075_000, 150_850_000, 150_400_000, 150_100_000, 2_048_000, DemodMode::Fm, false),
         band!("srv_vhf_hi", "VHF High Band — Służby / PMR (146–174 MHz)", "Służby i Telekom", 146_000_000, 174_000_000, 148_500_000, 148_500_000, 2_048_000, DemodMode::Fm, false),
+        band!("srv_stqc", "STQC / DSP-50 — Alarmowanie OSP / PSP (148–150 MHz)", "Służby i Telekom", 148_000_000, 150_000_000, 148_912_500, 148_912_500, 2_048_000, DemodMode::Stqc, false),
         band!("srv_pocsag", "POCSAG / FLEX — Pagery (169–174 MHz)", "Służby i Telekom", 169_000_000, 174_000_000, 173_225_000, 173_225_000, 2_048_000, DemodMode::Pocsag, false),
         band!("srv_tetra", "TETRA Europa — Służby (380–395 MHz)", "Służby i Telekom", 380_000_000, 395_000_000, 392_000_000, 392_000_000, 2_048_000, DemodMode::Tetra, false),
         band!("srv_dmr_com", "TETRA / DMR Komercyjne (410–430 MHz)", "Służby i Telekom", 410_000_000, 429_999_999, 420_000_000, 420_000_000, 2_048_000, DemodMode::Dmr, false),

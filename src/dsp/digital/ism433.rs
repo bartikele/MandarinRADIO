@@ -403,7 +403,8 @@ impl Ism433Decoder {
         self.deduplicate_and_emit(raw_readings, msgs)
     }
 
-    /// Direct 48 kSPS (or arbitrary sample rate) IQ baseband processing (also used by unit tests).
+    /// Direct 48 kSPS (or arbitrary sample rate) IQ baseband processing (used by unit tests).
+    #[cfg(test)]
     pub fn process_baseband_iq(
         &mut self,
         baseband_iq: &[Complex32],

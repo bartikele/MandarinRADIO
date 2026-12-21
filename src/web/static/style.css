@@ -5010,3 +5010,300 @@ html {
     display: none !important;
   }
 }
+
+/* ============================================================================
+   FULL-SCREEN SYSTEM UPDATE & SERVER RESTART PROGRESS OVERLAY
+   ============================================================================ */
+.sys-upd-backdrop {
+  z-index: 2600;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  background: rgba(5, 7, 11, 0.84);
+}
+.sys-upd-frame {
+  width: min(580px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(255, 140, 0, 0.35);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+}
+.sys-upd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sys-upd-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.sys-upd-icon-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 140, 0, 0.16);
+  border: 1px solid rgba(255, 140, 0, 0.4);
+  color: var(--polsat-gold);
+  flex-shrink: 0;
+}
+.sys-upd-icon-badge.is-restarting {
+  background: rgba(255, 184, 0, 0.18);
+  border-color: rgba(255, 184, 0, 0.55);
+  color: #ffc847;
+  animation: sysUpdPulse 1.4s ease-in-out infinite;
+}
+.sys-upd-icon-badge.is-done {
+  background: rgba(48, 209, 88, 0.18);
+  border-color: rgba(48, 209, 88, 0.55);
+  color: #4ade80;
+}
+.sys-upd-icon-badge.is-error {
+  background: rgba(255, 69, 58, 0.18);
+  border-color: rgba(255, 69, 58, 0.55);
+  color: #ff6961;
+}
+.sys-upd-ver-row {
+  font-size: 12px;
+  color: var(--text-2);
+  margin-top: 2px;
+}
+.sys-upd-pct-pill {
+  font-weight: 700;
+  font-size: 12.5px;
+  padding: 4px 10px;
+  background: rgba(255, 140, 0, 0.14);
+  border: 1px solid rgba(255, 140, 0, 0.4);
+  color: var(--polsat-gold);
+}
+.sys-upd-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+.sys-upd-hero {
+  background: #0d1016;
+  border: 1px solid #222733;
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.sys-upd-hero-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sys-upd-hero-top strong {
+  font-size: 14.5px;
+  color: #f7f8fa;
+}
+.sys-upd-pct-big {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--polsat-gold);
+  line-height: 1;
+}
+.sys-upd-pct-big.is-done { color: #4ade80; }
+.sys-upd-pct-big.is-error { color: #ff6961; }
+.sys-upd-bar-track {
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  background: #1a1e28;
+  border: 1px solid #272d3c;
+  overflow: hidden;
+  position: relative;
+}
+.sys-upd-bar-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff7a00 0%, #ffb703 60%, #ffd166 100%);
+  box-shadow: 0 0 16px rgba(255, 140, 0, 0.45);
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1), background 0.3s ease;
+  position: relative;
+  overflow: hidden;
+}
+.sys-upd-bar-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.35) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: sysUpdShimmer 1.6s linear infinite;
+}
+.sys-upd-bar-fill.is-done {
+  background: linear-gradient(90deg, #16a34a 0%, #4ade80 100%);
+  box-shadow: 0 0 16px rgba(74, 222, 128, 0.4);
+}
+.sys-upd-bar-fill.is-done::after,
+.sys-upd-bar-fill.is-error::after {
+  animation: none;
+  display: none;
+}
+.sys-upd-bar-fill.is-error {
+  background: linear-gradient(90deg, #dc2626 0%, #ff6961 100%);
+  box-shadow: 0 0 14px rgba(255, 69, 58, 0.4);
+}
+.sys-upd-stage-sub {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.sys-upd-restart-banner {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: rgba(255, 168, 0, 0.12);
+  border: 1px solid rgba(255, 184, 0, 0.45);
+  animation: sysUpdPulse 1.8s ease-in-out infinite;
+}
+.sys-upd-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 184, 0, 0.25);
+  border-top-color: #ffc847;
+  animation: sysUpdSpin 0.85s linear infinite;
+  flex-shrink: 0;
+}
+.sys-upd-restart-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sys-upd-restart-text strong {
+  font-size: 13.5px;
+  color: #ffe299;
+}
+.sys-upd-restart-text span {
+  font-size: 11.5px;
+  color: #d7c7a0;
+  line-height: 1.4;
+}
+
+.sys-upd-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #10131a;
+  border: 1px solid #202532;
+}
+.sys-upd-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-3);
+  transition: color 0.2s ease;
+}
+.sys-upd-step-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid #353c4d;
+  background: #151922;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.sys-upd-step.is-active {
+  color: #ffffff;
+  font-weight: 600;
+}
+.sys-upd-step.is-active .sys-upd-step-dot {
+  border-color: var(--polsat-gold);
+  border-top-color: transparent;
+  background: rgba(255, 140, 0, 0.16);
+  animation: sysUpdSpin 0.9s linear infinite;
+}
+.sys-upd-step.is-done {
+  color: #c8f5d5;
+}
+.sys-upd-step.is-done .sys-upd-step-dot {
+  border-color: #22c55e;
+  background: rgba(34, 197, 94, 0.2);
+  color: #4ade80;
+}
+.sys-upd-step.is-done .sys-upd-step-dot::after {
+  content: "✓";
+}
+.sys-upd-step.is-error {
+  color: #ffb4ae;
+}
+.sys-upd-step.is-error .sys-upd-step-dot {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.2);
+  color: #ff6961;
+}
+.sys-upd-step.is-error .sys-upd-step-dot::after {
+  content: "!";
+}
+
+.sys-upd-log-details {
+  border: 1px solid #202532;
+  border-radius: 10px;
+  background: #0a0c11;
+  padding: 8px 10px;
+}
+.sys-upd-log-details summary {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+.sys-upd-log {
+  margin-top: 8px;
+  max-height: 150px;
+  overflow-y: auto;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sys-upd-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sys-upd-foot-note {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.sys-upd-foot-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+@keyframes sysUpdShimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+@keyframes sysUpdSpin {
+  to { transform: rotate(360deg); }
+}
+@keyframes sysUpdPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
+}

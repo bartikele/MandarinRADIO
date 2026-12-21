@@ -8,6 +8,7 @@ pub mod native;
 pub mod nxdn;
 pub mod p25;
 pub mod sstv;
+pub mod stqc;
 pub mod voice_common;
 pub mod ysf;
 
@@ -105,6 +106,7 @@ pub struct DigitalEngine {
     pending_sstv: Vec<sstv::SstvOutput>,
     ism433: ism433::Ism433Decoder,
     pending_ism433: Vec<ism433::Ism433Reading>,
+    stqc: stqc::StqcDecoder,
     ext_bridge: external::ExternalDecoderBridge,
     status_emitted: bool,
 }
@@ -134,6 +136,7 @@ impl DigitalEngine {
             pending_sstv: Vec::new(),
             ism433: ism433::Ism433Decoder::new(),
             pending_ism433: Vec::new(),
+            stqc: stqc::StqcDecoder::new(48_000.0),
             ext_bridge: external::ExternalDecoderBridge::new(),
             status_emitted: false,
         }
@@ -154,6 +157,7 @@ impl DigitalEngine {
             self.ft4.reset();
             self.sstv.reset();
             self.ism433.reset();
+            self.stqc.reset();
         }
         self.last_freq_hz = freq_hz;
     }
@@ -297,6 +301,9 @@ impl DigitalEngine {
             }
             DemodMode::Pocsag => {
                 self.pocsag.process(&demod.audio_f32, &mut msgs);
+            }
+            DemodMode::Stqc => {
+                self.stqc.process(&demod.audio_f32, &mut msgs);
             }
             DemodMode::Aprs => {
                 self.aprs.process(&demod.audio_f32, &mut msgs);

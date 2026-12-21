@@ -448,7 +448,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.14 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.15 - by Mandarin<sup>&copy;</sup> 2026</span>
       </div>
     </footer>
   </div>
@@ -1440,6 +1440,7 @@
                     <option value="rtty">RTTY</option>
                     <option value="sstv">SSTV</option>
                     <option value="adsb">ADS-B</option>
+                    <option value="stqc">STQC (DSP-50 OSP/PSP)</option>
                     <option value="ism433">LPD / ISM 433 (Czujniki)</option>
                   </select>
                 </div>
@@ -1673,7 +1674,7 @@
                   <select id="set-default-mode">
                     <option value="wfm">WFM</option><option value="fm">NFM</option><option value="am">AM</option>
                     <option value="usb">USB</option><option value="lsb">LSB</option><option value="cw">CW</option>
-                    <option value="aprs">APRS 2m</option><option value="dab">DAB+</option><option value="ism433">LPD / ISM 433</option>
+                    <option value="aprs">APRS 2m</option><option value="stqc">STQC (DSP-50)</option><option value="dab">DAB+</option><option value="ism433">LPD / ISM 433</option>
                   </select>
                 </div>
                 <div class="form-row"><label>FPS Waterfalla (<span id="set-fps-val" class="tnum">30 FPS</span>)</label>
@@ -1856,7 +1857,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.14</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.15</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -1999,6 +2000,7 @@
                     <option value="dig">DIG</option>
                     <option value="aprs">APRS</option>
                     <option value="pocsag">POCSAG</option>
+                    <option value="stqc">STQC (DSP-50 OSP/PSP)</option>
                     <option value="rtty">RTTY</option>
                     <option value="psk31">PSK31</option>
                     <option value="ft8">FT8</option>
@@ -2006,6 +2008,7 @@
                     <option value="wspr">WSPR</option>
                     <option value="sstv">SSTV</option>
                     <option value="adsb">ADS-B</option>
+                    <option value="stqc">STQC (DSP-50 OSP/PSP)</option>
                     <option value="ism433">LPD / ISM 433 (Czujniki)</option>
                   </select>
                 </div>
@@ -2267,7 +2270,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.14</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.15</div>
           </div>
         </aside>
       </div>
@@ -2608,6 +2611,68 @@
         <div class="oobe-modal-foot">
           <button id="btn-reconf-cancel" type="button" class="oobe-sec-btn">Anuluj</button>
           <button id="btn-reconf-confirm" type="button" class="btn-danger-solid">Wymaż wszystko i rekonfiguruj</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- FULL-SCREEN LIVE SYSTEM UPDATE & SERVER RESTART MODAL -->
+    <div id="sys-update-modal" class="oobe-modal-backdrop sys-upd-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sys-upd-title">
+      <div class="oobe-modal-frame sys-upd-frame">
+        <div class="oobe-modal-head sys-upd-head">
+          <div class="sys-upd-head-left">
+            <span class="sys-upd-icon-badge" id="sys-upd-icon-badge"><svg class="ico"><use href="#i-download"/></svg></span>
+            <div>
+              <h3 id="sys-upd-title">Aktualizacja RadioServer</h3>
+              <div class="sys-upd-ver-row tnum" id="sys-upd-ver-row">Przygotowywanie aktualizacji...</div>
+            </div>
+          </div>
+          <span class="pill tnum sys-upd-pct-pill" id="sys-upd-pct-pill">0%</span>
+        </div>
+
+        <div class="oobe-modal-body sys-upd-body">
+          <!-- Big Progress Readout & Animated Bar -->
+          <div class="sys-upd-hero">
+            <div class="sys-upd-hero-top">
+              <strong id="sys-upd-stage-title">Inicjalizacja aktualizacji...</strong>
+              <span class="sys-upd-pct-big tnum" id="sys-upd-pct">0%</span>
+            </div>
+            <div class="sys-upd-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="sys-upd-bar-track">
+              <div class="sys-upd-bar-fill" id="sys-upd-bar-fill" style="width:0%"></div>
+            </div>
+            <div class="sys-upd-stage-sub" id="sys-upd-stage-sub">Łączenie z menedżerem aktualizacji na serwerze...</div>
+          </div>
+
+          <!-- Dedicated Animated Server Restart Banner -->
+          <div id="sys-upd-restart-banner" class="sys-upd-restart-banner hidden">
+            <span class="sys-upd-spinner" aria-hidden="true"></span>
+            <div class="sys-upd-restart-text">
+              <strong id="sys-upd-restart-title">Restartowanie serwera RadioServer...</strong>
+              <span id="sys-upd-restart-desc">Usługa mandarinsdr.service uruchamia się ponownie. Oczekiwanie na powrót połączenia i nowej wersji...</span>
+            </div>
+          </div>
+
+          <!-- 5-Step Live Milestone Checklist -->
+          <div class="sys-upd-steps" id="sys-upd-steps">
+            <div class="sys-upd-step" data-step="init"><span class="sys-upd-step-dot"></span><span>Przygotowanie i weryfikacja bazy pakietów (dpkg)</span></div>
+            <div class="sys-upd-step" data-step="apt_update"><span class="sys-upd-step-dot"></span><span>Pobieranie indeksu z repozytorium APT</span></div>
+            <div class="sys-upd-step" data-step="apt_install"><span class="sys-upd-step-dot"></span><span>Pobieranie i instalacja nowej wersji RadioServer</span></div>
+            <div class="sys-upd-step" data-step="restarting"><span class="sys-upd-step-dot"></span><span>Restart usługi serwera (mandarinsdr.service)</span></div>
+            <div class="sys-upd-step" data-step="done"><span class="sys-upd-step-dot"></span><span>Ponowne połączenie i uruchomienie nowej wersji</span></div>
+          </div>
+
+          <!-- Live APT Log Console -->
+          <details class="sys-upd-log-details" id="sys-upd-log-details" open>
+            <summary>Dziennik aktualizacji (APT / systemd)</summary>
+            <pre id="sys-upd-log" class="driver-log sys-upd-log"></pre>
+          </details>
+        </div>
+
+        <div class="oobe-modal-foot sys-upd-foot">
+          <span class="sys-upd-foot-note" id="sys-upd-foot-note">Nie zamykaj tej karty — interfejs odświeży się automatycznie po restarcie.</span>
+          <div class="sys-upd-foot-btns">
+            <button id="btn-sys-upd-reload" type="button" class="rs-login-btn oobe-btn-inline hidden"><svg class="ico"><use href="#i-refresh"/></svg> <span class="rs-login-btn-label">Odśwież teraz</span></button>
+            <button id="btn-sys-upd-close" type="button" class="oobe-sec-btn" disabled>Zamknij</button>
+          </div>
         </div>
       </div>
     </div>
