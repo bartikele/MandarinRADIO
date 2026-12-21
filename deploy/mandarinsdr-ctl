@@ -66,6 +66,30 @@ get_lan_ip() {
     hostname -I 2>/dev/null | awk '{print $1}' || echo "127.0.0.1"
 }
 
+SDR_DECODER_PKGS=(rtl-433 multimon-ng codec2 direwolf wsjtx fldigi dump1090-mutability welle.io ffmpeg sox qsstv)
+
+ensure_sdr_decoders_installed() {
+    local missing=()
+    for pkg in "${SDR_DECODER_PKGS[@]}"; do
+        if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
+            # Only attempt packages that exist in configured APT repositories
+            if apt-cache show "$pkg" >/dev/null 2>&1; then
+                missing+=("$pkg")
+            fi
+        fi
+    done
+    if [[ "${#missing[@]}" -eq 0 ]]; then
+        echo "==> Wszystkie dostępne kodery SDR (APT) są już zainstalowane."
+        return 0
+    fi
+    echo "==> Automatyczna instalacja brakujących koderów SDR: ${missing[*]}"
+    apt-get update -qq || true
+    for pkg in "${missing[@]}"; do
+        apt-get install -y --no-install-recommends "$pkg" || echo "Pominięto niedostępny pakiet: $pkg"
+    done
+    return 0
+}
+
 case "$CMD" in
     update|upgrade)
         require_root
@@ -120,13 +144,17 @@ case "$CMD" in
             fi
 
             # Step 3: Download package archive first so progress visibly tracks download vs install
-            write_update_status "running" 50 "apt_download" "Pobieranie pakietu mandarinsdr ${UPD_TARGET_VER:+v${UPD_TARGET_VER} }z repozytorium..." "$UPD_TARGET_VER"
-            echo "==> [50%] Pobieranie pakietu mandarinsdr (${UPD_TARGET_VER:-najnowszy})..."
+            write_update_status "running" 48 "apt_download" "Pobieranie pakietu mandarinsdr ${UPD_TARGET_VER:+v${UPD_TARGET_VER} }z repozytorium..." "$UPD_TARGET_VER"
+            echo "==> [48%] Pobieranie pakietu mandarinsdr (${UPD_TARGET_VER:-najnowszy})..."
             apt-get install -d -y --only-upgrade mandarinsdr || apt-get install -d -y mandarinsdr
 
+            # Step 3b: Automatically ensure all available SDR decoders/codecs are installed during update
+            write_update_status "running" 60 "apt_install" "Sprawdzanie i instalacja wymaganych koderów SDR (APT)..." "$UPD_TARGET_VER"
+            ensure_sdr_decoders_installed || true
+
             # Step 4: Unpack & install new version
-            write_update_status "running" 72 "apt_install" "Rozpakowywanie i instalacja nowej wersji (dpkg)..." "$UPD_TARGET_VER"
-            echo "==> [72%] Instalowanie pakietu mandarinsdr..."
+            write_update_status "running" 74 "apt_install" "Rozpakowywanie i instalacja nowej wersji (dpkg)..." "$UPD_TARGET_VER"
+            echo "==> [74%] Instalowanie pakietu mandarinsdr..."
             apt-get install -y --only-upgrade mandarinsdr || apt-get install -y mandarinsdr
 
             NEW_VER="$(dpkg-query -W -f='${Version}' mandarinsdr 2>/dev/null || mandarinsdr --version 2>/dev/null | awk '{print $NF}' || echo "${UPD_TARGET_VER:-unknown}")"

@@ -347,7 +347,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/replay/audio/{id}", get(api_replay_audio))
         .route("/api/replay/download/{id}", get(api_replay_download))
         .route("/api/admin/recording/toggle", post(api_admin_recording_toggle))
-        // Admin Software Update Checker & Pi 4B APT Upgrader
+        // Software Update Checker, Global Progress Status (all logged-in users) & Pi 4B APT Upgrader
+        .route("/api/update/status", get(api_update_status))
         .route("/api/admin/update/check", get(api_admin_update_check))
         .route("/api/admin/update/apply", post(api_admin_update_apply))
         .route("/api/admin/update/status", get(api_admin_update_status))
@@ -2386,6 +2387,15 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             "client_count": clients,
         });
         let _ = ctrl_tx.send(Message::Text(init_payload.to_string().into())).await;
+        // If a system update is currently in progress, immediately show the update screen to this user too!
+        let upd_snap = read_update_status_json(false);
+        if matches!(upd_snap["state"].as_str(), Some("running") | Some("restarting")) {
+            let ev = serde_json::json!({
+                "type": "system_update",
+                "update": upd_snap,
+            });
+            let _ = ctrl_tx.send(Message::Text(ev.to_string().into())).await;
+        }
         if state.receiver_state.read().mode.spec().is_digital {
             crate::ntp::spawn_sync_and_broadcast(
                 state.broadcast_store.events_tx.clone(),
@@ -4307,22 +4317,7 @@ async fn api_version() -> Json<serde_json::Value> {
     }))
 }
 
-async fn api_admin_update_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(tok) = extract_token(&headers) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
-        )
-            .into_response();
-    };
-    if let Err(e) = state.auth.require_admin(&tok) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
-        )
-            .into_response();
-    }
-
+fn read_update_status_json(include_log: bool) -> serde_json::Value {
     let (boot_id, uptime_s) = server_boot_info();
     let current = env!("CARGO_PKG_VERSION").to_string();
     let (status_path, log_path) = update_status_paths();
@@ -4357,15 +4352,33 @@ async fn api_admin_update_status(State(state): State<AppState>, headers: HeaderM
         }
     }
 
-    let log_tail = std::fs::read_to_string(&log_path)
-        .map(|full| {
-            let lines: Vec<&str> = full.lines().collect();
-            let start = lines.len().saturating_sub(45);
-            lines[start..].join("\n")
-        })
-        .unwrap_or_default();
+    // Never treat a stale (> 180 s old) status file from an old crash as an active update
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if matches!(state_str.as_str(), "running" | "restarting")
+        && updated_at > 0
+        && now_s.saturating_sub(updated_at) > 180
+    {
+        state_str = "idle".to_string();
+        stage = "idle".to_string();
+        percent = 0;
+    }
 
-    Json(serde_json::json!({
+    let log_tail = if include_log {
+        std::fs::read_to_string(&log_path)
+            .map(|full| {
+                let lines: Vec<&str> = full.lines().collect();
+                let start = lines.len().saturating_sub(45);
+                lines[start..].join("\n")
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    serde_json::json!({
         "ok": true,
         "state": state_str,
         "percent": percent,
@@ -4377,8 +4390,30 @@ async fn api_admin_update_status(State(state): State<AppState>, headers: HeaderM
         "boot_id": boot_id,
         "uptime_s": uptime_s,
         "log": log_tail,
-    }))
-    .into_response()
+    })
+}
+
+/// Read-only live update status accessible to ALL logged-in users (so everyone sees the update overlay!)
+async fn api_update_status() -> Json<serde_json::Value> {
+    Json(read_update_status_json(false))
+}
+
+async fn api_admin_update_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(read_update_status_json(true)).into_response()
 }
 
 async fn api_admin_update_check(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -4470,6 +4505,11 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
         });
         let _ = std::fs::write(&status_path, init_json.to_string());
         let _ = std::fs::write(&log_path, "==> [5%] Rozpoczynanie aktualizacji RadioServer...\n");
+        // Immediately notify ALL currently logged-in users so everyone sees the update screen!
+        let _ = state.broadcast_store.events_tx.send(serde_json::json!({
+            "type": "system_update",
+            "update": read_update_status_json(false),
+        }));
 
         let out = tokio::process::Command::new("sh")
             .arg("-c")
@@ -4496,6 +4536,33 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
                     });
                     let _ = std::fs::write(&status_path, err_json.to_string());
                     let _ = std::fs::write(&log_path, &log);
+                    let _ = state.broadcast_store.events_tx.send(serde_json::json!({
+                        "type": "system_update",
+                        "update": read_update_status_json(false),
+                    }));
+                } else {
+                    // Broadcast live progress milestones to ALL connected logged-in users until restart/completion!
+                    let ev_tx = state.broadcast_store.events_tx.clone();
+                    tokio::spawn(async move {
+                        let mut last_key = String::new();
+                        for _ in 0..260 {
+                            tokio::time::sleep(Duration::from_millis(650)).await;
+                            let snap = read_update_status_json(false);
+                            let st_s = snap["state"].as_str().unwrap_or("idle").to_string();
+                            let pct_n = snap["percent"].as_u64().unwrap_or(0);
+                            let key = format!("{}:{}", st_s, pct_n);
+                            if key != last_key {
+                                last_key = key;
+                                let _ = ev_tx.send(serde_json::json!({
+                                    "type": "system_update",
+                                    "update": snap,
+                                }));
+                            }
+                            if matches!(st_s.as_str(), "done" | "error" | "idle") {
+                                break;
+                            }
+                        }
+                    });
                 }
                 return Json(serde_json::json!({
                     "ok": o.status.success(),

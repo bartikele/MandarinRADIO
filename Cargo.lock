@@ -1089,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "mandarinsdr"
-version = "0.3.0-beta.16"
+version = "0.3.0-beta.17"
 dependencies = [
  "anyhow",
  "axum",

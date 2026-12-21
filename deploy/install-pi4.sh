@@ -66,6 +66,7 @@ if [[ -n "$DEB_FILE" ]]; then
     echo "==> Instalacja lokalnego pakietu: $DEB_ABS"
     apt-get update
     apt-get install -y "$DEB_ABS"
+    /usr/bin/mandarinsdr-ctl install-decoders all || true
     exit 0
 fi
 
@@ -85,6 +86,8 @@ if [[ -n "$APT_URL" && "$FROM_SOURCE" -eq 0 ]]; then
     echo "==> Instalacja pakietu mandarinsdr przez APT..."
     apt-get update
     apt-get install -y mandarinsdr
+    echo "==> Automatyczna instalacja koderów i dekoderów SDR..."
+    /usr/bin/mandarinsdr-ctl install-decoders all || true
     echo ""
     echo "Aktualizacja w przyszłości wymaga tylko:"
     echo "  sudo apt update && sudo apt upgrade -y"
@@ -121,3 +124,4 @@ chmod +x deploy/build-deb.sh
 
 LATEST_DEB="$(ls -t "${ROOT_DIR}/dist"/mandarinsdr_*_"${ARCH}".deb | head -n1)"
 apt-get install -y "$LATEST_DEB"
+/usr/bin/mandarinsdr-ctl install-decoders all || true

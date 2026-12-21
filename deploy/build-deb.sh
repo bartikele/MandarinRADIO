@@ -66,6 +66,7 @@ Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
 Maintainer: Mandarin <noreply@mandarinsdr.local>
 Depends: libc6, systemd, udev
+Recommends: rtl-433, multimon-ng, codec2, direwolf, wsjtx, fldigi, ffmpeg, sox, welle.io, dump1090-mutability
 Description: RadioServer by Mandarin — WebSDR & rtl_tcp server for RTL-SDR Blog V3 & V4
  Turbo-optimized Rust WebSDR server with native FM RDS, DAB/DAB+ (HE-AAC + MOT),
  DMR AMBE+2 voice, CTCSS/DCS tone squelch, APRS/FT8 OpenStreetMap distance map,

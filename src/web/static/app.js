@@ -4631,6 +4631,8 @@
           applyToneDetectUi(msg);
         } else if (msg.type === 'bank_scan_state' && msg.scan) {
           applyBankScanStateUi(msg.scan);
+        } else if (msg.type === 'system_update' && msg.update) {
+          handleGlobalSystemUpdateEvent(msg.update);
         } else if (msg.type === 'fm_stations_update' && Array.isArray(msg.stations)) {
           state.fmStations = msg.stations;
           if ($('fm-scan-list')) renderFmScanList(msg.stations);
@@ -6799,99 +6801,115 @@
   }
   if ($('btn-dmr-hs-refresh')) $('btn-dmr-hs-refresh').onclick = refreshDmrLastHeard;
 
-  // ---- Admin Management: App Updates (Full-Screen Progress & Server Restart Tracker) & Global Recording Switch ----
+  // ---- Admin Management: Minimalist Circular Progress & Server Restart Update Screen ----
+  const SYS_UPD_CIRC = 2 * Math.PI * 76; // 477.522
   const sysUpdState = {
     active: false,
     pollTimer: null,
-    pct: 0,
+    animTimer: null,
+    displayPct: 0,
+    targetPct: 0,
+    ceilingPct: 16,
     restarting: false,
     sawDisconnect: false,
     restartStartedAt: 0,
     initialBootId: null,
     initialVersion: '',
     targetVersion: '',
+    done: false,
+    error: false,
   };
 
-  function setSysUpdateSteps(activeStep, isError = false) {
-    const order = ['init', 'apt_update', 'apt_install', 'restarting', 'done'];
-    const mapStage = {
-      init: 'init',
-      dpkg_check: 'init',
-      apt_update: 'apt_update',
-      apt_download: 'apt_install',
-      apt_install: 'apt_install',
-      restarting: 'restarting',
-      done: 'done',
-    };
-    const norm = mapStage[activeStep] || activeStep;
-    const idx = order.indexOf(norm);
-    document.querySelectorAll('#sys-upd-steps .sys-upd-step').forEach((el) => {
-      const s = el.dataset.step;
-      const si = order.indexOf(s);
-      el.classList.remove('is-active', 'is-done', 'is-error');
-      if (isError) {
-        if (si < idx) el.classList.add('is-done');
-        else if (si === idx || (idx < 0 && si === 0)) el.classList.add('is-error');
-      } else if (norm === 'done') {
-        el.classList.add('is-done');
-      } else if (si < idx) {
-        el.classList.add('is-done');
-      } else if (si === idx) {
-        el.classList.add('is-active');
-      }
-    });
+  function stageCeilingFor(stage, pct) {
+    switch (stage) {
+      case 'init': return Math.max(pct, 17);
+      case 'dpkg_check': return Math.max(pct, 31);
+      case 'apt_update': return Math.max(pct, 47);
+      case 'apt_download': return Math.max(pct, 59);
+      case 'apt_install': return Math.max(pct, 87);
+      case 'restarting': return Math.max(pct, 98);
+      case 'done': return 100;
+      default: return Math.max(pct, 95);
+    }
   }
 
-  function renderSysUpdateModal({ percent, stage, title, subtitle, restarting, done, error, log, targetVer }) {
-    const pct = Math.max(0, Math.min(100, Math.round(percent || 0)));
-    sysUpdState.pct = pct;
-    if (targetVer) sysUpdState.targetVersion = targetVer;
+  function paintSysUpdateRing(pctFloat) {
+    const clamped = Math.max(0, Math.min(100, pctFloat));
+    const rounded = Math.round(clamped);
+    const arc = $('sys-upd-ring-arc');
+    if (arc) {
+      arc.style.strokeDashoffset = (SYS_UPD_CIRC * (1 - clamped / 100)).toFixed(2);
+      arc.classList.toggle('is-done', !!sysUpdState.done);
+      arc.classList.toggle('is-error', !!sysUpdState.error);
+    }
+    const pctEl = $('sys-upd-pct');
+    if (pctEl) {
+      pctEl.textContent = `${rounded}%`;
+      pctEl.classList.toggle('is-done', !!sysUpdState.done);
+      pctEl.classList.toggle('is-error', !!sysUpdState.error);
+    }
+    if ($('sys-upd-bar-track')) $('sys-upd-bar-track').setAttribute('aria-valuenow', String(rounded));
+  }
 
-    if ($('sys-upd-pct')) {
-      $('sys-upd-pct').textContent = `${pct}%`;
-      $('sys-upd-pct').classList.toggle('is-done', !!done);
-      $('sys-upd-pct').classList.toggle('is-error', !!error);
+  function startSysUpdateAnimator() {
+    if (sysUpdState.animTimer) clearInterval(sysUpdState.animTimer);
+    sysUpdState.animTimer = setInterval(() => {
+      if (sysUpdState.error) return;
+      if (sysUpdState.done) {
+        if (sysUpdState.displayPct < 100) {
+          sysUpdState.displayPct = Math.min(100, sysUpdState.displayPct + Math.max(1.8, (100 - sysUpdState.displayPct) * 0.25));
+          paintSysUpdateRing(sysUpdState.displayPct);
+        } else {
+          clearInterval(sysUpdState.animTimer);
+          sysUpdState.animTimer = null;
+        }
+        return;
+      }
+      if (!sysUpdState.active) return;
+
+      if (sysUpdState.displayPct < sysUpdState.targetPct) {
+        // Glide quickly & smoothly toward the real reported milestone
+        const step = Math.max(0.65, (sysUpdState.targetPct - sysUpdState.displayPct) * 0.16);
+        sysUpdState.displayPct = Math.min(sysUpdState.targetPct, sysUpdState.displayPct + step);
+      } else if (sysUpdState.displayPct < sysUpdState.ceilingPct) {
+        // Gentle asymptotic creep toward next milestone ceiling so progress stays alive & fluid
+        const rem = sysUpdState.ceilingPct - sysUpdState.displayPct;
+        sysUpdState.displayPct = Math.min(sysUpdState.ceilingPct, sysUpdState.displayPct + Math.max(0.08, rem * 0.018));
+      }
+      paintSysUpdateRing(sysUpdState.displayPct);
+    }, 100);
+  }
+
+  function renderSysUpdateModal({ percent, stage, title, subtitle, done, error, targetVer }) {
+    if (targetVer) sysUpdState.targetVersion = targetVer;
+    if (typeof done === 'boolean') sysUpdState.done = done;
+    if (typeof error === 'boolean') sysUpdState.error = error;
+
+    if (typeof percent === 'number') {
+      sysUpdState.targetPct = Math.max(sysUpdState.targetPct, Math.min(100, percent));
+      sysUpdState.ceilingPct = Math.max(sysUpdState.ceilingPct, stageCeilingFor(stage, sysUpdState.targetPct));
     }
-    if ($('sys-upd-pct-pill')) $('sys-upd-pct-pill').textContent = `${pct}%`;
-    if ($('sys-upd-bar-fill')) {
-      $('sys-upd-bar-fill').style.width = `${pct}%`;
-      $('sys-upd-bar-fill').classList.toggle('is-done', !!done);
-      $('sys-upd-bar-fill').classList.toggle('is-error', !!error);
+    if (done) {
+      sysUpdState.targetPct = 100;
+      sysUpdState.ceilingPct = 100;
     }
-    if ($('sys-upd-bar-track')) $('sys-upd-bar-track').setAttribute('aria-valuenow', String(pct));
+
     if ($('sys-upd-stage-title') && title) $('sys-upd-stage-title').textContent = title;
     if ($('sys-upd-stage-sub') && subtitle !== undefined) $('sys-upd-stage-sub').textContent = subtitle;
 
-    if ($('sys-upd-ver-row')) {
-      const fromV = sysUpdState.initialVersion ? `v${sysUpdState.initialVersion}` : ($('upd-cur-ver')?.textContent || 'obecna');
-      const toV = sysUpdState.targetVersion ? `v${sysUpdState.targetVersion}` : 'najnowsza';
-      $('sys-upd-ver-row').textContent = `${fromV}  →  ${toV}`;
+    if ($('sys-upd-footer-ver')) {
+      const verShow = sysUpdState.done && sysUpdState.targetVersion
+        ? `V${sysUpdState.targetVersion}`
+        : (sysUpdState.initialVersion ? `V${sysUpdState.initialVersion}` : 'V0.3.0');
+      $('sys-upd-footer-ver').innerHTML = `RadioServer ${escapeHtml(verShow)} - by Mandarin<sup>&copy;</sup> 2026`;
     }
 
-    const badge = $('sys-upd-icon-badge');
-    if (badge) {
-      badge.classList.toggle('is-restarting', !!restarting && !done && !error);
-      badge.classList.toggle('is-done', !!done);
-      badge.classList.toggle('is-error', !!error);
-    }
+    const showActions = !!(sysUpdState.error || (sysUpdState.done && !sysUpdState.restarting));
+    if ($('sys-upd-actions')) $('sys-upd-actions').classList.toggle('hidden', !showActions);
+    if ($('btn-sys-upd-close')) $('btn-sys-upd-close').classList.toggle('hidden', !showActions);
+    if ($('btn-sys-upd-reload')) $('btn-sys-upd-reload').classList.toggle('hidden', !sysUpdState.done && !sysUpdState.error);
 
-    if ($('sys-upd-restart-banner')) {
-      $('sys-upd-restart-banner').classList.toggle('hidden', !restarting || !!done || !!error);
-    }
-
-    if (stage) setSysUpdateSteps(stage, !!error);
-
-    if (typeof log === 'string' && log.trim() && $('sys-upd-log')) {
-      $('sys-upd-log').textContent = log;
-      $('sys-upd-log').scrollTop = $('sys-upd-log').scrollHeight;
-      if ($('upd-log')) {
-        $('upd-log').classList.remove('hidden');
-        $('upd-log').textContent = log;
-      }
-    }
-
-    if ($('btn-sys-upd-close')) $('btn-sys-upd-close').disabled = !(done || error);
-    if ($('btn-sys-upd-reload')) $('btn-sys-upd-reload').classList.toggle('hidden', !done);
+    paintSysUpdateRing(sysUpdState.displayPct);
   }
 
   function stopSysUpdatePolling() {
@@ -6908,21 +6926,17 @@
     renderSysUpdateModal({
       percent: 100,
       stage: 'done',
-      title: verLabel ? `Aktualizacja zakończona! (${verLabel})` : 'Aktualizacja zakończona!',
-      subtitle: customMsg || `Serwer RadioServer został zrestartowany i działa w wersji ${verLabel}. Automatyczne odświeżenie za 2 s...`,
-      restarting: false,
+      title: 'Aktualizacja zakończona',
+      subtitle: customMsg || (verLabel ? `Uruchomiono wersję ${verLabel}. Odświeżanie…` : 'Odświeżanie…'),
       done: true,
       error: false,
       targetVer: newVer || sysUpdState.targetVersion,
     });
-    if ($('sys-upd-foot-note')) {
-      $('sys-upd-foot-note').textContent = 'Nowa wersja jest gotowa! Trwa przeładowywanie panelu...';
-    }
     if ($('btn-upd-apply')) $('btn-upd-apply').disabled = false;
     if (!customMsg) {
       setTimeout(() => {
         window.location.reload();
-      }, 2000);
+      }, 1700);
     }
   }
 
@@ -6939,19 +6953,12 @@
   async function pollSysUpdateReconnect() {
     if (!sysUpdState.active) return;
     const elapsedS = Math.max(1, Math.round((Date.now() - sysUpdState.restartStartedAt) / 1000));
-    const smoothPct = Math.min(97, Math.max(sysUpdState.pct, 88 + Math.floor(elapsedS * 0.6)));
     renderSysUpdateModal({
-      percent: smoothPct,
+      percent: Math.min(96, 88 + Math.floor(elapsedS * 0.5)),
       stage: 'restarting',
-      title: 'Restartowanie serwera RadioServer...',
-      subtitle: `Oczekiwanie na ponowne uruchomienie usługi mandarinsdr.service (${elapsedS} s)...`,
-      restarting: true,
+      title: 'Restartowanie serwera…',
+      subtitle: 'Proszę nie wyłączać serwera.',
     });
-    if ($('sys-upd-restart-desc')) {
-      $('sys-upd-restart-desc').textContent = sysUpdState.sawDisconnect
-        ? `Serwer właśnie się restartuje (${elapsedS} s) — połączenie zostanie automatycznie przywrócone...`
-        : `Usługa mandarinsdr.service uruchamia się ponownie (${elapsedS} s). Czekam na nową instancję...`;
-    }
 
     try {
       const resp = await fetchWithTimeout('/api/version', { headers: { Accept: 'application/json' } }, 2500);
@@ -6976,13 +6983,11 @@
       renderSysUpdateModal({
         percent: 95,
         stage: 'restarting',
-        title: 'Przekroczono czas oczekiwania na restart',
-        subtitle: 'Serwer może jeszcze kończyć restart. Kliknij „Odśwież teraz” lub sprawdź status: sudo mandarinsdr-ctl status',
-        restarting: false,
+        title: 'Serwer nadal się uruchamia',
+        subtitle: 'Przekroczono czas oczekiwania — kliknij „Odśwież teraz” za chwilę.',
         done: false,
         error: true,
       });
-      if ($('btn-sys-upd-reload')) $('btn-sys-upd-reload').classList.remove('hidden');
       if ($('btn-upd-apply')) $('btn-upd-apply').disabled = false;
       return;
     }
@@ -6990,18 +6995,16 @@
     sysUpdState.pollTimer = setTimeout(pollSysUpdateReconnect, 1100);
   }
 
-  function enterSysUpdateRestartPhase(logText) {
+  function enterSysUpdateRestartPhase() {
     if (!sysUpdState.restarting) {
       sysUpdState.restarting = true;
       sysUpdState.restartStartedAt = Date.now();
     }
     renderSysUpdateModal({
-      percent: Math.max(sysUpdState.pct, 88),
+      percent: 88,
       stage: 'restarting',
-      title: 'Restartowanie serwera RadioServer...',
-      subtitle: 'Instalacja zakończona — usługa mandarinsdr.service uruchamia się ponownie...',
-      restarting: true,
-      log: logText,
+      title: 'Restartowanie serwera…',
+      subtitle: 'Proszę nie wyłączać serwera.',
     });
     sysUpdState.pollTimer = setTimeout(pollSysUpdateReconnect, 1100);
   }
@@ -7011,110 +7014,176 @@
     try {
       const headers = {};
       if (state.authToken) headers['Authorization'] = `Bearer ${state.authToken}`;
-      const resp = await fetchWithTimeout('/api/admin/update/status', { headers }, 3500);
+      const resp = await fetchWithTimeout('/api/update/status', { headers }, 3500);
       if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
         sysUpdState.sawDisconnect = true;
         enterSysUpdateRestartPhase();
         return;
       }
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const st = await resp.json();
 
-      // Detect if server ALREADY restarted into a new process!
       const bootChanged = st.boot_id && sysUpdState.initialBootId && Number(st.boot_id) !== Number(sysUpdState.initialBootId);
       const verChanged = st.current_version && sysUpdState.initialVersion && st.current_version !== sysUpdState.initialVersion;
       if (bootChanged || verChanged) {
-        if (st.log && $('sys-upd-log')) $('sys-upd-log').textContent = st.log;
         finishSysUpdateSuccess(st.current_version);
         return;
       }
 
       if (st.state === 'error') {
         stopSysUpdatePolling();
+        const isAdmin = !!(state.user && state.user.role === 'admin');
+        if (!isAdmin) {
+          if (sysUpdState.animTimer) { clearInterval(sysUpdState.animTimer); sysUpdState.animTimer = null; }
+          if ($('sys-update-modal')) $('sys-update-modal').classList.add('hidden');
+          return;
+        }
         renderSysUpdateModal({
-          percent: Math.max(sysUpdState.pct, st.percent || 5),
-          stage: st.stage || 'error',
-          title: 'Błąd podczas aktualizacji',
-          subtitle: st.message || 'Sprawdź dziennik APT poniżej lub uruchom aktualizację w terminalu.',
-          restarting: false,
+          percent: Number(st.percent || 5),
+          stage: 'error',
+          title: 'Błąd aktualizacji',
+          subtitle: st.message || 'Nie udało się ukończyć aktualizacji. Spróbuj ponownie.',
           done: false,
           error: true,
-          log: st.log,
           targetVer: st.target_version,
         });
-        if ($('sys-upd-foot-note')) {
-          $('sys-upd-foot-note').textContent = 'Możesz zamknąć okno lub uruchomić w terminalu: sudo dpkg --configure -a && sudo apt update && sudo apt upgrade -y';
-        }
         if ($('btn-upd-apply')) $('btn-upd-apply').disabled = false;
         return;
       }
 
       if (st.state === 'restarting' || st.stage === 'restarting') {
-        enterSysUpdateRestartPhase(st.log);
+        enterSysUpdateRestartPhase();
         return;
       }
 
       if (st.state === 'done') {
-        if (st.log && $('sys-upd-log')) $('sys-upd-log').textContent = st.log;
         finishSysUpdateSuccess(st.target_version || st.current_version, st.message || 'System jest już w najnowszej wersji.');
         return;
       }
 
-      const stageTitles = {
-        init: 'Przygotowywanie aktualizacji...',
-        dpkg_check: 'Weryfikacja bazy pakietów (dpkg)...',
-        apt_update: 'Pobieranie listy pakietów z repozytorium APT...',
-        apt_download: 'Pobieranie nowej wersji pakietu...',
-        apt_install: 'Instalowanie nowej wersji RadioServer...',
-      };
-      const nextPct = Math.max(sysUpdState.pct, Number(st.percent || 5));
       renderSysUpdateModal({
-        percent: nextPct,
+        percent: Number(st.percent || 5),
         stage: st.stage || 'init',
-        title: stageTitles[st.stage] || 'Aktualizacja RadioServer w toku...',
-        subtitle: st.message || 'Trwa przetwarzanie aktualizacji APT...',
-        restarting: false,
-        log: st.log,
+        title: 'Aktualizowanie systemu',
+        subtitle: 'Proszę nie wyłączać serwera.',
         targetVer: st.target_version,
       });
     } catch (_) {
-      // Network drop during update = server is restarting!
       sysUpdState.sawDisconnect = true;
       enterSysUpdateRestartPhase();
       return;
     }
 
-    sysUpdState.pollTimer = setTimeout(pollSysUpdateStatus, 900);
+    sysUpdState.pollTimer = setTimeout(pollSysUpdateStatus, 850);
+  }
+
+  function handleGlobalSystemUpdateEvent(upd) {
+    if (!upd || !upd.state) return;
+    if (upd.state === 'idle') return;
+
+    if (upd.state === 'error') {
+      if (!sysUpdState.active) return;
+      stopSysUpdatePolling();
+      const isAdmin = !!(state.user && state.user.role === 'admin');
+      if (!isAdmin) {
+        if (sysUpdState.animTimer) { clearInterval(sysUpdState.animTimer); sysUpdState.animTimer = null; }
+        if ($('sys-update-modal')) $('sys-update-modal').classList.add('hidden');
+        return;
+      }
+      renderSysUpdateModal({
+        percent: Number(upd.percent || 5),
+        stage: 'error',
+        title: 'Błąd aktualizacji',
+        subtitle: upd.message || 'Nie udało się ukończyć aktualizacji.',
+        done: false,
+        error: true,
+        targetVer: upd.target_version,
+      });
+      if ($('btn-upd-apply')) $('btn-upd-apply').disabled = false;
+      return;
+    }
+
+    // Open full-screen update overlay for ANY logged-in user (PC & phone!) when update starts
+    if (!sysUpdState.active && (upd.state === 'running' || upd.state === 'restarting')) {
+      stopSysUpdatePolling();
+      if (sysUpdState.animTimer) { clearInterval(sysUpdState.animTimer); sysUpdState.animTimer = null; }
+      sysUpdState.active = true;
+      const startPct = Math.max(2, Number(upd.percent || 5));
+      sysUpdState.displayPct = Math.max(1, startPct - 2);
+      sysUpdState.targetPct = startPct;
+      sysUpdState.ceilingPct = stageCeilingFor(upd.stage || 'init', startPct);
+      sysUpdState.restarting = upd.state === 'restarting';
+      sysUpdState.sawDisconnect = false;
+      sysUpdState.restartStartedAt = upd.state === 'restarting' ? Date.now() : 0;
+      sysUpdState.initialBootId = upd.boot_id || null;
+      sysUpdState.initialVersion = upd.current_version || ($('upd-cur-ver')?.textContent || '').replace(/^v/i, '');
+      sysUpdState.targetVersion = upd.target_version || '';
+      sysUpdState.done = false;
+      sysUpdState.error = false;
+
+      if ($('sys-update-modal')) $('sys-update-modal').classList.remove('hidden');
+      renderSysUpdateModal({
+        percent: startPct,
+        stage: upd.stage || 'init',
+        title: upd.state === 'restarting' ? 'Restartowanie serwera…' : 'Aktualizowanie systemu',
+        subtitle: 'Proszę nie wyłączać serwera.',
+        done: false,
+        error: false,
+        targetVer: upd.target_version,
+      });
+      startSysUpdateAnimator();
+      if (upd.state === 'restarting') {
+        enterSysUpdateRestartPhase();
+      } else {
+        sysUpdState.pollTimer = setTimeout(pollSysUpdateStatus, 900);
+      }
+      return;
+    }
+
+    if (sysUpdState.active) {
+      if (upd.state === 'restarting' || upd.stage === 'restarting') {
+        enterSysUpdateRestartPhase();
+      } else if (upd.state === 'done') {
+        finishSysUpdateSuccess(upd.target_version || upd.current_version, upd.message);
+      } else if (upd.state === 'running') {
+        renderSysUpdateModal({
+          percent: Number(upd.percent || sysUpdState.targetPct),
+          stage: upd.stage || 'init',
+          title: 'Aktualizowanie systemu',
+          subtitle: 'Proszę nie wyłączać serwera.',
+          targetVer: upd.target_version,
+        });
+      }
+    }
   }
 
   async function startSystemUpdateFlow(targetVerHint) {
     stopSysUpdatePolling();
+    if (sysUpdState.animTimer) { clearInterval(sysUpdState.animTimer); sysUpdState.animTimer = null; }
     sysUpdState.active = true;
-    sysUpdState.pct = 3;
+    sysUpdState.displayPct = 1;
+    sysUpdState.targetPct = 4;
+    sysUpdState.ceilingPct = 16;
     sysUpdState.restarting = false;
     sysUpdState.sawDisconnect = false;
     sysUpdState.restartStartedAt = 0;
     sysUpdState.initialBootId = null;
     sysUpdState.initialVersion = ($('upd-cur-ver')?.textContent || '').replace(/^v/i, '');
     sysUpdState.targetVersion = targetVerHint || '';
+    sysUpdState.done = false;
+    sysUpdState.error = false;
 
     if ($('sys-update-modal')) $('sys-update-modal').classList.remove('hidden');
-    if ($('sys-upd-foot-note')) {
-      $('sys-upd-foot-note').textContent = 'Nie zamykaj tej karty — interfejs odświeży się automatycznie po restarcie.';
-    }
     renderSysUpdateModal({
-      percent: 3,
+      percent: 4,
       stage: 'init',
-      title: 'Inicjalizacja aktualizacji...',
-      subtitle: 'Odczytywanie stanu bieżącej instancji serwera...',
-      restarting: false,
+      title: 'Aktualizowanie systemu',
+      subtitle: 'Proszę nie wyłączać serwera.',
       done: false,
       error: false,
-      log: '==> [3%] Łączenie z serwerem RadioServer...\n',
       targetVer: targetVerHint,
     });
+    startSysUpdateAnimator();
 
     try {
       const vResp = await fetchWithTimeout('/api/version', { headers: { Accept: 'application/json' } }, 3000);
@@ -7125,14 +7194,6 @@
       }
     } catch (_) {}
 
-    renderSysUpdateModal({
-      percent: 6,
-      stage: 'init',
-      title: 'Uruchamianie menedżera aktualizacji (APT)...',
-      subtitle: 'Wysyłanie polecenia aktualizacji do usługi mandarinsdr-ctl...',
-      restarting: false,
-    });
-
     try {
       const res = await apiFetch('/api/admin/update/apply', { method: 'POST' }).then((r) => r.json());
       if (res.boot_id && !sysUpdState.initialBootId) sysUpdState.initialBootId = res.boot_id;
@@ -7142,13 +7203,11 @@
         stopSysUpdatePolling();
         renderSysUpdateModal({
           percent: 6,
-          stage: 'init',
-          title: 'Nie udało się uruchomić aktualizacji',
-          subtitle: res.message || 'Błąd uruchamiania mandarinsdr-ctl update.',
-          restarting: false,
+          stage: 'error',
+          title: 'Błąd aktualizacji',
+          subtitle: res.message || 'Nie udało się uruchomić aktualizacji.',
           done: false,
           error: true,
-          log: (res.log || '') + (res.message ? `\n>>> ${res.message}` : ''),
         });
         if ($('btn-upd-apply')) $('btn-upd-apply').disabled = false;
         return;
@@ -7157,22 +7216,20 @@
       renderSysUpdateModal({
         percent: 10,
         stage: 'init',
-        title: 'Aktualizacja uruchomiona w tle',
-        subtitle: res.message || 'Śledzenie postępu APT na żywo...',
-        restarting: false,
-        log: res.log || '==> [10%] Uruchomiono proces aktualizacji w systemd...\n',
+        title: 'Aktualizowanie systemu',
+        subtitle: 'Proszę nie wyłączać serwera.',
       });
-      sysUpdState.pollTimer = setTimeout(pollSysUpdateStatus, 900);
-    } catch (e) {
-      // If connection dropped immediately during apply, wait for restart
+      sysUpdState.pollTimer = setTimeout(pollSysUpdateStatus, 850);
+    } catch (_) {
       sysUpdState.sawDisconnect = true;
-      enterSysUpdateRestartPhase(`Połączenie przerwane podczas startu aktualizacji (${e}) — oczekiwanie na restart serwera...\n`);
+      enterSysUpdateRestartPhase();
     }
   }
 
   if ($('btn-sys-upd-close')) {
     $('btn-sys-upd-close').onclick = () => {
       stopSysUpdatePolling();
+      if (sysUpdState.animTimer) { clearInterval(sysUpdState.animTimer); sysUpdState.animTimer = null; }
       if ($('sys-update-modal')) $('sys-update-modal').classList.add('hidden');
       if ($('btn-upd-apply')) $('btn-upd-apply').disabled = false;
     };
@@ -8730,7 +8787,18 @@
   function renderAdvCodecsModal() {
     const list = $('adv-codecs-list');
     if (!list) return;
-    list.innerHTML = (state.advCodecs || []).map((c) => {
+    const codecs = state.advCodecs || [];
+    const missingApt = codecs.filter((c) => c.apt_package && !c.installed);
+    const allOkEl = $('adv-codecs-all-ok');
+    const instAllBtn = $('btn-adv-install-all-codecs');
+    const instAllLbl = $('btn-adv-install-all-lbl');
+    if (allOkEl) allOkEl.classList.toggle('hidden', missingApt.length > 0 || !codecs.length);
+    if (instAllBtn) instAllBtn.classList.toggle('hidden', missingApt.length === 0);
+    if (instAllLbl && missingApt.length > 0) {
+      instAllLbl.textContent = `Doinstaluj brakujące (${missingApt.length})`;
+    }
+
+    list.innerHTML = codecs.map((c) => {
       const statusHtml = c.installed
         ? `<span class="tool-ok">${c.native_builtin ? 'WBUDOWANY' : 'ZAINSTALOWANY'}</span>`
         : `<button type="button" class="btn btn-sm btn-primary btn-inst-codec-row" data-cid="${escapeHtml(c.id)}" ${c.installing ? 'disabled' : ''}>${c.installing ? 'Instalowanie…' : (c.apt_package ? 'Zainstaluj (APT)' : 'Instrukcja / Info')}</button>`;
