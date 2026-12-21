@@ -65,8 +65,8 @@ use crate::map::MapStore;
 use crate::presets::{PredefinedChannel, PresetStore};
 use crate::recorder::{stitch_entry_mp3, RecorderManager};
 use crate::scanner::{
-    build_ensemble_from_dabradio, lookup_dab_channel, probe_dab_ensemble_metadata, scan_dab_band,
-    scan_fm_band, BroadcastStore, DAB_CHANNELS,
+    build_ensemble_from_dabradio, is_valid_dab_freq, lookup_dab_channel,
+    probe_dab_ensemble_metadata, scan_dab_band, scan_fm_band, BroadcastStore, DAB_CHANNELS,
 };
 use crate::sdr::{
     rtlsdr_usb::list_rtlsdr_devices,
@@ -371,8 +371,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/advanced/catalog", get(api_advanced_catalog))
         .route("/api/advanced/codecs", get(api_advanced_codecs))
         .route("/api/advanced/codecs/install", post(api_advanced_install_codec))
-        // Internet TV (IPTV) Public Legal Catalog, Persistent Admin Sources & HLS Anti-CORS Proxy
+        // Internet TV (IPTV) Public Legal Catalog, Persistent Admin Sources, Live EPG & HLS Anti-CORS Proxy
         .route("/api/iptv/catalog", get(api_iptv_catalog))
+        .route("/api/iptv/epg", get(api_iptv_epg))
         .route("/api/iptv/proxy", get(api_iptv_proxy))
         .route("/api/iptv/sources", get(api_iptv_list_sources))
         .route("/api/admin/iptv/sources", post(api_admin_iptv_add_source))
@@ -1521,6 +1522,20 @@ async fn api_dab_probe(
         (format!("{:.3}M", req.freq_hz as f64 / 1e6), req.freq_hz)
     };
 
+    if !is_valid_dab_freq(freq) {
+        return Json(crate::scanner::DabEnsemble {
+            channel: ch,
+            freq_hz: freq,
+            snr_db: 0.0,
+            power_db: -120.0,
+            ensemble_name: format!("Poza pasmem DAB+ ({:.3} MHz)", freq as f64 / 1e6),
+            welle_cli_available: true,
+            services: vec![],
+            active_sid: None,
+            status_note: "Częstotliwość poza pasmem DAB+ (174–240 MHz / 1452–1492 MHz).".to_string(),
+        });
+    }
+
     // Tune RTL-SDR to 2.048 MSPS and exact DAB+ channel frequency first
     state.send_hw_cmd(HardwareCommand::SetSampleRate(2_048_000)).await;
     state.send_hw_cmd(HardwareCommand::SetCenterFreq(freq)).await;
@@ -1703,6 +1718,13 @@ async fn api_iptv_catalog(Query(params): Query<HashMap<String, String>>) -> Json
     let custom_m3u = params.get("m3u").map(|s| s.as_str());
     let refresh = params.get("refresh").map(|s| s == "1" || s == "true").unwrap_or(false);
     Json(crate::iptv::fetch_iptv_catalog(cat, custom_m3u, q, refresh).await)
+}
+
+async fn api_iptv_epg(Query(params): Query<HashMap<String, String>>) -> Json<crate::iptv::EpgChannelResponse> {
+    let name = params.get("name").map(|s| s.as_str()).unwrap_or("IPTV");
+    let tvg_id = params.get("tvg_id").map(|s| s.as_str()).filter(|s| !s.is_empty());
+    let group = params.get("group").map(|s| s.as_str()).unwrap_or("");
+    Json(crate::iptv::fetch_channel_epg(name, tvg_id, group).await)
 }
 
 async fn api_iptv_list_sources() -> Json<serde_json::Value> {
@@ -2545,7 +2567,12 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let dsp_scanner = bank_scanner.clone();
     let dsp_out_tx = ctrl_tx.clone();
     let dsp_audio_tx = audio_tx.clone();
-    let dsp_task = tokio::spawn(async move {
+    let dsp_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dsp_stop_bg = dsp_stop.clone();
+    // Run heavy DSP on a dedicated OS thread via spawn_blocking so Tokio async I/O
+    // (WebSocket ping/pong, tuning commands, HTTP API, waterfall) NEVER stalls or freezes!
+    let dsp_task = tokio::task::spawn_blocking(move || {
+        let rt = tokio::runtime::Handle::current();
         let mut ddc = DigitalDownConverter::new(
             Demodulator::required_ddc_rate(init_mode),
             init_low,
@@ -2558,14 +2585,49 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         let mut dab_rx: Option<(u64, u64, u32, String, dabradio::DabReceiver)> = None;
         let mut dab_iq_buf: Vec<Complex32> = Vec::new();
         let mut dab_meter_div: u32 = 0;
+        let mut dab_search_started: Option<Instant> = None;
+        let mut dab_cooldown_until: Option<Instant> = None;
+        let mut dab_slow_blocks: u32 = 0;
+        let mut dab_last_key: Option<(u64, u64, u32)> = None;
         let mut adpcm_idx: i32 = 24;
 
+        let fast_block_dbfs = |raw: &[u8]| -> f32 {
+            let lut = &*IQ_LUT;
+            let pairs = raw.len() / 2;
+            if pairs == 0 {
+                return -120.0;
+            }
+            let step = (pairs / 512).max(1);
+            let mut sum_sq = 0.0f32;
+            let mut cnt = 0usize;
+            let mut i = 0usize;
+            while i < pairs {
+                let re = lut[raw[i * 2] as usize];
+                let im = lut[raw[i * 2 + 1] as usize];
+                sum_sq += re * re + im * im;
+                cnt += 1;
+                i += step;
+            }
+            let pwr = (sum_sq / cnt.max(1) as f32).max(1e-12);
+            (10.0 * pwr.log10()).clamp(-120.0, 0.0)
+        };
+
         loop {
-            let block = match iq_rx.recv().await {
-                Ok(b) => b,
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
+            if dsp_stop_bg.load(Ordering::Relaxed) || dsp_out_tx.is_closed() {
+                break;
+            }
+            let mut block = match rt.block_on(tokio::time::timeout(
+                Duration::from_millis(150),
+                iq_rx.recv(),
+            )) {
+                Ok(Ok(b)) => b,
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(broadcast::error::RecvError::Closed)) => break,
+                Err(_) => continue,
             };
+            if dsp_stop_bg.load(Ordering::Relaxed) {
+                break;
+            }
 
             // In exclusive rtl_tcp server mode, suspend all local WebSDR DSP (zero CPU & zero conflicts)
             if dsp_rtltcp_flag.load(Ordering::Relaxed) {
@@ -2580,11 +2642,48 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             let shared_snap = dsp_rx_state.read().clone();
             let params = shared_snap.to_channel_params();
 
+            // Stale-IQ drop valve: NEVER fall behind real-time!
+            // Keep locked DAB contiguous unless severely backlogged (>10 blocks);
+            // for all other modes (and unlocked DAB), always jump to freshest IQ!
+            let dab_locked = dab_rx.as_ref().map(|(_, _, _, _, d)| d.has_sync()).unwrap_or(false);
+            let max_q = if params.mode == DemodMode::Dab && dab_locked { 10 } else { 2 };
+            while iq_rx.len() > max_q {
+                match iq_rx.try_recv() {
+                    Ok(newer) => block = newer,
+                    Err(_) => break,
+                }
+            }
+
             // ---- Native Built-In DAB / DAB+ Receiver (HE-AAC + MP2 + FIC + DLS + MOT Slideshow) ----
             if params.mode == DemodMode::Dab {
-                if block.sample_rate < 1_540_000 {
+                let emit_dab_idle_meter = |dbfs: f32, div: &mut u32| {
+                    *div = div.wrapping_add(1);
+                    if *div % 6 == 0 {
+                        let tier = dsp_tier.load(Ordering::Relaxed).min(2);
+                        let use_adpcm = dsp_adpcm.load(Ordering::Relaxed);
+                        let mut frame = Vec::with_capacity(6);
+                        frame.push(AUDIO_FRAME_TAG);
+                        frame.extend_from_slice(&dbfs.to_le_bytes());
+                        let flags = ((tier & 0x03) << 3) | if use_adpcm { 1 << 5 } else { 0 };
+                        frame.push(flags);
+                        let _ = dsp_audio_tx.try_send(Message::Binary(frame.into()));
+                    }
+                };
+
+                // Out-of-band / too-narrow sample rate guard: never spin dabradio on FM/UHF/non-DAB frequencies!
+                if block.sample_rate < 1_540_000 || !is_valid_dab_freq(params.tune_freq_hz) {
+                    if dab_rx.is_some() {
+                        dab_rx = None;
+                        dab_iq_buf.clear();
+                    }
+                    dab_search_started = None;
+                    dab_cooldown_until = None;
+                    dab_slow_blocks = 0;
+                    dab_last_key = None;
+                    emit_dab_idle_meter(fast_block_dbfs(&block.samples), &mut dab_meter_div);
                     continue;
                 }
+
                 let (ch_label, raw_ch_freq) = lookup_dab_channel(params.tune_freq_hz)
                     .map(|(c, f)| (c.to_string(), f))
                     .unwrap_or_else(|| {
@@ -2601,6 +2700,30 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     block.center_freq_hz
                 };
 
+                let cur_key = (block.center_freq_hz, ch_freq, block.sample_rate);
+                if dab_last_key != Some(cur_key) {
+                    // Frequency or sample rate changed: immediately cancel any cooldown and acquire fresh!
+                    dab_last_key = Some(cur_key);
+                    dab_cooldown_until = None;
+                    dab_search_started = Some(Instant::now());
+                    dab_slow_blocks = 0;
+                    if dab_rx.as_ref().map(|(_, ch, _, _, _)| *ch) != Some(ch_freq) {
+                        dsp_rx_state.write().dab_sid = None;
+                    }
+                    dab_rx = None;
+                }
+
+                // Duty-cycled cooldown watchdog when unlocked on an empty/wrong channel (caps CPU < 25%)
+                if let Some(until) = dab_cooldown_until {
+                    if Instant::now() < until {
+                        emit_dab_idle_meter(fast_block_dbfs(&block.samples), &mut dab_meter_div);
+                        continue;
+                    }
+                    dab_cooldown_until = None;
+                    dab_search_started = Some(Instant::now());
+                    dab_slow_blocks = 0;
+                }
+
                 let need_new = match &dab_rx {
                     Some((cf, ch, sr, _, _)) => {
                         *cf != block.center_freq_hz || *ch != ch_freq || *sr != block.sample_rate
@@ -2608,10 +2731,6 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     None => true,
                 };
                 if need_new {
-                    let prev_ch = dab_rx.as_ref().map(|(_, ch, _, _, _)| *ch);
-                    if prev_ch.is_some() && prev_ch != Some(ch_freq) {
-                        dsp_rx_state.write().dab_sid = None;
-                    }
                     match dabradio::DabReceiver::new(
                         block.sample_rate,
                         block.center_freq_hz as f64,
@@ -2622,6 +2741,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                 r.select_service(Some(sid));
                             }
                             *dsp_store.active_dab_channel.write() = Some(ch_label.clone());
+                            dab_search_started.get_or_insert_with(Instant::now);
                             dab_rx = Some((
                                 block.center_freq_hz,
                                 ch_freq,
@@ -2633,11 +2753,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         Err(e) => {
                             debug!("DABReceiver init error: {}", e);
                             dab_rx = None;
+                            emit_dab_idle_meter(fast_block_dbfs(&block.samples), &mut dab_meter_div);
                             continue;
                         }
                     }
                 }
 
+                let mut trigger_cooldown = false;
                 if let Some((_, ch_hz, _, ref ch_name, ref mut dab)) = dab_rx {
                     let wanted_sid = dsp_rx_state.read().dab_sid;
                     if wanted_sid.is_some() && wanted_sid != dab.selected_service() {
@@ -2654,7 +2776,24 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         ));
                     }
 
+                    let t_dab = Instant::now();
                     let dab_out = dab.process(&dab_iq_buf);
+                    let dab_elapsed = t_dab.elapsed();
+
+                    if dab.has_sync() {
+                        dab_search_started = None;
+                        dab_slow_blocks = 0;
+                    } else {
+                        if dab_elapsed > Duration::from_millis(55) {
+                            dab_slow_blocks += 1;
+                        }
+                        let search_expired = dab_search_started
+                            .map(|t| t.elapsed() > Duration::from_millis(1600))
+                            .unwrap_or(false);
+                        if dab_slow_blocks >= 4 || search_expired {
+                            trigger_cooldown = true;
+                        }
+                    }
 
                     if dab_out.ensemble_changed {
                         if dab.selected_service().is_none() {
@@ -2800,11 +2939,23 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         let _ = dsp_audio_tx.try_send(Message::Binary(frame.into()));
                     }
                 }
+                if trigger_cooldown {
+                    // Reset dabradio internal buffer & rest briefly so empty/wrong frequencies NEVER spin CPU!
+                    dab_rx = None;
+                    dab_iq_buf.clear();
+                    dab_search_started = None;
+                    dab_slow_blocks = 0;
+                    dab_cooldown_until = Some(Instant::now() + Duration::from_millis(700));
+                }
                 continue;
-            } else if dab_rx.is_some() {
+            } else if dab_rx.is_some() || dab_last_key.is_some() {
                 dab_rx = None;
                 dab_iq_buf.clear();
                 dab_iq_buf.shrink_to_fit();
+                dab_search_started = None;
+                dab_cooldown_until = None;
+                dab_slow_blocks = 0;
+                dab_last_key = None;
             }
             let req_rate = Demodulator::required_ddc_rate(params.mode);
             ddc.set_target_rate(req_rate, params.low_cut_hz, params.high_cut_hz);
@@ -3487,6 +3638,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         }
     }
 
+    dsp_stop.store(true, Ordering::Relaxed);
     wf_task.abort();
     hw_task.abort();
     dsp_task.abort();

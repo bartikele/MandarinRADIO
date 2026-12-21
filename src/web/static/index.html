@@ -448,7 +448,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.17 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.18 - by Mandarin<sup>&copy;</sup> 2026</span>
       </div>
     </footer>
   </div>
@@ -648,6 +648,9 @@
           <div class="wf-hint desktop-only">Kliknij = strój • Przeciągnij = przesuń • Krawędź ramki = szerokość kanału • Kółko = strój • Shift+Kółko = zoom</div>
         </div>
       </section>
+
+      <!-- LOCAL-ONLY NORMAL-MODE IPTV STAGE (Replaces waterfall & frequency display without affecting other users) -->
+      <section id="normal-iptv-stage" class="normal-iptv-stage hidden" aria-label="Telewizja internetowa IPTV"></section>
 
       <!-- DEDICATED MOBILE PLAYER & USER CHANNEL GROUPS (Visible ONLY on phones <= 820px!) -->
       <section class="mobile-only mobile-player-card" id="mobile-player-card">
@@ -932,6 +935,7 @@
               </div>
 
               <!-- Dedicated Built-in Internet TV (IPTV / HLS / M3U) Player & Public Stream Browser -->
+              <div id="adv-iptv-anchor">
               <div id="adv-iptv-box" class="adv-iptv-box hidden">
                 <div class="adv-box-head">
                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -940,8 +944,10 @@
                     <span class="pill tnum" id="iptv-status-pill">Gotowy</span>
                   </div>
                   <div class="adv-box-actions">
+                    <button id="btn-iptv-decoder-mode" type="button" class="btn btn-sm btn-primary" title="Otwórz pełnoekranowy Tryb Dekodera TV z EPG i przełączaniem kanałów pilotem / klawiaturą"><svg class="ico"><use href="#i-radio"/></svg> Tryb Dekodera TV</button>
                     <button id="btn-iptv-stop" type="button" class="btn btn-sm">Zatrzymaj</button>
                     <button id="btn-iptv-fs" type="button" class="btn btn-sm">Pełny ekran</button>
+                    <button id="btn-iptv-exit-normal" type="button" class="btn btn-sm hidden" title="Wróć do odbiornika radiowego i wodospadu">Wróć do Radia</button>
                   </div>
                 </div>
 
@@ -1031,6 +1037,7 @@
                 </div>
 
                 <div id="iptv-channels-grid" class="adv-iptv-grid"></div>
+              </div>
               </div>
 
               <!-- Dynamic Per-Function Parameter Configurator -->
@@ -1999,7 +2006,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.17</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.18</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -2415,7 +2422,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.17</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.18</div>
           </div>
         </aside>
       </div>
@@ -2818,6 +2825,115 @@
       </div>
     </div>
 
+    <!-- FULL-SCREEN IPTV SET-TOP-BOX DECODER MODE (Inspired by dekode app: Sliding OSD + Live EPG Guide + Zapper) -->
+    <div id="iptv-decoder-screen" class="dec-tv-screen hidden" role="dialog" aria-modal="true" aria-label="Tryb Dekodera TV IPTV">
+      <div class="dec-video-wrap">
+        <video id="dec-video" autoplay playsinline></video>
+      </div>
+
+      <!-- Loading Spinner Overlay -->
+      <div id="dec-loader" class="dec-loader hidden">
+        <div class="dec-spinner"></div>
+        <div id="dec-loader-status" class="dec-loader-status">Wczytywanie strumienia…</div>
+        <div id="dec-loader-channel" class="dec-loader-ch"></div>
+      </div>
+
+      <!-- Floating Direct Channel Number Entry OSD (keys 0-9) -->
+      <div id="dec-num-osd" class="dec-num-osd hidden tnum">0</div>
+
+      <!-- Floating Volume OSD -->
+      <div id="dec-vol-osd" class="dec-vol-osd hidden">
+        <span id="dec-vol-lbl">Głośność 100%</span>
+        <div class="dec-vol-bar"><div id="dec-vol-fill" class="dec-vol-fill"></div></div>
+      </div>
+
+      <!-- Top Sliding OSD (Brand + 4K/HD Badge + Quick Controls + Clock & Date) -->
+      <div class="dec-osd-top" id="dec-osd-top">
+        <div class="dec-osd-top-left">
+          <div class="dec-osd-brand">
+            <img src="/logo.png" alt="" class="dec-osd-brand-logo" />
+            <span><strong>Mandarin</strong> TV</span>
+            <span id="dec-osd-res-badge" class="dec-res-badge hidden">HD</span>
+          </div>
+          <div class="dec-osd-quick-btns">
+            <button id="btn-dec-epg" type="button" class="dec-osd-btn" title="Otwórz Przewodnik EPG i Listę Kanałów (E)">EPG / Kanały <kbd>E</kbd></button>
+            <button id="btn-dec-ch-prev" type="button" class="dec-osd-btn" title="Poprzedni kanał (Strzałka w górę)">CH −</button>
+            <button id="btn-dec-ch-next" type="button" class="dec-osd-btn" title="Następny kanał (Strzałka w dół)">CH +</button>
+            <button id="btn-dec-mute" type="button" class="dec-osd-btn" title="Wycisz / Odcisz (M)">Dźwięk</button>
+            <button id="btn-dec-fs" type="button" class="dec-osd-btn" title="Pełny ekran (F)">Pełny ekran</button>
+            <button id="btn-dec-exit" type="button" class="dec-osd-btn dec-osd-btn-exit" title="Wyjdź z Trybu Dekodera (Esc)">✕ Wyjdź</button>
+          </div>
+        </div>
+        <div class="dec-osd-clock-box">
+          <div class="dec-osd-clock tnum" id="dec-osd-clock">--:--</div>
+          <div class="dec-osd-date" id="dec-osd-date">—</div>
+        </div>
+      </div>
+
+      <!-- Bottom Sliding OSD (Station Logo + Channel Name + EPG Progress Timeline + NOW/NEXT + Resolution/FPS) -->
+      <div class="dec-osd-bottom" id="dec-osd-bottom">
+        <div class="dec-osd-st-logo" id="dec-osd-st-logo">
+          <img id="dec-osd-st-logo-img" src="" alt="" />
+          <span id="dec-osd-st-logo-fb" class="dec-osd-logo-fb hidden">TV</span>
+        </div>
+        <div class="dec-osd-st-name" id="dec-osd-st-name">Wybierz kanał…</div>
+
+        <div class="dec-osd-timeline-row">
+          <div class="dec-osd-time tnum" id="dec-osd-elapsed">00:00</div>
+          <div class="dec-osd-timeline-bar">
+            <div class="dec-osd-timeline-fill" id="dec-osd-progress"></div>
+          </div>
+          <div class="dec-osd-time tnum" id="dec-osd-duration">00:00</div>
+        </div>
+
+        <div class="dec-osd-prog-row">
+          <span class="dec-osd-prog-title" id="dec-osd-prog-title">Program na żywo</span>
+          <span class="dec-osd-prog-type" id="dec-osd-prog-type"></span>
+        </div>
+        <div class="dec-osd-next-row" id="dec-osd-next-row"></div>
+        <div class="dec-osd-tech tnum" id="dec-osd-tech">Rozdzielczość: --×-- • FPS: -- • Sterowanie: ↑/↓ kanały, 0-9 numer, E przewodnik EPG, Esc wyjście</div>
+      </div>
+
+      <!-- Slide-Out EPG Program Guide & Channel List Drawer (Key E / G) -->
+      <div id="dec-epg-drawer" class="dec-epg-drawer hidden">
+        <div class="dec-epg-head">
+          <div class="dec-epg-head-left">
+            <strong>Przewodnik TV (EPG) i Lista Kanałów</strong>
+            <span id="dec-epg-source-pill" class="pill tnum">EPG</span>
+          </div>
+          <div class="dec-epg-cats" id="dec-epg-cats">
+            <button type="button" class="btn btn-sm active" data-dec-cat="pl">Polska (PL)</button>
+            <button type="button" class="btn btn-sm" data-dec-cat="admin">Własne</button>
+            <button type="button" class="btn btn-sm" data-dec-cat="news">Wiadomości</button>
+            <button type="button" class="btn btn-sm" data-dec-cat="science">Nauka</button>
+            <button type="button" class="btn btn-sm" data-dec-cat="weather">Pogoda</button>
+            <button type="button" class="btn btn-sm" data-dec-cat="documentary">Dokument</button>
+            <button type="button" class="btn btn-sm" data-dec-cat="music">Muzyka</button>
+            <button type="button" class="btn btn-sm" data-dec-cat="sports">Sport</button>
+          </div>
+          <button id="btn-dec-epg-close" type="button" class="oobe-icon-close" title="Zamknij EPG (E / Esc)"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+
+        <div class="dec-epg-search">
+          <input id="dec-epg-search-input" type="text" placeholder="Szukaj kanału w dekoderze (wpisz nazwę lub numer)..." />
+          <span id="dec-epg-count" class="pill tnum">0 kanałów</span>
+        </div>
+
+        <div class="dec-epg-body">
+          <div id="dec-epg-channels" class="dec-epg-channels"></div>
+          <div class="dec-epg-schedule">
+            <div class="dec-epg-sch-head">
+              <strong id="dec-epg-sch-title">Program TV</strong>
+              <button id="btn-dec-epg-watch" type="button" class="btn btn-sm btn-primary hidden">Oglądaj ten kanał</button>
+            </div>
+            <div id="dec-epg-sch-list" class="dec-epg-sch-list">
+              <div class="mode-desc">Wybierz kanał po lewej, aby zobaczyć aktualny i nadchodzący program TV (EPG).</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- FULL-SCREEN MINIMALIST BLURRED SYSTEM UPDATE OVERLAY -->
     <div id="sys-update-modal" class="sys-upd-screen hidden" role="dialog" aria-modal="true" aria-labelledby="sys-upd-stage-title">
       <div class="sys-upd-center">
@@ -2841,7 +2957,7 @@
       <footer class="rs-footer-bar sys-upd-footer">
         <div class="rs-footer-brand">
           <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.17 - by Mandarin<sup>&copy;</sup> 2026</span>
+          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.18 - by Mandarin<sup>&copy;</sup> 2026</span>
         </div>
       </footer>
     </div>

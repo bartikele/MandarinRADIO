@@ -916,7 +916,7 @@ pub async fn scan_dab_band(
     let tx = hw_cmd_tx.read().clone();
 
     if orig_rate != 2_048_000 {
-        let _ = tx.send(HardwareCommand::SetSampleRate(2_400_000)).await;
+        let _ = tx.send(HardwareCommand::SetSampleRate(2_048_000)).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
@@ -1095,130 +1095,226 @@ pub fn build_ensemble_from_dabradio(
     }
 }
 
+/// Returns true if `freq_hz` lies inside DAB Band III (174–240 MHz) or L-Band (1452–1492 MHz).
+pub fn is_valid_dab_freq(freq_hz: u64) -> bool {
+    (174_000_000..=240_000_000).contains(&freq_hz)
+        || (1_452_000_000..=1_492_000_000).contains(&freq_hz)
+}
+
+static DAB_PROBE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct DabProbeGuard;
+impl Drop for DabProbeGuard {
+    fn drop(&mut self) {
+        DAB_PROBE_BUSY.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// Probes a tuned DAB+ frequency using the built-in native Rust `dabradio` decoder
-/// to extract real ensemble name, full DAB+ station list, bitrates, codecs, and MOT icons!
+/// on a dedicated blocking OS thread (NEVER stalls Tokio's async I/O runtime!)
+/// with an automatic CPU-budget watchdog for empty/wrong frequencies.
 pub async fn probe_dab_ensemble_metadata(
     channel: &str,
     freq_hz: u64,
     iq_tx: broadcast::Sender<IqBlock>,
     store: Arc<BroadcastStore>,
 ) -> DabEnsemble {
-    *store.active_dab_channel.write() = Some(channel.to_string());
-
-    let mut iq_rx = iq_tx.subscribe();
-    let lut = &*IQ_LUT;
-    let mut rx_opt: Option<dabradio::DabReceiver> = None;
-    let mut iq_buf: Vec<Complex32> = Vec::with_capacity(131_072);
-
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(3800);
-    let mut flushed = 0usize;
-
-    while tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_millis(250), iq_rx.recv()).await {
-            Ok(Ok(block)) => {
-                if (block.center_freq_hz as i64 - freq_hz as i64).abs() > 400_000 {
-                    continue;
-                }
-                if flushed < 6 {
-                    flushed += 1;
-                    continue;
-                }
-                if block.sample_rate < 1_600_000 {
-                    continue;
-                }
-
-                let dab = match rx_opt.as_mut() {
-                    Some(d) => d,
-                    None => match dabradio::DabReceiver::new(
-                        block.sample_rate,
-                        block.center_freq_hz as f64,
-                        freq_hz as f64,
-                    ) {
-                        Ok(d) => {
-                            rx_opt = Some(d);
-                            rx_opt.as_mut().unwrap()
-                        }
-                        Err(e) => {
-                            warn!("Native DAB+ init error on {}: {}", channel, e);
-                            break;
-                        }
-                    },
-                };
-
-                let n = block.samples.len() / 2;
-                iq_buf.clear();
-                iq_buf.reserve(n);
-                for pair in block.samples.chunks_exact(2) {
-                    iq_buf.push(Complex32::new(lut[pair[0] as usize], lut[pair[1] as usize]));
-                }
-
-                let out = dab.process(&iq_buf);
-
-                // Auto-select first service during probe so we can even catch early DLS/MOT
-                if dab.selected_service().is_none() {
-                    if let Some(first) = dab.ensemble().services.iter().find(|s| s.coding.is_some()) {
-                        dab.select_service(Some(first.sid));
-                    }
-                }
-                for slide in out.slides {
-                    if let Some(sid) = dab.playing_service() {
-                        let sid_str = format!("0x{:04X}", sid);
-                        store
-                            .dab_icons
-                            .write()
-                            .insert(sid_str, (slide.content_type, slide.data));
-                    }
-                }
-
-                // Stop early once FIC has fully populated the ensemble label & service list
-                let ens = dab.ensemble();
-                let audio_svcs = ens.services.iter().filter(|s| s.coding.is_some()).count();
-                if ens.label.is_some() && audio_svcs > 0 && dab.frames() >= 18 {
-                    break;
-                }
-            }
-            Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
-            _ => break,
-        }
-    }
-
-    let ens = if let Some(dab) = rx_opt.as_ref() {
-        let mut built = build_ensemble_from_dabradio(channel, freq_hz, dab, &store);
-        if built.services.is_empty() {
-            built.status_note = format!(
-                "Nie wykryto ramki FIC DAB+ na kanale {} (przetworzono {} ramek OFDM — słaby sygnał lub brak emisji DAB+).",
-                channel,
-                dab.frames()
-            );
-        }
-        info!(
-            "Native DAB+ probe on {} ({:.3} MHz): ensemble='{}', {} services ({} frames)",
-            channel,
-            freq_hz as f64 / 1e6,
-            built.ensemble_name,
-            built.services.len(),
-            dab.frames()
-        );
-        built
-    } else {
-        let prev_snr = store
-            .dab_ensembles
-            .read()
-            .get(channel)
-            .map(|e| (e.snr_db, e.power_db))
-            .unwrap_or((0.0, 0.0));
-        DabEnsemble {
+    if !is_valid_dab_freq(freq_hz) {
+        return DabEnsemble {
             channel: channel.to_string(),
             freq_hz,
-            snr_db: prev_snr.0,
-            power_db: prev_snr.1,
+            snr_db: 0.0,
+            power_db: -120.0,
+            ensemble_name: format!("Poza pasmem DAB+ ({:.3} MHz)", freq_hz as f64 / 1e6),
+            welle_cli_available: true,
+            services: vec![],
+            active_sid: None,
+            status_note: "Częstotliwość poza pasmem DAB+ (Pasmo III: 174–240 MHz, L-Band: 1452–1492 MHz). Wybierz kanał DAB+ z listy.".to_string(),
+        };
+    }
+
+    if DAB_PROBE_BUSY
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Relaxed,
+        )
+        .is_err()
+    {
+        if let Some(cached) = store.dab_ensembles.read().get(channel).cloned() {
+            return cached;
+        }
+        return DabEnsemble {
+            channel: channel.to_string(),
+            freq_hz,
+            snr_db: 0.0,
+            power_db: -120.0,
             ensemble_name: format!("Multipleks DAB+ {}", channel),
             welle_cli_available: true,
             services: vec![],
             active_sid: None,
-            status_note: "Nie zebrano wystarczającej liczby próbek IQ (upewnij się, że RTL-SDR działa z 2.048 MSPS).".to_string(),
+            status_note: "Synchronizacja DAB+ już trwa w tle…".to_string(),
+        };
+    }
+    let _guard = DabProbeGuard;
+
+    *store.active_dab_channel.write() = Some(channel.to_string());
+    let ch_owned = channel.to_string();
+    let store_bg = store.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        let rt = tokio::runtime::Handle::current();
+        let mut iq_rx = iq_tx.subscribe();
+        let lut = &*IQ_LUT;
+        let mut rx_opt: Option<dabradio::DabReceiver> = None;
+        let mut iq_buf: Vec<Complex32> = Vec::with_capacity(65_536);
+
+        let deadline = std::time::Instant::now() + Duration::from_millis(2400);
+        let mut flushed = 0usize;
+        let mut slow_blocks = 0u32;
+
+        while std::time::Instant::now() < deadline {
+            let block_res = rt.block_on(tokio::time::timeout(
+                Duration::from_millis(200),
+                iq_rx.recv(),
+            ));
+            let mut block = match block_res {
+                Ok(Ok(b)) => b,
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                _ => break,
+            };
+
+            // Never fall behind real-time while probing
+            while iq_rx.len() > 2 {
+                match iq_rx.try_recv() {
+                    Ok(newer) => block = newer,
+                    Err(_) => break,
+                }
+            }
+
+            if (block.center_freq_hz as i64 - freq_hz as i64).abs() > 400_000 {
+                continue;
+            }
+            if flushed < 4 {
+                flushed += 1;
+                continue;
+            }
+            if block.sample_rate < 1_600_000 {
+                continue;
+            }
+
+            let dab = match rx_opt.as_mut() {
+                Some(d) => d,
+                None => match dabradio::DabReceiver::new(
+                    block.sample_rate,
+                    block.center_freq_hz as f64,
+                    freq_hz as f64,
+                ) {
+                    Ok(d) => {
+                        rx_opt = Some(d);
+                        rx_opt.as_mut().unwrap()
+                    }
+                    Err(e) => {
+                        warn!("Native DAB+ init error on {}: {}", ch_owned, e);
+                        break;
+                    }
+                },
+            };
+
+            let n = block.samples.len() / 2;
+            iq_buf.clear();
+            iq_buf.reserve(n);
+            for pair in block.samples.chunks_exact(2) {
+                iq_buf.push(Complex32::new(lut[pair[0] as usize], lut[pair[1] as usize]));
+            }
+
+            let t0 = std::time::Instant::now();
+            let out = dab.process(&iq_buf);
+            let elapsed = t0.elapsed();
+
+            if !dab.has_sync() && elapsed > Duration::from_millis(60) {
+                slow_blocks += 1;
+                if slow_blocks >= 4 {
+                    break;
+                }
+            } else if dab.has_sync() {
+                slow_blocks = 0;
+            }
+
+            if dab.selected_service().is_none() {
+                if let Some(first) = dab.ensemble().services.iter().find(|s| s.coding.is_some()) {
+                    dab.select_service(Some(first.sid));
+                }
+            }
+            for slide in out.slides {
+                if let Some(sid) = dab.playing_service() {
+                    let sid_str = format!("0x{:04X}", sid);
+                    store_bg
+                        .dab_icons
+                        .write()
+                        .insert(sid_str, (slide.content_type, slide.data));
+                }
+            }
+
+            let ens = dab.ensemble();
+            let audio_svcs = ens.services.iter().filter(|s| s.coding.is_some()).count();
+            if ens.label.is_some() && audio_svcs > 0 && dab.frames() >= 14 {
+                break;
+            }
         }
-    };
+
+        if let Some(dab) = rx_opt.as_ref() {
+            let mut built = build_ensemble_from_dabradio(&ch_owned, freq_hz, dab, &store_bg);
+            if built.services.is_empty() {
+                built.status_note = format!(
+                    "Brak sygnału DAB+ na kanale {} (przetworzono {} ramek OFDM — pusta częstotliwość lub słaby sygnał).",
+                    ch_owned,
+                    dab.frames()
+                );
+            }
+            info!(
+                "Native DAB+ probe on {} ({:.3} MHz): ensemble='{}', {} services ({} frames)",
+                ch_owned,
+                freq_hz as f64 / 1e6,
+                built.ensemble_name,
+                built.services.len(),
+                dab.frames()
+            );
+            built
+        } else {
+            let prev_snr = store_bg
+                .dab_ensembles
+                .read()
+                .get(&ch_owned)
+                .map(|e| (e.snr_db, e.power_db))
+                .unwrap_or((0.0, 0.0));
+            DabEnsemble {
+                channel: ch_owned.clone(),
+                freq_hz,
+                snr_db: prev_snr.0,
+                power_db: prev_snr.1,
+                ensemble_name: format!("Multipleks DAB+ {}", ch_owned),
+                welle_cli_available: true,
+                services: vec![],
+                active_sid: None,
+                status_note: "Nie zebrano wystarczającej liczby próbek IQ (upewnij się, że RTL-SDR działa z 2.048 MSPS).".to_string(),
+            }
+        }
+    })
+    .await;
+
+    let ens = res.unwrap_or_else(|_| DabEnsemble {
+        channel: channel.to_string(),
+        freq_hz,
+        snr_db: 0.0,
+        power_db: -120.0,
+        ensemble_name: format!("Multipleks DAB+ {}", channel),
+        welle_cli_available: true,
+        services: vec![],
+        active_sid: None,
+        status_note: "Przerwano sondowanie DAB+.".to_string(),
+    });
 
     store.dab_ensembles.write().insert(channel.to_string(), ens.clone());
     store.save_dab_ensembles();
