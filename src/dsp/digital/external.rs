@@ -16,6 +16,7 @@ use rustfft::num_complex::Complex32;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -91,10 +92,290 @@ pub fn probe_all_decoders() -> Vec<DecoderStatus> {
         .collect()
 }
 
+struct WavBatchCapture {
+    mode: DemodMode,
+    bin_path: PathBuf,
+    /// UTC slot period in seconds (120s for WSPR, 15s for JT9/FT8)
+    period_secs: u64,
+    /// Target capture duration inside each slot (114s for WSPR, 13.5s for JT9)
+    capture_samples_12k: usize,
+    active_slot_id: Option<u64>,
+    slot_start_unix: u64,
+    pcm_12k: Vec<i16>,
+    decim_acc: i32,
+    decim_cnt: usize,
+    msg_tx: mpsc::Sender<DigitalMessage>,
+}
+
+impl WavBatchCapture {
+    fn new(mode: DemodMode, bin_path: PathBuf, msg_tx: mpsc::Sender<DigitalMessage>) -> Self {
+        let (period_secs, capture_samples_12k) = match mode {
+            DemodMode::Wspr => (120, 114 * 12_000),
+            _ => (15, 13_800 * 12), // 13.8s @ 12 kHz for jt9
+        };
+        Self {
+            mode,
+            bin_path,
+            period_secs,
+            capture_samples_12k,
+            active_slot_id: None,
+            slot_start_unix: 0,
+            pcm_12k: Vec::with_capacity(capture_samples_12k.min(1_400_000)),
+            decim_acc: 0,
+            decim_cnt: 0,
+            msg_tx,
+        }
+    }
+
+    fn feed_48k(&mut self, pcm_48k: &[i16], tune_freq_hz: u64) {
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let slot_id = now_s / self.period_secs;
+        let sec_in_slot = now_s % self.period_secs;
+
+        // If we crossed into a new UTC slot and have enough captured audio, decode the previous slot!
+        if let Some(prev_slot) = self.active_slot_id {
+            if slot_id != prev_slot {
+                let min_samples = (self.capture_samples_12k / 2).max(12_000 * 8);
+                if self.pcm_12k.len() >= min_samples {
+                    self.flush_and_decode(tune_freq_hz);
+                } else {
+                    self.pcm_12k.clear();
+                }
+                self.active_slot_id = Some(slot_id);
+                self.slot_start_unix = slot_id * self.period_secs;
+                self.decim_acc = 0;
+                self.decim_cnt = 0;
+            }
+        } else {
+            // Wait near start of cycle or start capturing immediately if early enough in slot
+            if sec_in_slot <= self.period_secs / 3 {
+                self.active_slot_id = Some(slot_id);
+                self.slot_start_unix = slot_id * self.period_secs;
+                self.pcm_12k.clear();
+                self.decim_acc = 0;
+                self.decim_cnt = 0;
+            } else {
+                // Still wait for next clean UTC cycle boundary so wsprd receives a synchronized window
+                return;
+            }
+        }
+
+        // 4:1 box-filter decimation 48 kHz -> 12 kHz mono PCM (exact rate required by wsprd & jt9)
+        for &s in pcm_48k {
+            self.decim_acc += s as i32;
+            self.decim_cnt += 1;
+            if self.decim_cnt == 4 {
+                if self.pcm_12k.len() < self.capture_samples_12k {
+                    self.pcm_12k.push((self.decim_acc / 4) as i16);
+                }
+                self.decim_acc = 0;
+                self.decim_cnt = 0;
+            }
+        }
+
+        // Trigger decode as soon as the capture window (e.g. 114 s for WSPR) completes
+        if self.pcm_12k.len() >= self.capture_samples_12k {
+            self.flush_and_decode(tune_freq_hz);
+            // Wait for next UTC cycle before capturing again
+            self.active_slot_id = Some(slot_id);
+        }
+    }
+
+    fn flush_and_decode(&mut self, tune_freq_hz: u64) {
+        if self.pcm_12k.is_empty() {
+            return;
+        }
+        let samples = std::mem::take(&mut self.pcm_12k);
+        let bin_path = self.bin_path.clone();
+        let mode = self.mode;
+        let slot_unix = self.slot_start_unix;
+        let msg_tx = self.msg_tx.clone();
+
+        tokio::spawn(async move {
+            let work_dir = std::env::temp_dir().join(format!(
+                "mandarinsdr_{}_{}",
+                if mode == DemodMode::Wspr { "wspr" } else { "jt9" },
+                std::process::id()
+            ));
+            let fname = format_yymmdd_hhmm_wav(slot_unix);
+            let wav_path = work_dir.join(&fname);
+            let wav_path_w = wav_path.clone();
+            let work_dir_w = work_dir.clone();
+            let write_res = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                std::fs::create_dir_all(&work_dir_w)?;
+                let wav_bytes = encode_wav_12k_mono_i16(&samples);
+                std::fs::write(&wav_path_w, &wav_bytes)
+            })
+            .await;
+            if !matches!(write_res, Ok(Ok(()))) {
+                warn!("Failed to write temporary WAV for {}", bin_path.display());
+                return;
+            }
+
+            let mut cmd = Command::new(&bin_path);
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+            if mode == DemodMode::Wspr {
+                let dial_mhz = format!("{:.6}", (tune_freq_hz as f64) / 1_000_000.0);
+                cmd.arg("-w")
+                    .arg("-f")
+                    .arg(dial_mhz)
+                    .arg("-a")
+                    .arg(&work_dir)
+                    .arg(&wav_path);
+            } else {
+                cmd.arg("--ft8").arg("-p").arg("15").arg(&wav_path);
+            }
+
+            let out_res = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                cmd.output(),
+            )
+            .await;
+
+            let wav_path_del = wav_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = std::fs::remove_file(&wav_path_del);
+            })
+            .await;
+
+            match out_res {
+                Ok(Ok(output)) => {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    let mut decoded_any = false;
+                    for line in stdout.lines() {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() || trimmed.starts_with('<') {
+                            continue;
+                        }
+                        if mode == DemodMode::Wspr {
+                            if let Some(msg) = parse_wsprd_output_line(trimmed) {
+                                decoded_any = true;
+                                let _ = msg_tx.try_send(msg);
+                            }
+                        } else {
+                            decoded_any = true;
+                            let _ = msg_tx.try_send(DigitalMessage::decode(
+                                mode.spec().label,
+                                trimmed,
+                            ));
+                        }
+                    }
+                    if !decoded_any && !output.status.success() {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        let err_line = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+                        if !err_line.is_empty() {
+                            let _ = msg_tx.try_send(DigitalMessage::status(
+                                mode.spec().label,
+                                format!("Dekoder {}: {}", bin_path.display(), err_line.trim()),
+                            ));
+                        }
+                    }
+                }
+                Ok(Err(e)) => {
+                    warn!("Batch decoder {} failed: {}", bin_path.display(), e);
+                }
+                Err(_) => {
+                    debug!("Batch decoder {} timed out", bin_path.display());
+                }
+            }
+        });
+    }
+}
+
+/// Formats Unix seconds as `YYMMDD_HHMM.wav` (exact UTC filename expected by `wsprd` / `jt9`).
+pub fn format_yymmdd_hhmm_wav(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let rem = unix_secs % 86_400;
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{:02}{:02}{:02}_{:02}{:02}.wav",
+        (y.rem_euclid(100)) as u32,
+        m,
+        d,
+        hh,
+        mm
+    )
+}
+
+/// Howard Hinnant days-since-1970-01-01 to civil `(year, month, day)`.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y, m as u32, d as u32)
+}
+
+/// Encodes 12,000 Hz 16-bit mono signed PCM samples into a valid RIFF/WAVE `.wav` buffer.
+pub fn encode_wav_12k_mono_i16(samples: &[i16]) -> Vec<u8> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let sample_rate = 12_000u32;
+    let byte_rate = sample_rate * 2;
+    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes()); // PCM fmt chunk size
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+/// Parses a `wsprd` stdout decode line:
+/// `HHMM SNR DT FREQ_MHZ DRIFT CALLSIGN GRID POWER_DBM`
+pub fn parse_wsprd_output_line(line: &str) -> Option<DigitalMessage> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    if parts.len() < 8 {
+        return None;
+    }
+    let utc = parts[0];
+    let snr: f32 = parts[1].parse().ok()?;
+    let dt = parts[2];
+    let freq_mhz = parts[3];
+    let drift = parts[4];
+    let call = parts[5].trim_matches(|c| c == '<' || c == '>');
+    let grid = parts[6];
+    let pwr_dbm = parts[7];
+    let text = format!(
+        "{} UTC | {} ({}) | {} MHz | SNR {:+.0} dB | DT {}s | Drift {} | {} dBm",
+        utc, call, grid, freq_mhz, snr, dt, drift, pwr_dbm
+    );
+    Some(DigitalMessage::with_meta(
+        "WSPR",
+        Some(call.to_string()),
+        Some(grid.to_string()),
+        text,
+        Some(snr),
+    ))
+}
+
 pub struct ExternalDecoderBridge {
     in_tx: Option<mpsc::Sender<Vec<u8>>>,
     out_audio_rx: Option<mpsc::Receiver<Vec<i16>>>,
     out_msg_rx: Option<mpsc::Receiver<DigitalMessage>>,
+    wav_batch: Option<WavBatchCapture>,
     active_tool: Option<String>,
     expects_iq: bool,
 }
@@ -105,6 +386,7 @@ impl ExternalDecoderBridge {
             in_tx: None,
             out_audio_rx: None,
             out_msg_rx: None,
+            wav_batch: None,
             active_tool: None,
             expects_iq: false,
         }
@@ -114,6 +396,7 @@ impl ExternalDecoderBridge {
         self.in_tx = None;
         self.out_audio_rx = None;
         self.out_msg_rx = None;
+        self.wav_batch = None;
         self.active_tool = None;
     }
 
@@ -122,6 +405,25 @@ impl ExternalDecoderBridge {
         let Some(bin_path) = find_binary(tool) else {
             return false;
         };
+
+        // File-based UTC batch decoders (`wsprd`, `jt9`) require `.wav` files at 12 kHz mono — NEVER pass `-` on stdin!
+        if matches!(mode, DemodMode::Wspr | DemodMode::Dig) || tool == "wsprd" || tool == "jt9" {
+            let (msg_tx, msg_rx) = mpsc::channel::<DigitalMessage>(64);
+            let cycle_txt = if mode == DemodMode::Wspr {
+                "cykle UTC 2 min (12 kHz WAV → wsprd)"
+            } else {
+                "cykle UTC 15 s (12 kHz WAV → jt9)"
+            };
+            let _ = msg_tx.try_send(DigitalMessage::status(
+                mode.spec().label,
+                format!("Dekoder '{}' gotowy — buforowanie audio ({}).", tool, cycle_txt),
+            ));
+            self.wav_batch = Some(WavBatchCapture::new(mode, bin_path, msg_tx));
+            self.out_msg_rx = Some(msg_rx);
+            self.active_tool = Some(tool.to_string());
+            self.expects_iq = false;
+            return true;
+        }
 
         let (args, expects_iq, outputs_pcm): (Vec<&str>, bool, bool) = match mode {
             DemodMode::FreeDv => (vec!["700D", "-", "-"], false, true),
@@ -231,8 +533,12 @@ impl ExternalDecoderBridge {
         &mut self,
         pcm_in: &[i16],
         iq_in: &[Complex32],
+        tune_freq_hz: u64,
         msgs_out: &mut Vec<DigitalMessage>,
     ) -> Option<Vec<i16>> {
+        if let Some(batch) = &mut self.wav_batch {
+            batch.feed_48k(pcm_in, tune_freq_hz);
+        }
         if let Some(tx) = &self.in_tx {
             if self.expects_iq {
                 let mut bytes = Vec::with_capacity(iq_in.len() * 8);
@@ -266,5 +572,35 @@ impl ExternalDecoderBridge {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wspr_wav_encoder_filename_and_spot_parser() {
+        let wav = encode_wav_12k_mono_i16(&[0, 1000, -1000, 32767]);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 12_000);
+        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(wav[34..36].try_into().unwrap()), 16);
+        assert_eq!(wav.len(), 44 + 8);
+
+        // 2026-12-22 18:14:00 UTC -> 261222_1814.wav
+        let fname = format_yymmdd_hhmm_wav(1_797_963_240);
+        assert!(fname.ends_with(".wav"));
+        assert_eq!(fname.len(), 15);
+
+        let spot = parse_wsprd_output_line("1814 -21  0.3 14.097045  0 SP9ABC JO90 23")
+            .expect("should parse valid wsprd spot");
+        assert_eq!(spot.protocol, "WSPR");
+        assert_eq!(spot.source.as_deref(), Some("SP9ABC"));
+        assert_eq!(spot.target.as_deref(), Some("JO90"));
+        assert_eq!(spot.snr_db, Some(-21.0));
+        assert!(spot.text.contains("14.097045 MHz"));
+        assert!(spot.text.contains("23 dBm"));
     }
 }

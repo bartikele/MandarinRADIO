@@ -28,7 +28,7 @@ sudo udevadm trigger
 echo ""
 echo "=== Building optimized RustSDR binary for Raspberry Pi 4 (Cortex-A72 + NEON) ==="
 echo "Run inside project root:"
-echo "  RUSTFLAGS='-C target-cpu=cortex-a72' cargo build --release"
+echo "  RUSTFLAGS='-C target-cpu=cortex-a72 -C target-feature=+neon,-aes,-sha2,-crc' cargo build --release"
 echo ""
 echo "Optional extra decoders you can build from source into ./decoders/:"
 echo "  - dsd-fme (DMR/YSF/D-Star/P25/NXDN): https://github.com/lwvmobile/dsd-fme"

@@ -391,7 +391,7 @@ impl DigitalEngine {
         // Feed active external decoder bridge if running
         let ext_audio = self
             .ext_bridge
-            .feed_and_poll(&demod.audio_pcm, baseband_iq, &mut msgs);
+            .feed_and_poll(&demod.audio_pcm, baseband_iq, self.last_freq_hz, &mut msgs);
 
         (msgs, ext_audio.or(native_audio))
     }

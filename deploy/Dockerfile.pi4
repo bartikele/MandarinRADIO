@@ -22,7 +22,8 @@ ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
 ENV CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 ENV CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
 ENV AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
-ENV RUSTFLAGS="-C target-cpu=cortex-a72 -C target-feature=+neon"
+# BCM2711 Cortex-A72 lacks ARMv8 Crypto Extensions (aes/pmull/sha2); disable them to avoid SIGILL on Pi 4B!
+ENV RUSTFLAGS="-C target-cpu=cortex-a72 -C target-feature=+neon,-aes,-sha2,-crc"
 
 RUN cargo build --release --target aarch64-unknown-linux-gnu
 RUN sed -i 's/\r$//' deploy/build-deb.sh && chmod +x deploy/build-deb.sh

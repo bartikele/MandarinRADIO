@@ -73,7 +73,9 @@ jobs:
           CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
           AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
           MP3LAME_SYS_OVERRIDE_HOST: aarch64-linux-gnu
-          RUSTFLAGS: "-C target-cpu=cortex-a72 -C target-feature=+neon"
+          # Raspberry Pi 4B (BCM2711 Cortex-A72) lacks ARMv8 Crypto Extensions (aes/pmull/sha2);
+          # disabling -aes,-sha2 prevents SIGILL (status=4/ILL) in crc32fast/PNG/TLS while keeping full Cortex-A72 + NEON speed!
+          RUSTFLAGS: "-C target-cpu=cortex-a72 -C target-feature=+neon,-aes,-sha2,-crc"
         run: cargo build --release --locked --target aarch64-unknown-linux-gnu
 
       - name: Build Debian .deb package

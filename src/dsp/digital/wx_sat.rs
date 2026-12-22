@@ -292,7 +292,7 @@ impl NoaaAptNativeDecoder {
                 sample_vals.push(row[i]);
             }
         }
-        sample_vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        sample_vals.sort_by(|a, b| a.total_cmp(b));
         let lo = sample_vals[sample_vals.len() / 50];
         let hi = sample_vals[(sample_vals.len() * 49) / 50].max(lo + 1e-4);
         let inv_span = 255.0 / (hi - lo);
