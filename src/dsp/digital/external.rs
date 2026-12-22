@@ -97,9 +97,12 @@ struct WavBatchCapture {
     bin_path: PathBuf,
     /// UTC slot period in seconds (120s for WSPR, 15s for JT9/FT8)
     period_secs: u64,
-    /// Target capture duration inside each slot (114s for WSPR, 13.5s for JT9)
+    /// Target capture duration inside each slot before triggering decode
     capture_samples_12k: usize,
+    /// Exact WAV length expected by the decoder (zero-padded so jt9/wsprd NEVER hit EOF!)
+    wav_exact_samples_12k: usize,
     active_slot_id: Option<u64>,
+    decoded_this_slot: bool,
     slot_start_unix: u64,
     pcm_12k: Vec<i16>,
     decim_acc: i32,
@@ -109,18 +112,20 @@ struct WavBatchCapture {
 
 impl WavBatchCapture {
     fn new(mode: DemodMode, bin_path: PathBuf, msg_tx: mpsc::Sender<DigitalMessage>) -> Self {
-        let (period_secs, capture_samples_12k) = match mode {
-            DemodMode::Wspr => (120, 114 * 12_000),
-            _ => (15, 13_800 * 12), // 13.8s @ 12 kHz for jt9
+        let (period_secs, capture_samples_12k, wav_exact_samples_12k) = match mode {
+            DemodMode::Wspr => (120, 114 * 12_000, 114 * 12_000),
+            _ => (15, 14_400 * 12, 15 * 12_000), // Capture 14.4s, zero-pad to exact 15.0s (180,000 samples) for jt9!
         };
         Self {
             mode,
             bin_path,
             period_secs,
             capture_samples_12k,
+            wav_exact_samples_12k,
             active_slot_id: None,
+            decoded_this_slot: false,
             slot_start_unix: 0,
-            pcm_12k: Vec::with_capacity(capture_samples_12k.min(1_400_000)),
+            pcm_12k: Vec::with_capacity(wav_exact_samples_12k.min(1_400_000)),
             decim_acc: 0,
             decim_cnt: 0,
             msg_tx,
@@ -135,32 +140,38 @@ impl WavBatchCapture {
         let slot_id = now_s / self.period_secs;
         let sec_in_slot = now_s % self.period_secs;
 
-        // If we crossed into a new UTC slot and have enough captured audio, decode the previous slot!
+        // If we crossed into a new UTC slot, flush previous slot if not yet decoded and reset cleanly
         if let Some(prev_slot) = self.active_slot_id {
             if slot_id != prev_slot {
-                let min_samples = (self.capture_samples_12k / 2).max(12_000 * 8);
-                if self.pcm_12k.len() >= min_samples {
-                    self.flush_and_decode(tune_freq_hz);
-                } else {
-                    self.pcm_12k.clear();
+                if !self.decoded_this_slot {
+                    let min_samples = (self.capture_samples_12k / 2).max(12_000 * 6);
+                    if self.pcm_12k.len() >= min_samples {
+                        self.flush_and_decode(tune_freq_hz);
+                    }
                 }
+                self.pcm_12k.clear();
                 self.active_slot_id = Some(slot_id);
+                self.decoded_this_slot = false;
                 self.slot_start_unix = slot_id * self.period_secs;
                 self.decim_acc = 0;
                 self.decim_cnt = 0;
             }
         } else {
-            // Wait near start of cycle or start capturing immediately if early enough in slot
+            // Start capturing if we're in the first third of a UTC cycle; otherwise wait for next clean cycle boundary
             if sec_in_slot <= self.period_secs / 3 {
                 self.active_slot_id = Some(slot_id);
+                self.decoded_this_slot = false;
                 self.slot_start_unix = slot_id * self.period_secs;
                 self.pcm_12k.clear();
                 self.decim_acc = 0;
                 self.decim_cnt = 0;
             } else {
-                // Still wait for next clean UTC cycle boundary so wsprd receives a synchronized window
                 return;
             }
+        }
+
+        if self.decoded_this_slot {
+            return;
         }
 
         // 4:1 box-filter decimation 48 kHz -> 12 kHz mono PCM (exact rate required by wsprd & jt9)
@@ -176,11 +187,10 @@ impl WavBatchCapture {
             }
         }
 
-        // Trigger decode as soon as the capture window (e.g. 114 s for WSPR) completes
+        // Trigger decode as soon as the capture window completes (once per UTC slot!)
         if self.pcm_12k.len() >= self.capture_samples_12k {
             self.flush_and_decode(tune_freq_hz);
-            // Wait for next UTC cycle before capturing again
-            self.active_slot_id = Some(slot_id);
+            self.decoded_this_slot = true;
         }
     }
 
@@ -188,7 +198,9 @@ impl WavBatchCapture {
         if self.pcm_12k.is_empty() {
             return;
         }
-        let samples = std::mem::take(&mut self.pcm_12k);
+        let mut samples = std::mem::take(&mut self.pcm_12k);
+        // Zero-pad (or clamp) to exact frame length so jt9 (180,000) & wsprd (1,368,000) NEVER hit EOF!
+        samples.resize(self.wav_exact_samples_12k, 0);
         let bin_path = self.bin_path.clone();
         let mode = self.mode;
         let slot_unix = self.slot_start_unix;
@@ -200,7 +212,11 @@ impl WavBatchCapture {
                 if mode == DemodMode::Wspr { "wspr" } else { "jt9" },
                 std::process::id()
             ));
-            let fname = format_yymmdd_hhmm_wav(slot_unix);
+            let fname = if mode == DemodMode::Wspr {
+                format_yymmdd_hhmm_wav(slot_unix)
+            } else {
+                format_yymmdd_hhmmss_wav(slot_unix)
+            };
             let wav_path = work_dir.join(&fname);
             let wav_path_w = wav_path.clone();
             let work_dir_w = work_dir.clone();
@@ -216,7 +232,10 @@ impl WavBatchCapture {
             }
 
             let mut cmd = Command::new(&bin_path);
-            cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+            cmd.current_dir(&work_dir)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
             if mode == DemodMode::Wspr {
                 let dial_mhz = format!("{:.6}", (tune_freq_hz as f64) / 1_000_000.0);
                 cmd.arg("-w")
@@ -226,7 +245,14 @@ impl WavBatchCapture {
                     .arg(&work_dir)
                     .arg(&wav_path);
             } else {
-                cmd.arg("--ft8").arg("-p").arg("15").arg(&wav_path);
+                cmd.arg("--ft8")
+                    .arg("-p")
+                    .arg("15")
+                    .arg("-d")
+                    .arg("2")
+                    .arg("-a")
+                    .arg(&work_dir)
+                    .arg(&wav_path);
             }
 
             let out_res = tokio::time::timeout(
@@ -247,7 +273,10 @@ impl WavBatchCapture {
                     let mut decoded_any = false;
                     for line in stdout.lines() {
                         let trimmed = line.trim();
-                        if trimmed.is_empty() || trimmed.starts_with('<') {
+                        if trimmed.is_empty()
+                            || trimmed.starts_with('<')
+                            || trimmed.starts_with("EOF on input file")
+                        {
                             continue;
                         }
                         if mode == DemodMode::Wspr {
@@ -285,7 +314,7 @@ impl WavBatchCapture {
     }
 }
 
-/// Formats Unix seconds as `YYMMDD_HHMM.wav` (exact UTC filename expected by `wsprd` / `jt9`).
+/// Formats Unix seconds as `YYMMDD_HHMM.wav` (exact UTC filename expected by `wsprd`).
 pub fn format_yymmdd_hhmm_wav(unix_secs: u64) -> String {
     let days = (unix_secs / 86_400) as i64;
     let rem = unix_secs % 86_400;
@@ -299,6 +328,25 @@ pub fn format_yymmdd_hhmm_wav(unix_secs: u64) -> String {
         d,
         hh,
         mm
+    )
+}
+
+/// Formats Unix seconds as `YYMMDD_HHMMSS.wav` (exact 15s UTC filename expected by `jt9`).
+pub fn format_yymmdd_hhmmss_wav(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let rem = unix_secs % 86_400;
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{:02}{:02}{:02}_{:02}{:02}{:02}.wav",
+        (y.rem_euclid(100)) as u32,
+        m,
+        d,
+        hh,
+        mm,
+        ss
     )
 }
 
@@ -589,10 +637,13 @@ mod tests {
         assert_eq!(u16::from_le_bytes(wav[34..36].try_into().unwrap()), 16);
         assert_eq!(wav.len(), 44 + 8);
 
-        // 2026-12-22 18:14:00 UTC -> 261222_1814.wav
-        let fname = format_yymmdd_hhmm_wav(1_797_963_240);
+        // 2026-12-22 18:14:15 UTC -> 261222_1814.wav (wsprd) / 261222_181415.wav (jt9)
+        let fname = format_yymmdd_hhmm_wav(1_797_963_255);
         assert!(fname.ends_with(".wav"));
         assert_eq!(fname.len(), 15);
+        let fname_jt9 = format_yymmdd_hhmmss_wav(1_797_963_255);
+        assert!(fname_jt9.ends_with(".wav"));
+        assert_eq!(fname_jt9.len(), 17);
 
         let spot = parse_wsprd_output_line("1814 -21  0.3 14.097045  0 SP9ABC JO90 23")
             .expect("should parse valid wsprd spot");
