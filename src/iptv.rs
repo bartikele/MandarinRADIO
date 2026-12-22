@@ -10,12 +10,15 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 #[cfg(not(test))]
 const ADMIN_SOURCES_FILE: &str = "mandarinsdr_iptv_sources.json";
+#[cfg(not(test))]
+const MANAGED_CHANNELS_FILE: &str = "mandarinsdr_iptv_managed.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminIptvSource {
@@ -150,6 +153,788 @@ pub fn delete_admin_source(id: &str) -> bool {
         clear_catalog_cache();
     }
     removed
+}
+
+// ============================================================================
+// Persistent Admin-Editable Managed IPTV Channel List & 30s Health Scanner
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedIptvChannel {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub group: String,
+    pub country: String,
+    #[serde(default = "default_managed_category")]
+    pub category: String,
+    #[serde(default)]
+    pub logo: Option<String>,
+    #[serde(default)]
+    pub tvg_id: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub last_check_ok: Option<bool>,
+    #[serde(default)]
+    pub last_check_ms: Option<u64>,
+    #[serde(default)]
+    pub last_check_err: Option<String>,
+}
+
+fn default_managed_category() -> String {
+    "pl".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ManagedIptvStore {
+    pub initialized: bool,
+    pub channels: Vec<ManagedIptvChannel>,
+    #[serde(default)]
+    pub blocked_urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IptvHealthScanStatus {
+    pub running: bool,
+    pub total: usize,
+    pub checked: usize,
+    pub ok_count: usize,
+    pub removed_count: usize,
+    pub timeout_sec: u64,
+    pub current_name: String,
+    pub current_url: String,
+    pub message: String,
+    pub recent_log: Vec<String>,
+}
+
+impl Default for IptvHealthScanStatus {
+    fn default() -> Self {
+        Self {
+            running: false,
+            total: 0,
+            checked: 0,
+            ok_count: 0,
+            removed_count: 0,
+            timeout_sec: 30,
+            current_name: String::new(),
+            current_url: String::new(),
+            message: "Gotowy do skanowania kanałów IPTV.".to_string(),
+            recent_log: Vec::new(),
+        }
+    }
+}
+
+static MANAGED_STORE: OnceLock<RwLock<ManagedIptvStore>> = OnceLock::new();
+static SCAN_STATUS: OnceLock<RwLock<IptvHealthScanStatus>> = OnceLock::new();
+static SCAN_CANCEL: AtomicBool = AtomicBool::new(false);
+static NEXT_CH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn managed_store() -> &'static RwLock<ManagedIptvStore> {
+    MANAGED_STORE.get_or_init(|| {
+        #[cfg(not(test))]
+        {
+            if let Ok(raw) = std::fs::read_to_string(MANAGED_CHANNELS_FILE) {
+                if let Ok(st) = serde_json::from_str::<ManagedIptvStore>(&raw) {
+                    return RwLock::new(st);
+                }
+            }
+        }
+        RwLock::new(ManagedIptvStore::default())
+    })
+}
+
+fn scan_status_store() -> &'static RwLock<IptvHealthScanStatus> {
+    SCAN_STATUS.get_or_init(|| RwLock::new(IptvHealthScanStatus::default()))
+}
+
+fn save_managed_store(st: &ManagedIptvStore) {
+    #[cfg(not(test))]
+    {
+        if let Ok(json) = serde_json::to_string_pretty(st) {
+            let _ = std::fs::write(MANAGED_CHANNELS_FILE, json);
+        }
+    }
+    #[cfg(test)]
+    {
+        let _ = st;
+    }
+}
+
+fn gen_managed_id() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = NEXT_CH_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("ch-{}-{}", ms, seq)
+}
+
+fn normalize_category_key(cat: &str) -> String {
+    match cat.trim().to_ascii_lowercase().as_str() {
+        "pl" | "polska" => "pl".to_string(),
+        "admin" | "custom" | "wlasne" => "admin".to_string(),
+        "news" | "wiadomosci" => "news".to_string(),
+        "science" | "nauka" => "science".to_string(),
+        "weather" | "pogoda" => "weather".to_string(),
+        "documentary" | "dokument" => "documentary".to_string(),
+        "music" | "muzyka" => "music".to_string(),
+        "sports" | "sport" => "sports".to_string(),
+        _ => "pl".to_string(),
+    }
+}
+
+pub fn get_managed_snapshot() -> ManagedIptvStore {
+    managed_store().read().clone()
+}
+
+pub fn get_iptv_health_scan_status() -> IptvHealthScanStatus {
+    scan_status_store().read().clone()
+}
+
+pub fn stop_iptv_health_scan() -> IptvHealthScanStatus {
+    SCAN_CANCEL.store(true, Ordering::Release);
+    let mut st = scan_status_store().write();
+    if st.running {
+        st.message = "Zatrzymywanie skanowania kanałów IPTV…".to_string();
+    }
+    st.clone()
+}
+
+pub fn add_managed_channel(
+    name: &str,
+    url: &str,
+    group: &str,
+    country: &str,
+    category: &str,
+    logo: Option<&str>,
+    tvg_id: Option<&str>,
+) -> Result<ManagedIptvChannel, String> {
+    let clean_url = validate_public_http_url(url)?.to_string();
+    let clean_name = name.trim();
+    if clean_name.is_empty() {
+        return Err("Podaj nazwę kanału IPTV.".to_string());
+    }
+    let clean_cat = normalize_category_key(category);
+    let clean_group = if group.trim().is_empty() {
+        "Kanał IPTV".to_string()
+    } else {
+        group.trim().to_string()
+    };
+    let clean_country = if country.trim().is_empty() {
+        if clean_cat == "pl" { "PL".to_string() } else { "INT".to_string() }
+    } else {
+        country.trim().to_ascii_uppercase()
+    };
+    let clean_logo = logo
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && validate_public_http_url(s).is_ok())
+        .map(|s| s.to_string());
+    let clean_tvg = tvg_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let entry = ManagedIptvChannel {
+        id: gen_managed_id(),
+        name: clean_name.to_string(),
+        url: clean_url.clone(),
+        group: clean_group,
+        country: clean_country,
+        category: clean_cat,
+        logo: clean_logo,
+        tvg_id: clean_tvg,
+        note: Some("Dodane przez Admina".to_string()),
+        last_check_ok: None,
+        last_check_ms: None,
+        last_check_err: None,
+    };
+
+    {
+        let mut guard = managed_store().write();
+        if guard.channels.iter().any(|c| c.url == clean_url) {
+            return Err("Kanał z tym adresem URL już istnieje na liście.".to_string());
+        }
+        // Unblock URL if Admin explicitly re-adds it
+        guard.blocked_urls.retain(|u| u != &clean_url);
+        guard.initialized = true;
+        guard.channels.insert(0, entry.clone());
+        save_managed_store(&guard);
+    }
+    clear_catalog_cache();
+    Ok(entry)
+}
+
+pub fn update_managed_channel(
+    id: &str,
+    name: &str,
+    url: &str,
+    group: &str,
+    country: &str,
+    category: &str,
+    logo: Option<&str>,
+    tvg_id: Option<&str>,
+) -> Result<ManagedIptvChannel, String> {
+    let clean_url = validate_public_http_url(url)?.to_string();
+    let clean_name = name.trim();
+    if clean_name.is_empty() {
+        return Err("Nazwa kanału nie może być pusta.".to_string());
+    }
+    let clean_cat = normalize_category_key(category);
+    let clean_group = if group.trim().is_empty() {
+        "Kanał IPTV".to_string()
+    } else {
+        group.trim().to_string()
+    };
+    let clean_country = if country.trim().is_empty() {
+        "PL".to_string()
+    } else {
+        country.trim().to_ascii_uppercase()
+    };
+    let clean_logo = logo
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && validate_public_http_url(s).is_ok())
+        .map(|s| s.to_string());
+    let clean_tvg = tvg_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let updated = {
+        let mut guard = managed_store().write();
+        if guard.channels.iter().any(|c| c.id != id && c.url == clean_url) {
+            return Err("Inny kanał ma już ten sam adres URL.".to_string());
+        }
+        let Some(ch) = guard.channels.iter_mut().find(|c| c.id == id) else {
+            return Err("Nie znaleziono kanału o podanym ID.".to_string());
+        };
+        let url_changed = ch.url != clean_url;
+        ch.name = clean_name.to_string();
+        ch.url = clean_url.clone();
+        ch.group = clean_group;
+        ch.country = clean_country;
+        ch.category = clean_cat;
+        ch.logo = clean_logo;
+        ch.tvg_id = clean_tvg;
+        if url_changed {
+            ch.last_check_ok = None;
+            ch.last_check_ms = None;
+            ch.last_check_err = None;
+        }
+        let cloned = ch.clone();
+        guard.blocked_urls.retain(|u| u != &clean_url);
+        save_managed_store(&guard);
+        cloned
+    };
+    clear_catalog_cache();
+    Ok(updated)
+}
+
+pub fn delete_managed_channel(id: &str) -> bool {
+    let removed = {
+        let mut guard = managed_store().write();
+        if let Some(pos) = guard.channels.iter().position(|c| c.id == id) {
+            let ch = guard.channels.remove(pos);
+            if !guard.blocked_urls.iter().any(|u| u == &ch.url) {
+                guard.blocked_urls.push(ch.url);
+            }
+            save_managed_store(&guard);
+            true
+        } else {
+            false
+        }
+    };
+    if removed {
+        clear_catalog_cache();
+    }
+    removed
+}
+
+pub fn move_managed_channel(id: &str, direction: &str) -> bool {
+    let moved = {
+        let mut guard = managed_store().write();
+        if let Some(pos) = guard.channels.iter().position(|c| c.id == id) {
+            let target = match direction {
+                "up" if pos > 0 => Some(pos - 1),
+                "down" if pos + 1 < guard.channels.len() => Some(pos + 1),
+                "top" if pos > 0 => Some(0),
+                _ => None,
+            };
+            if let Some(t) = target {
+                if direction == "top" {
+                    let ch = guard.channels.remove(pos);
+                    guard.channels.insert(0, ch);
+                } else {
+                    guard.channels.swap(pos, t);
+                }
+                save_managed_store(&guard);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if moved {
+        clear_catalog_cache();
+    }
+    moved
+}
+
+pub fn clear_blocked_urls() -> usize {
+    let cleared = {
+        let mut guard = managed_store().write();
+        let n = guard.blocked_urls.len();
+        guard.blocked_urls.clear();
+        save_managed_store(&guard);
+        n
+    };
+    clear_catalog_cache();
+    cleared
+}
+
+/// Synchronizes public FTA playlists + Admin sources (or a custom M3U URL) into the editable
+/// ManagedIptvStore without re-adding blocked/removed URLs.
+pub async fn sync_managed_channels(
+    categories: Option<Vec<String>>,
+    custom_m3u: Option<&str>,
+    custom_category: Option<&str>,
+) -> Result<(usize, ManagedIptvStore), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .user_agent("RadioServer-IPTV/0.3 (Mozilla/5.0)")
+        .build()
+        .map_err(|e| format!("Błąd klienta HTTP: {}", e))?;
+
+    let mut incoming: Vec<(String, IptvChannel)> = Vec::new();
+
+    if let Some(m3u_url) = custom_m3u.map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = validate_public_http_url(m3u_url)?;
+        let resp = client
+            .get(parsed)
+            .send()
+            .await
+            .map_err(|e| format!("Błąd pobierania playlisty M3U: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("Serwer M3U zwrócił HTTP {}", resp.status()));
+        }
+        let body = resp.text().await.unwrap_or_default();
+        let cat = normalize_category_key(custom_category.unwrap_or("pl"));
+        let cc = if cat == "pl" { "PL" } else { "INT" };
+        for ch in parse_m3u_playlist(&body, cc) {
+            incoming.push((cat.clone(), ch));
+        }
+    } else {
+        // 1. Expand persistent Admin sources
+        for ch in expand_admin_sources(&client, None).await {
+            let cat = if ch.country.eq_ignore_ascii_case("PL") || ch.country.eq_ignore_ascii_case("ALL") {
+                "pl".to_string()
+            } else {
+                "admin".to_string()
+            };
+            incoming.push((cat, ch));
+        }
+
+        // 2. Fetch requested public categories (default: pl + main FTA categories)
+        let cats: Vec<String> = categories.unwrap_or_else(|| {
+            vec![
+                "pl".to_string(),
+                "news".to_string(),
+                "science".to_string(),
+                "weather".to_string(),
+                "documentary".to_string(),
+                "music".to_string(),
+                "sports".to_string(),
+            ]
+        });
+
+        for cat_raw in cats {
+            let cat = normalize_category_key(&cat_raw);
+            let (urls, _, cc) = category_sources(&cat);
+            let mut got_any = false;
+            for url in &urls {
+                if let Ok(resp) = client.get(*url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(text) = resp.text().await {
+                            got_any = true;
+                            for ch in parse_m3u_playlist(&text, cc) {
+                                incoming.push((cat.clone(), ch));
+                            }
+                        }
+                    }
+                }
+            }
+            if !got_any || cat != "pl" {
+                for ch in curated_public_channels(&cat) {
+                    incoming.push((cat.clone(), ch));
+                }
+            }
+        }
+    }
+
+    let (added, snap) = {
+        let mut guard = managed_store().write();
+        let blocked: HashSet<String> = guard.blocked_urls.iter().cloned().collect();
+        let mut existing: HashSet<String> = guard.channels.iter().map(|c| c.url.clone()).collect();
+        let mut added_count = 0usize;
+
+        for (cat, ch) in incoming {
+            if blocked.contains(&ch.url) || !existing.insert(ch.url.clone()) {
+                continue;
+            }
+            guard.channels.push(ManagedIptvChannel {
+                id: gen_managed_id(),
+                name: ch.name,
+                url: ch.url,
+                group: ch.group,
+                country: ch.country,
+                category: cat,
+                logo: ch.logo,
+                tvg_id: ch.tvg_id,
+                note: ch.note,
+                last_check_ok: None,
+                last_check_ms: None,
+                last_check_err: None,
+            });
+            added_count += 1;
+            if guard.channels.len() >= 1200 {
+                break;
+            }
+        }
+        guard.initialized = true;
+        save_managed_store(&guard);
+        (added_count, guard.clone())
+    };
+    clear_catalog_cache();
+    Ok((added, snap))
+}
+
+/// Tests whether a single IPTV stream actually connects and delivers valid playlist/media bytes
+/// within the caller's deadline (typically 30 seconds).
+async fn probe_single_iptv_stream(client: &reqwest::Client, raw_url: &str) -> Result<u64, String> {
+    let started = Instant::now();
+    let parsed = validate_public_http_url(raw_url)?;
+    let mut resp = client
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|e| format!("Błąd połączenia: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let final_url = resp.url().clone();
+    validate_public_http_url(final_url.as_str())?;
+
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let path_lo = final_url.path().to_ascii_lowercase();
+    let looks_hls = path_lo.ends_with(".m3u8")
+        || path_lo.ends_with(".m3u")
+        || ct.contains("mpegurl")
+        || ct.contains("x-mpegurl");
+
+    if looks_hls {
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| format!("Błąd odczytu manifestu: {}", e))?;
+        if !text.trim_start().starts_with("#EXTM3U") {
+            return Err("Nieprawidłowy manifest HLS (brak #EXTM3U)".to_string());
+        }
+        let first_uri = text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+            .ok_or_else(|| "Pusta playlista HLS (brak strumieni)".to_string())?;
+        let next_url = final_url
+            .join(first_uri)
+            .map_err(|_| "Nieprawidłowy link wewnątrz manifestu HLS".to_string())?;
+        validate_public_http_url(next_url.as_str())?;
+
+        // If master playlist, follow first variant and verify first media segment delivers bytes!
+        if text.contains("#EXT-X-STREAM-INF") {
+            let var_resp = client
+                .get(next_url.clone())
+                .send()
+                .await
+                .map_err(|e| format!("Błąd wariantu HLS: {}", e))?;
+            if !var_resp.status().is_success() {
+                return Err(format!("Wariant HLS zwrócił HTTP {}", var_resp.status().as_u16()));
+            }
+            let var_final = var_resp.url().clone();
+            validate_public_http_url(var_final.as_str())?;
+            let var_text = var_resp
+                .text()
+                .await
+                .map_err(|e| format!("Błąd odczytu wariantu HLS: {}", e))?;
+            if !var_text.trim_start().starts_with("#EXTM3U") {
+                return Err("Nieprawidłowy wariant HLS".to_string());
+            }
+            let seg_uri = var_text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('#'))
+                .ok_or_else(|| "Brak segmentów wideo w wariancie HLS".to_string())?;
+            let seg_url = var_final
+                .join(seg_uri)
+                .map_err(|_| "Nieprawidłowy URL segmentu HLS".to_string())?;
+            validate_public_http_url(seg_url.as_str())?;
+            let mut seg_resp = client
+                .get(seg_url)
+                .send()
+                .await
+                .map_err(|e| format!("Błąd segmentu wideo: {}", e))?;
+            if !seg_resp.status().is_success() {
+                return Err(format!("Segment wideo zwrócił HTTP {}", seg_resp.status().as_u16()));
+            }
+            let chunk = seg_resp
+                .chunk()
+                .await
+                .map_err(|e| format!("Błąd odbioru danych wideo: {}", e))?;
+            if chunk.as_ref().map(|b| b.is_empty()).unwrap_or(true) {
+                return Err("Pusty segment wideo".to_string());
+            }
+        } else {
+            // Media playlist directly: verify first segment responds with bytes
+            let mut seg_resp = client
+                .get(next_url)
+                .send()
+                .await
+                .map_err(|e| format!("Błąd segmentu HLS: {}", e))?;
+            if !seg_resp.status().is_success() {
+                return Err(format!("Segment HLS zwrócił HTTP {}", seg_resp.status().as_u16()));
+            }
+            let chunk = seg_resp
+                .chunk()
+                .await
+                .map_err(|e| format!("Błąd odbioru segmentu: {}", e))?;
+            if chunk.as_ref().map(|b| b.is_empty()).unwrap_or(true) {
+                return Err("Pusty segment HLS".to_string());
+            }
+        }
+        return Ok(started.elapsed().as_millis() as u64);
+    }
+
+    // Direct stream (.mp4, .ts, etc.): confirm first media chunk arrives
+    let chunk = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Błąd odczytu strumienia: {}", e))?;
+    if chunk.as_ref().map(|b| b.is_empty()).unwrap_or(true) {
+        return Err("Strumień nie wysyła danych".to_string());
+    }
+    Ok(started.elapsed().as_millis() as u64)
+}
+
+/// Starts a background sequential IPTV health scanner that checks channels one by one
+/// with a strict `timeout_sec` (default 30s) limit and automatically removes dead streams.
+pub fn start_iptv_health_scan(
+    category_filter: Option<String>,
+    timeout_sec: u64,
+    events_tx: tokio::sync::broadcast::Sender<serde_json::Value>,
+) -> Result<IptvHealthScanStatus, String> {
+    let timeout_sec = timeout_sec.clamp(5, 60);
+    {
+        let st = scan_status_store().read();
+        if st.running {
+            return Err("Skanowanie kanałów IPTV jest już w toku.".to_string());
+        }
+    }
+
+    let targets: Vec<ManagedIptvChannel> = {
+        let guard = managed_store().read();
+        let cat_f = category_filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+        guard
+            .channels
+            .iter()
+            .filter(|c| match cat_f {
+                None => true,
+                Some("pl") => {
+                    c.category.eq_ignore_ascii_case("pl")
+                        || c.country.eq_ignore_ascii_case("PL")
+                        || c.country.eq_ignore_ascii_case("ALL")
+                }
+                Some(k) => c.category.eq_ignore_ascii_case(k),
+            })
+            .cloned()
+            .collect()
+    };
+
+    if targets.is_empty() {
+        return Err("Brak kanałów do przeskanowania (najpierw załaduj lub dodaj kanały IPTV).".to_string());
+    }
+
+    SCAN_CANCEL.store(false, Ordering::Release);
+    let init = IptvHealthScanStatus {
+        running: true,
+        total: targets.len(),
+        checked: 0,
+        ok_count: 0,
+        removed_count: 0,
+        timeout_sec,
+        current_name: targets[0].name.clone(),
+        current_url: targets[0].url.clone(),
+        message: format!(
+            "Rozpoczęto sekwencyjne skanowanie {} kanałów (limit {} s na kanał)…",
+            targets.len(),
+            timeout_sec
+        ),
+        recent_log: Vec::new(),
+    };
+    *scan_status_store().write() = init.clone();
+    let _ = events_tx.send(serde_json::json!({
+        "type": "iptv_scan_status",
+        "scan": init,
+    }));
+
+    tokio::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(timeout_sec.min(15)))
+            .timeout(Duration::from_secs(timeout_sec))
+            .redirect(reqwest::redirect::Policy::limited(6))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36")
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let mut st = scan_status_store().write();
+                st.running = false;
+                st.message = format!("Błąd klienta HTTP: {}", e);
+                let snap = st.clone();
+                drop(st);
+                let _ = events_tx.send(serde_json::json!({
+                    "type": "iptv_scan_status",
+                    "scan": snap,
+                }));
+                return;
+            }
+        };
+
+        for ch in targets {
+            if SCAN_CANCEL.load(Ordering::Acquire) {
+                break;
+            }
+
+            {
+                let mut st = scan_status_store().write();
+                st.current_name = ch.name.clone();
+                st.current_url = ch.url.clone();
+                st.message = format!(
+                    "Sprawdzanie ({}/{}): {} (limit {} s)…",
+                    st.checked + 1,
+                    st.total,
+                    ch.name,
+                    timeout_sec
+                );
+                let snap = st.clone();
+                drop(st);
+                let _ = events_tx.send(serde_json::json!({
+                    "type": "iptv_scan_status",
+                    "scan": snap,
+                }));
+            }
+
+            let probe_res = tokio::time::timeout(
+                Duration::from_secs(timeout_sec),
+                probe_single_iptv_stream(&client, &ch.url),
+            )
+            .await;
+
+            if SCAN_CANCEL.load(Ordering::Acquire) {
+                break;
+            }
+
+            let (ok_ms, err_msg) = match probe_res {
+                Ok(Ok(ms)) => (Some(ms), None),
+                Ok(Err(e)) => (None, Some(e)),
+                Err(_) => (None, Some(format!("Timeout > {} s (brak połączenia)", timeout_sec))),
+            };
+
+            if let Some(ms) = ok_ms {
+                {
+                    let mut guard = managed_store().write();
+                    if let Some(item) = guard.channels.iter_mut().find(|c| c.id == ch.id) {
+                        item.last_check_ok = Some(true);
+                        item.last_check_ms = Some(ms);
+                        item.last_check_err = None;
+                    }
+                    save_managed_store(&guard);
+                }
+                let mut st = scan_status_store().write();
+                st.checked += 1;
+                st.ok_count += 1;
+                st.recent_log.insert(0, format!("✓ OK ({} ms) — {}", ms, ch.name));
+                if st.recent_log.len() > 60 {
+                    st.recent_log.truncate(60);
+                }
+                let snap = st.clone();
+                drop(st);
+                let _ = events_tx.send(serde_json::json!({
+                    "type": "iptv_scan_status",
+                    "scan": snap,
+                }));
+            } else {
+                let reason = err_msg.unwrap_or_else(|| "Brak połączenia".to_string());
+                {
+                    let mut guard = managed_store().write();
+                    guard.channels.retain(|c| c.id != ch.id);
+                    if !guard.blocked_urls.iter().any(|u| u == &ch.url) {
+                        guard.blocked_urls.push(ch.url.clone());
+                    }
+                    save_managed_store(&guard);
+                }
+                clear_catalog_cache();
+                let mut st = scan_status_store().write();
+                st.checked += 1;
+                st.removed_count += 1;
+                st.recent_log.insert(0, format!("✕ USUNIĘTO — {} ({})", ch.name, reason));
+                if st.recent_log.len() > 60 {
+                    st.recent_log.truncate(60);
+                }
+                let snap = st.clone();
+                drop(st);
+                let _ = events_tx.send(serde_json::json!({
+                    "type": "iptv_scan_status",
+                    "scan": snap,
+                }));
+            }
+        }
+
+        let cancelled = SCAN_CANCEL.load(Ordering::Acquire);
+        let snap = {
+            let mut st = scan_status_store().write();
+            st.running = false;
+            st.current_name.clear();
+            st.current_url.clear();
+            st.message = if cancelled {
+                format!(
+                    "Przerwano skanowanie ({}/{}). Działające: {}, usunięte: {}.",
+                    st.checked, st.total, st.ok_count, st.removed_count
+                )
+            } else {
+                format!(
+                    "Zakończono skanowanie ({}/{}). Pozostawiono: {}, usunięto niedziałające: {}.",
+                    st.checked, st.total, st.ok_count, st.removed_count
+                )
+            };
+            st.clone()
+        };
+        let _ = events_tx.send(serde_json::json!({
+            "type": "iptv_scan_status",
+            "scan": snap,
+        }));
+    });
+
+    Ok(init)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -557,6 +1342,51 @@ pub async fn fetch_iptv_catalog(
     } else {
         category.trim()
     };
+
+    // If Admin has initialized/edited/scanned the Managed IPTV Channel List, serve directly from it!
+    {
+        let managed = managed_store().read();
+        if managed.initialized {
+            let mut list: Vec<IptvChannel> = managed
+                .channels
+                .iter()
+                .filter(|c| match cat_key {
+                    "pl" => {
+                        c.category.eq_ignore_ascii_case("pl")
+                            || c.country.eq_ignore_ascii_case("PL")
+                            || c.country.eq_ignore_ascii_case("ALL")
+                    }
+                    "admin" => {
+                        c.category.eq_ignore_ascii_case("admin")
+                            || c.note
+                                .as_deref()
+                                .map(|n| n.contains("Admin"))
+                                .unwrap_or(false)
+                    }
+                    other => c.category.eq_ignore_ascii_case(other),
+                })
+                .map(|c| IptvChannel {
+                    name: c.name.clone(),
+                    url: c.url.clone(),
+                    logo: c.logo.clone(),
+                    group: c.group.clone(),
+                    country: c.country.clone(),
+                    note: c.note.clone(),
+                    tvg_id: c.tvg_id.clone(),
+                })
+                .collect();
+            filter_channels(&mut list, query);
+            return IptvCatalogResponse {
+                ok: true,
+                category: cat_key.to_string(),
+                source_label: "Lista kanałów IPTV zarządzana przez Administratora".to_string(),
+                count: list.len(),
+                channels: list,
+                notice: None,
+            };
+        }
+    }
+
     let (playlist_urls, source_label, country_code) = category_sources(cat_key);
 
     // Check 30-min in-memory cache first
@@ -634,6 +1464,14 @@ pub async fn fetch_iptv_catalog(
     }
     if merged.is_empty() && cat_key != "admin" {
         merged = curated_public_channels("news");
+    }
+
+    // Filter out any URLs removed by Admin or deleted by the health scanner
+    {
+        let blocked: HashSet<String> = managed_store().read().blocked_urls.iter().cloned().collect();
+        if !blocked.is_empty() {
+            merged.retain(|c| !blocked.contains(&c.url));
+        }
     }
 
     cache().write().insert(
@@ -799,7 +1637,7 @@ pub async fn proxy_iptv_request(raw_url: &str, token: Option<&str>) -> Result<Pr
 }
 
 // ============================================================================
-// Live XMLTV EPG Engine (Polish epg.ovh + dekode app schedule fallback!)
+// Live XMLTV EPG Engine (Real Polish XMLTV ONLY — zero fabricated fallback!)
 // ============================================================================
 
 const EPG_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
@@ -817,6 +1655,7 @@ pub struct EpgProgram {
 #[derive(Debug, Clone, Serialize)]
 pub struct EpgChannelResponse {
     pub ok: bool,
+    pub has_epg: bool,
     pub source: String,
     pub channel: String,
     pub now_ts: i64,
@@ -838,7 +1677,17 @@ fn xmltv_cache() -> &'static RwLock<Option<CachedXmltv>> {
 }
 
 fn normalize_epg_key(raw: &str) -> String {
-    let mut s = raw.to_ascii_lowercase();
+    let mut s = raw
+        .to_lowercase()
+        .replace('ą', "a")
+        .replace('ć', "c")
+        .replace('ę', "e")
+        .replace('ł', "l")
+        .replace('ń', "n")
+        .replace('ó', "o")
+        .replace('ś', "s")
+        .replace('ź', "z")
+        .replace('ż', "z");
     for strip in [
         "(1080p)", "(720p)", "(576p)", "(480p)", "(4k)", "(uhd)", "(hd)", "(sd)",
         "[geo-blocked]", "[not 24/7]", ".pl", " hd", " pl", " tv",
@@ -860,7 +1709,7 @@ pub fn parse_xmltv_timestamp(raw: &str) -> Option<i64> {
     let hh: i64 = s[8..10].parse().ok()?;
     let mm: i64 = s[10..12].parse().ok()?;
     let ss: i64 = s[12..14].parse().ok()?;
-    let mut days = days_from_civil(y, mo, d);
+    let days = days_from_civil(y, mo, d);
     let mut secs = days * 86_400 + hh * 3600 + mm * 60 + ss;
     // Apply timezone offset (+0100 / +0200 / -0500)
     if let Some(tz_pos) = s[14..].find(|c| c == '+' || c == '-') {
@@ -872,7 +1721,6 @@ pub fn parse_xmltv_timestamp(raw: &str) -> Option<i64> {
             secs -= sign * (tzh * 3600 + tzm * 60);
         }
     }
-    let _ = &mut days;
     Some(secs)
 }
 
@@ -1044,125 +1892,10 @@ async fn ensure_xmltv_loaded(now_ts: i64) {
     });
 }
 
-/// Built-in curated EPG schedule (ported from `dekode app/static/epg.json` + smart group schedules)
-/// used whenever a channel isn't present in Polish XMLTV.
-fn fallback_epg_programs(channel_name: &str, group: &str, now_ts: i64) -> Vec<EpgProgram> {
-    let low = channel_name.to_ascii_lowercase();
-    let grp_low = group.to_ascii_lowercase();
-
-    let templates: &[(&str, &str, i64)] = if low.contains("nasa") {
-        &[
-            ("ISS Tour & Live Earth View", "Dokument", 60),
-            ("Space Walk Chronicles", "Popularnonaukowy", 45),
-            ("NASA Science Live", "Edukacja", 30),
-            ("Artemis Mission Briefing", "Wiadomości", 90),
-        ]
-    } else if low.contains("france 24") {
-        &[
-            ("World News Live", "Informacyjny", 30),
-            ("The Debate", "Publicystyka", 60),
-            ("Focus on Europe", "Magazyn", 45),
-            ("Business Daily", "Biznes", 30),
-        ]
-    } else if low.contains("deutsche welle") || low.starts_with("dw ") {
-        &[
-            ("DW News Live", "Informacyjny", 30),
-            ("Conflict Zone", "Wywiad", 45),
-            ("Tomorrow Today", "Popularnonaukowy", 30),
-            ("DocFilm: European Stories", "Dokument", 60),
-        ]
-    } else if low.contains("nhk") {
-        &[
-            ("NHK Newsline", "Informacyjny", 30),
-            ("Japanology Plus", "Kultura", 60),
-            ("Cycle Around Japan", "Podróże", 90),
-            ("J-Melo: Music Show", "Muzyka", 45),
-        ]
-    } else if low.contains("al jazeera") {
-        &[
-            ("Al Jazeera News Live", "Informacyjny", 30),
-            ("Inside Story", "Debata", 45),
-            ("Listening Post", "Media", 30),
-            ("Fault Lines: Investigative", "Dokument", 60),
-        ]
-    } else if low.contains("euronews") {
-        &[
-            ("Euronews Live", "Informacyjny", 30),
-            ("No Comment", "Reportaż", 15),
-            ("European Parliament Debate", "Polityka", 60),
-            ("Sci-Tech Spotlight", "Technologia", 30),
-        ]
-    } else if low.contains("bloomberg") {
-        &[
-            ("Bloomberg Surveillance", "Biznes", 60),
-            ("Bloomberg Technology", "Technologia", 45),
-            ("Balance of Power", "Polityka", 30),
-            ("Bloomberg Markets", "Biznes", 120),
-        ]
-    } else if low.contains("music") || low.contains("4fun") || low.contains("stars") || low.contains("eska") || grp_low.contains("music") || grp_low.contains("muzyka") {
-        &[
-            ("Największe Hity na Żywo", "Muzyka", 60),
-            ("Top Lista Przebojów", "Muzyka", 60),
-            ("Klasyki Muzyczne Non-Stop", "Muzyka", 60),
-            ("Wieczorne Klipy HD", "Muzyka", 60),
-        ]
-    } else if low.contains("news") || low.contains("info") || low.contains("republika") || low.contains("polsat") || low.contains("tvp") || grp_low.contains("news") || grp_low.contains("wiadomo") {
-        &[
-            ("Serwis Informacyjny na Żywo", "Informacyjny", 30),
-            ("Przegląd Wydarzeń i Komentarze", "Publicystyka", 45),
-            ("Wiadomości ze Świata i Kraju", "Informacyjny", 30),
-            ("Debata Dnia", "Publicystyka", 60),
-        ]
-    } else if grp_low.contains("sport") || low.contains("sport") {
-        &[
-            ("Transmisja Sportowa na Żywo", "Sport", 90),
-            ("Magazyn Skrótów i Analiz", "Sport", 45),
-            ("Wiadomości Sportowe", "Sport", 30),
-        ]
-    } else if grp_low.contains("weather") || grp_low.contains("pogoda") {
-        &[
-            ("Prognoza Pogody i Radar Opadów", "Pogoda", 30),
-            ("Mapa Synoptyczna Europy", "Pogoda", 30),
-            ("Ostrzeżenia Meteorologiczne", "Pogoda", 30),
-        ]
-    } else if grp_low.contains("doc") || grp_low.contains("science") || grp_low.contains("nauka") {
-        &[
-            ("Film Dokumentalny HD", "Dokument", 60),
-            ("Świat Nauki i Technologii", "Popularnonaukowy", 45),
-            ("Reportaż Specjalny", "Dokument", 60),
-        ]
-    } else {
-        &[
-            ("Program na żywo", "Ogólny", 60),
-            ("Pasmo Telewizyjne HD", "Rozrywka", 60),
-            ("Magazyn Specjalny", "Ogólny", 60),
-        ]
-    };
-
-    // Build deterministic continuous schedule starting on the current hour boundary
-    let hour_start = (now_ts / 3600) * 3600;
-    let base_idx = ((now_ts / 3600) as usize) % templates.len();
-    let mut cur_t = hour_start;
-    let mut out = Vec::with_capacity(6);
-    for i in 0..6 {
-        let (title, cat, dur_m) = templates[(base_idx + i) % templates.len()];
-        let dur_s = dur_m * 60;
-        out.push(EpgProgram {
-            title: title.to_string(),
-            category: cat.to_string(),
-            desc: format!("Emisja na żywo kanału {} (harmonogram przewodnika EPG).", channel_name),
-            start_ts: cur_t,
-            stop_ts: cur_t + dur_s,
-        });
-        cur_t += dur_s;
-    }
-    out
-}
-
 pub async fn fetch_channel_epg(
     channel_name: &str,
     tvg_id: Option<&str>,
-    group: &str,
+    _group: &str,
 ) -> EpgChannelResponse {
     let now_ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1192,7 +1925,7 @@ pub async fn fetch_channel_epg(
                     let active: Vec<EpgProgram> = progs
                         .iter()
                         .filter(|p| p.stop_ts > now_ts)
-                        .take(10)
+                        .take(12)
                         .cloned()
                         .collect();
                     if !active.is_empty() {
@@ -1207,18 +1940,21 @@ pub async fn fetch_channel_epg(
     if let Some(programs) = matched {
         EpgChannelResponse {
             ok: true,
+            has_epg: true,
             source: "XMLTV (epg.ovh)".to_string(),
             channel: channel_name.to_string(),
             now_ts,
             programs,
         }
     } else {
+        // Never fabricate fake EPG schedules — clearly report absence of EPG!
         EpgChannelResponse {
             ok: true,
-            source: "Wbudowany EPG".to_string(),
+            has_epg: false,
+            source: "Brak informacji EPG".to_string(),
             channel: channel_name.to_string(),
             now_ts,
-            programs: fallback_epg_programs(channel_name, group, now_ts),
+            programs: Vec::new(),
         }
     }
 }
@@ -1318,5 +2054,58 @@ https://ntv1.akamaized.net/hls/live/master.m3u8
         assert_eq!(progs[0].title, "Serwis Info Wieczór");
         assert_eq!(progs[0].category, "Informacyjny");
         assert_eq!(progs[1].title, "Minęła Dwudziesta");
+    }
+
+    #[test]
+    fn test_managed_iptv_channel_crud_reorder_and_blocklist() {
+        let ch1 = add_managed_channel(
+            "Kanał Testowy 1",
+            "https://example.org/test-managed-1.m3u8",
+            "Polska",
+            "PL",
+            "pl",
+            None,
+            Some("Test1.pl"),
+        )
+        .expect("add ch1");
+        let ch2 = add_managed_channel(
+            "Kanał Testowy 2",
+            "https://example.org/test-managed-2.m3u8",
+            "Informacje",
+            "PL",
+            "pl",
+            None,
+            None,
+        )
+        .expect("add ch2");
+
+        // Edit ch1
+        let edited = update_managed_channel(
+            &ch1.id,
+            "Kanał Testowy 1 HD",
+            "https://example.org/test-managed-1-hd.m3u8",
+            "Polska HD",
+            "PL",
+            "pl",
+            Some("https://example.org/l1.png"),
+            Some("Test1HD.pl"),
+        )
+        .expect("edit ch1");
+        assert_eq!(edited.name, "Kanał Testowy 1 HD");
+        assert_eq!(edited.tvg_id.as_deref(), Some("Test1HD.pl"));
+
+        // Move ch1 up (it was inserted before ch2, so ch2 is at index 0, ch1 at index 1)
+        assert!(move_managed_channel(&ch1.id, "up"));
+        let snap = get_managed_snapshot();
+        let idx1 = snap.channels.iter().position(|c| c.id == ch1.id).unwrap();
+        let idx2 = snap.channels.iter().position(|c| c.id == ch2.id).unwrap();
+        assert!(idx1 < idx2);
+
+        // Delete adds URL to blocked_urls
+        assert!(delete_managed_channel(&ch1.id));
+        assert!(delete_managed_channel(&ch2.id));
+        let snap2 = get_managed_snapshot();
+        assert!(snap2.blocked_urls.iter().any(|u| u == "https://example.org/test-managed-1-hd.m3u8"));
+        clear_blocked_urls();
     }
 }

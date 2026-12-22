@@ -1,6 +1,6 @@
 [package]
 name = "mandarinsdr"
-version = "0.3.0-beta.18"
+version = "0.3.0-beta.19"
 edition = "2024"
 description = "RadioServer by Mandarin — Turbo-optimized WebSDR server in Rust for RTL-SDR Blog V3 & V4 (Windows & Raspberry Pi 4)"
 

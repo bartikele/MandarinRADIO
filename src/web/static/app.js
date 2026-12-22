@@ -582,6 +582,8 @@
       loadAdminUsers();
     } else if (paneName === 'feedback' && isAdmin) {
       loadAdminFeedback();
+    } else if (paneName === 'iptv-admin' && isAdmin) {
+      loadAdminIptvManager(true);
     } else if (paneName === 'receiver') {
       refreshUsbDevices();
     } else if (paneName === 'resources') {
@@ -613,6 +615,7 @@
     if (isAdmin) {
       opts.push(
         ['presets', 'Administracja: Predefiniowane kanały'],
+        ['iptv-admin', 'Administracja: Kanały IPTV'],
         ['dmr-hotspot', 'Administracja: DMR Virtual Hotspot'],
         ['users', 'Administracja: Użytkownicy'],
         ['feedback', 'Administracja: Zgłoszenia i pomysły'],
@@ -4805,6 +4808,8 @@
           applyBankScanStateUi(msg.scan);
         } else if (msg.type === 'system_update' && msg.update) {
           handleGlobalSystemUpdateEvent(msg.update);
+        } else if (msg.type === 'iptv_scan_status' && msg.scan) {
+          applyAdminIptvScanUi(msg.scan);
         } else if (msg.type === 'fm_stations_update' && Array.isArray(msg.stations)) {
           state.fmStations = msg.stations;
           if ($('fm-scan-list')) renderFmScanList(msg.stations);
@@ -9108,7 +9113,7 @@
 
   // ============================================================================
   // FULL-SCREEN IPTV SET-TOP-BOX DECODER MODE (Inspired by dekode app)
-  // One-click TV screen with sliding OSD, live XMLTV/built-in EPG, channel zapping!
+  // Instant neighboring-channel preloading (prev + next warm HLS slots) + Honest EPG!
   // ============================================================================
   const decTv = {
     open: false,
@@ -9116,7 +9121,11 @@
     channels: [],
     currentIndex: 0,
     previewIndex: 0,
-    hls: null,
+    slots: new Map(), // url -> { url, ch, video, hls, ready, failed }
+    activeSlot: null,
+    userMuted: false,
+    userVolume: 1.0,
+    preloadTimer: null,
     osdTimer: null,
     clockTimer: null,
     epgTickTimer: null,
@@ -9124,6 +9133,7 @@
     numTimer: null,
     volTimer: null,
     currentEpg: null,
+    epgLoading: false,
     epgCache: {},
   };
 
@@ -9184,21 +9194,31 @@
   }
 
   function decRenderOsdEpgTick() {
+    const tlRow = $('dec-osd-timeline-row');
+    if (decTv.epgLoading) {
+      if (tlRow) tlRow.classList.add('hidden');
+      if ($('dec-osd-prog-title')) $('dec-osd-prog-title').textContent = 'Sprawdzanie EPG…';
+      if ($('dec-osd-prog-type')) $('dec-osd-prog-type').textContent = '';
+      if ($('dec-osd-next-row')) $('dec-osd-next-row').textContent = '';
+      return;
+    }
+
     const epg = decTv.currentEpg;
     const nowS = Math.floor(Date.now() / 1000);
     let cur = null;
     let next = null;
-    if (epg && Array.isArray(epg.programs) && epg.programs.length) {
+    if (epg && epg.has_epg !== false && Array.isArray(epg.programs) && epg.programs.length) {
       cur = epg.programs.find((p) => p.start_ts <= nowS && p.stop_ts > nowS) || epg.programs[0];
       const idx = epg.programs.indexOf(cur);
       if (idx >= 0 && idx + 1 < epg.programs.length) next = epg.programs[idx + 1];
     }
 
     if (cur) {
+      if (tlRow) tlRow.classList.remove('hidden');
       const dur = Math.max(60, cur.stop_ts - cur.start_ts);
       const elapsed = Math.max(0, Math.min(dur, nowS - cur.start_ts));
       const pct = Math.max(0, Math.min(100, (elapsed / dur) * 100));
-      if ($('dec-osd-prog-title')) $('dec-osd-prog-title').textContent = cur.title || 'Program na żywo';
+      if ($('dec-osd-prog-title')) $('dec-osd-prog-title').textContent = cur.title || 'Brak informacji EPG';
       if ($('dec-osd-prog-type')) $('dec-osd-prog-type').textContent = cur.category ? ` | ${cur.category}` : '';
       if ($('dec-osd-elapsed')) $('dec-osd-elapsed').textContent = decFormatDur(elapsed);
       if ($('dec-osd-duration')) $('dec-osd-duration').textContent = decFormatDur(dur);
@@ -9209,17 +9229,16 @@
           : '';
       }
     } else {
-      if ($('dec-osd-prog-title')) $('dec-osd-prog-title').textContent = 'Program na żywo';
+      // Never fabricate EPG — display clear "Brak informacji EPG" and hide timeline!
+      if (tlRow) tlRow.classList.add('hidden');
+      if ($('dec-osd-prog-title')) $('dec-osd-prog-title').textContent = 'Brak informacji EPG';
       if ($('dec-osd-prog-type')) $('dec-osd-prog-type').textContent = '';
-      if ($('dec-osd-elapsed')) $('dec-osd-elapsed').textContent = 'LIVE';
-      if ($('dec-osd-duration')) $('dec-osd-duration').textContent = '24/7';
-      if ($('dec-osd-progress')) $('dec-osd-progress').style.width = '100%';
       if ($('dec-osd-next-row')) $('dec-osd-next-row').textContent = '';
     }
   }
 
-  function decDetectVideoTech() {
-    const vid = $('dec-video');
+  function decDetectVideoTech(vidEl) {
+    const vid = vidEl || (decTv.activeSlot && decTv.activeSlot.video);
     if (!vid || !vid.videoWidth) return;
     const w = vid.videoWidth;
     const h = vid.videoHeight;
@@ -9241,7 +9260,7 @@
       const q0 = vid.getVideoPlaybackQuality();
       const t0 = performance.now();
       setTimeout(() => {
-        if (!decTv.open || !vid.videoWidth) return;
+        if (!decTv.open || !decTv.activeSlot || decTv.activeSlot.video !== vid || !vid.videoWidth) return;
         const q1 = vid.getVideoPlaybackQuality();
         const dt = (performance.now() - t0) / 1000;
         let fps = dt > 0.2 ? Math.round((q1.totalVideoFrames - q0.totalVideoFrames) / dt) : 0;
@@ -9253,6 +9272,165 @@
           $('dec-osd-tech').textContent = `${baseTxt}${fps > 0 ? ` • ${fps} FPS` : ''} • Sterowanie: ↑/↓ kanały, 0-9 numer, E przewodnik EPG, Esc wyjście`;
         }
       }, 750);
+    }
+  }
+
+  function decDestroySlot(slot) {
+    if (!slot) return;
+    if (slot.hls) {
+      try { slot.hls.destroy(); } catch (_) {}
+      slot.hls = null;
+    }
+    if (slot.video) {
+      try {
+        slot.video.pause();
+        slot.video.removeAttribute('src');
+        slot.video.load();
+        if (slot.video.parentElement) slot.video.parentElement.removeChild(slot.video);
+      } catch (_) {}
+      slot.video = null;
+    }
+  }
+
+  function decDestroyAllSlots() {
+    clearTimeout(decTv.preloadTimer);
+    for (const slot of decTv.slots.values()) {
+      decDestroySlot(slot);
+    }
+    decTv.slots.clear();
+    decTv.activeSlot = null;
+    const stage = $('dec-video-stage');
+    if (stage) stage.innerHTML = '';
+  }
+
+  function decCreateSlot(ch, isActive) {
+    const stage = $('dec-video-stage');
+    if (!stage || !ch || !ch.url) return null;
+
+    const vid = document.createElement('video');
+    vid.className = 'dec-slot-video' + (isActive ? ' is-active' : '');
+    vid.autoplay = true;
+    vid.playsInline = true;
+    vid.muted = !isActive || decTv.userMuted;
+    vid.volume = decTv.userVolume;
+    stage.appendChild(vid);
+
+    const slot = {
+      url: ch.url,
+      ch,
+      video: vid,
+      hls: null,
+      ready: false,
+      failed: false,
+      failMsg: '',
+    };
+    decTv.slots.set(ch.url, slot);
+
+    vid.addEventListener('canplay', () => {
+      slot.ready = true;
+      if (decTv.open && decTv.activeSlot === slot) {
+        if ($('dec-loader')) $('dec-loader').classList.add('hidden');
+        decDetectVideoTech(vid);
+      }
+    });
+    vid.addEventListener('playing', () => {
+      slot.ready = true;
+      slot.failed = false;
+      if (decTv.open && decTv.activeSlot === slot) {
+        if ($('dec-loader')) $('dec-loader').classList.add('hidden');
+        decDetectVideoTech(vid);
+      }
+    });
+    vid.addEventListener('waiting', () => {
+      if (decTv.open && decTv.activeSlot === slot && $('dec-loader')) {
+        $('dec-loader').classList.remove('hidden');
+        if ($('dec-loader-status')) $('dec-loader-status').textContent = 'Buforowanie…';
+      }
+    });
+
+    const proxied = buildIptvProxyUrl(ch.url);
+    const isDirect = /\.(mp4|webm|ogg)(\?|$)/i.test(ch.url);
+    if (isDirect) {
+      vid.src = proxied;
+      vid.play().catch(() => {});
+      return slot;
+    }
+
+    ensureHlsJsLoaded().then((HlsLib) => {
+      // Ensure slot wasn't evicted while HLS.js was loading
+      if (!decTv.open || decTv.slots.get(ch.url) !== slot || !slot.video) return;
+      if (HlsLib && HlsLib.isSupported()) {
+        const hls = new HlsLib({
+          enableWorker: true,
+          lowLatencyMode: true,
+          startFragPrefetch: true,
+          liveSyncDurationCount: 1,
+          maxBufferLength: 4,
+          maxMaxBufferLength: 6,
+          backBufferLength: 2,
+          capLevelToPlayerSize: true,
+        });
+        slot.hls = hls;
+        hls.loadSource(proxied);
+        hls.attachMedia(vid);
+        hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
+          vid.play().catch(() => {});
+        });
+        hls.on(HlsLib.Events.ERROR, (_ev, data) => {
+          if (data && data.fatal) {
+            if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR) {
+              hls.recoverMediaError();
+            } else {
+              slot.failed = true;
+              slot.failMsg = `Strumień niedostępny (${data.details || 'błąd sieci'}) — użyj ↑/↓ aby zmienić kanał`;
+              if (decTv.open && decTv.activeSlot === slot) {
+                if ($('dec-loader')) $('dec-loader').classList.remove('hidden');
+                if ($('dec-loader-status')) $('dec-loader-status').textContent = slot.failMsg;
+              }
+            }
+          }
+        });
+      } else if (vid.canPlayType('application/vnd.apple.mpegurl')) {
+        vid.src = proxied;
+        vid.play().catch(() => {});
+      }
+    });
+
+    return slot;
+  }
+
+  function decSyncNeighborPreloads() {
+    if (!decTv.open || !decTv.channels.length) return;
+    const n = decTv.channels.length;
+    const cur = decTv.currentIndex;
+    const nextIdx = (cur + 1) % n;
+    const prevIdx = (cur - 1 + n) % n;
+
+    const keepUrls = new Set();
+    const curCh = decTv.channels[cur];
+    const nextCh = n > 1 ? decTv.channels[nextIdx] : null;
+    const prevCh = n > 2 ? decTv.channels[prevIdx] : null;
+
+    if (curCh) keepUrls.add(curCh.url);
+    if (nextCh) keepUrls.add(nextCh.url);
+    if (prevCh) keepUrls.add(prevCh.url);
+
+    // Evict any slots outside {prev, current, next} so max 3 warm streams run at once
+    for (const [url, slot] of Array.from(decTv.slots.entries())) {
+      if (!keepUrls.has(url)) {
+        decDestroySlot(slot);
+        decTv.slots.delete(url);
+      }
+    }
+
+    // Warm-preload NEXT and PREV channels silently (muted, decoded, ready for 0ms instant cutover!)
+    for (const neighbor of [nextCh, prevCh]) {
+      if (!neighbor || !neighbor.url) continue;
+      if (!decTv.slots.has(neighbor.url)) {
+        decCreateSlot(neighbor, false);
+      }
+      // Also prefetch EPG for neighbors so OSD program info is instant too!
+      decFetchEpg(neighbor);
     }
   }
 
@@ -9284,80 +9462,78 @@
         logoFb.classList.remove('hidden');
       }
     }
-    if ($('dec-loader')) $('dec-loader').classList.remove('hidden');
-    if ($('dec-loader-status')) $('dec-loader-status').textContent = 'Wczytywanie strumienia…';
     if ($('dec-loader-channel')) $('dec-loader-channel').textContent = `${chNum}. ${ch.name}`;
     if ($('dec-osd-res-badge')) $('dec-osd-res-badge').classList.add('hidden');
 
-    decTv.currentEpg = null;
-    decRenderOsdEpgTick();
-    decTriggerOsd(5500);
+    // Check if EPG is already cached (instant display!) or fetch asynchronously
+    const epgCacheKey = `${ch.tvg_id || ''}|${ch.name}|${ch.group || ''}`;
+    const cachedEpg = decTv.epgCache[epgCacheKey];
+    if (cachedEpg && Date.now() - cachedEpg.at < 10 * 60 * 1000) {
+      decTv.currentEpg = cachedEpg.data;
+      decTv.epgLoading = false;
+      decRenderOsdEpgTick();
+    } else {
+      decTv.currentEpg = null;
+      decTv.epgLoading = true;
+      decRenderOsdEpgTick();
+      decFetchEpg(ch).then((epgData) => {
+        if (decTv.open && decTv.channels[decTv.currentIndex]?.url === ch.url) {
+          decTv.currentEpg = epgData;
+          decTv.epgLoading = false;
+          decRenderOsdEpgTick();
+        }
+      });
+    }
+
+    decTriggerOsd(5000);
     if (decTv.epgOpen) {
       decRenderEpgChannelList();
       decShowEpgScheduleFor(decTv.currentIndex);
     }
 
-    // Fetch live EPG asynchronously
-    decFetchEpg(ch).then((epgData) => {
-      if (decTv.open && decTv.channels[decTv.currentIndex]?.url === ch.url) {
-        decTv.currentEpg = epgData;
-        decRenderOsdEpgTick();
+    // Mute and hide previous active slot (keeping it warm if it's now prev/next neighbor!)
+    for (const s of decTv.slots.values()) {
+      if (s.video) {
+        s.video.muted = true;
+        s.video.classList.remove('is-active');
       }
-    });
-
-    // Tear down previous HLS
-    if (decTv.hls) {
-      try { decTv.hls.destroy(); } catch (_) {}
-      decTv.hls = null;
-    }
-    const vid = $('dec-video');
-    if (!vid) return;
-    try {
-      vid.pause();
-      vid.removeAttribute('src');
-      vid.load();
-    } catch (_) {}
-
-    const proxied = buildIptvProxyUrl(ch.url);
-    const isDirect = /\.(mp4|webm|ogg)(\?|$)/i.test(ch.url);
-    if (isDirect) {
-      vid.src = proxied;
-      vid.play().catch(() => {});
-      return;
     }
 
-    const HlsLib = await ensureHlsJsLoaded();
-    if (!decTv.open || decTv.channels[decTv.currentIndex]?.url !== ch.url) return;
-
-    if (HlsLib && HlsLib.isSupported()) {
-      const hls = new HlsLib({
-        enableWorker: true,
-        lowLatencyMode: true,
-        liveSyncDurationCount: 2,
-        maxMaxBufferLength: 8,
-      });
-      decTv.hls = hls;
-      hls.loadSource(proxied);
-      hls.attachMedia(vid);
-      hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
-        vid.play().catch(() => {});
-      });
-      hls.on(HlsLib.Events.ERROR, (_ev, data) => {
-        if (data && data.fatal) {
-          if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR) {
-            hls.recoverMediaError();
-          } else {
-            if ($('dec-loader')) $('dec-loader').classList.remove('hidden');
-            if ($('dec-loader-status')) {
-              $('dec-loader-status').textContent = `Strumień niedostępny (${data.details || 'błąd sieci'}) — użyj ↑/↓ aby zmienić kanał`;
-            }
-          }
-        }
-      });
-    } else if (vid.canPlayType('application/vnd.apple.mpegurl')) {
-      vid.src = proxied;
-      vid.play().catch(() => {});
+    // Check warm preload cache for instant 0ms switch!
+    let slot = decTv.slots.get(ch.url);
+    if (slot && slot.failed) {
+      decDestroySlot(slot);
+      decTv.slots.delete(ch.url);
+      slot = null;
     }
+
+    let instantHit = false;
+    if (slot && slot.video) {
+      decTv.activeSlot = slot;
+      slot.video.classList.add('is-active');
+      slot.video.muted = decTv.userMuted;
+      slot.video.volume = decTv.userVolume;
+      slot.video.play().catch(() => {});
+      if (slot.ready || slot.video.readyState >= 2) {
+        instantHit = true;
+        if ($('dec-loader')) $('dec-loader').classList.add('hidden');
+        decDetectVideoTech(slot.video);
+      } else {
+        if ($('dec-loader')) $('dec-loader').classList.remove('hidden');
+        if ($('dec-loader-status')) $('dec-loader-status').textContent = 'Przełączanie kanału…';
+      }
+    } else {
+      if ($('dec-loader')) $('dec-loader').classList.remove('hidden');
+      if ($('dec-loader-status')) $('dec-loader-status').textContent = 'Wczytywanie strumienia…';
+      slot = decCreateSlot(ch, true);
+      decTv.activeSlot = slot;
+    }
+
+    // Immediately warm-preload new neighboring channels (slight stagger on cold miss so active gets priority)
+    clearTimeout(decTv.preloadTimer);
+    decTv.preloadTimer = setTimeout(() => {
+      decSyncNeighborPreloads();
+    }, instantHit ? 60 : 180);
   }
 
   function decRenderEpgChannelList() {
@@ -9414,14 +9590,16 @@
       };
     }
     const listEl = $('dec-epg-sch-list');
-    if (listEl) listEl.innerHTML = '<div class="mode-desc">Ładowanie programu TV (EPG)…</div>';
+    if (listEl) listEl.innerHTML = '<div class="mode-desc">Sprawdzanie programu TV (EPG)…</div>';
 
     const data = await decFetchEpg(ch);
     if (decTv.previewIndex !== idx || !listEl) return;
-    if ($('dec-epg-source-pill') && data?.source) $('dec-epg-source-pill').textContent = data.source;
-    const progs = data?.programs || [];
+    const progs = (data && data.has_epg !== false && Array.isArray(data.programs)) ? data.programs : [];
+    if ($('dec-epg-source-pill')) {
+      $('dec-epg-source-pill').textContent = progs.length ? (data.source || 'XMLTV') : 'Brak informacji EPG';
+    }
     if (!progs.length) {
-      listEl.innerHTML = '<div class="mode-desc">Brak danych EPG dla tego kanału.</div>';
+      listEl.innerHTML = '<div class="mode-desc">Brak informacji EPG</div>';
       return;
     }
     const nowS = Math.floor(Date.now() / 1000);
@@ -9471,6 +9649,7 @@
     const prevUrl = iptvState.activeUrl;
     stopIptvPlayback(true);
     if (state.audioActive && typeof toggleAudio === 'function') toggleAudio();
+    decDestroyAllSlots();
 
     if (!iptvState.channels.length) {
       await loadIptvCatalog(iptvState.category || 'pl');
@@ -9508,16 +9687,10 @@
     clearTimeout(decTv.osdTimer);
     clearTimeout(decTv.numTimer);
     clearTimeout(decTv.volTimer);
+    clearTimeout(decTv.preloadTimer);
     clearInterval(decTv.clockTimer);
     clearInterval(decTv.epgTickTimer);
-    if (decTv.hls) {
-      try { decTv.hls.destroy(); } catch (_) {}
-      decTv.hls = null;
-    }
-    const vid = $('dec-video');
-    if (vid) {
-      try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (_) {}
-    }
+    decDestroyAllSlots();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     if ($('iptv-decoder-screen')) $('iptv-decoder-screen').classList.add('hidden');
   }
@@ -9530,10 +9703,10 @@
   if ($('btn-dec-ch-prev')) $('btn-dec-ch-prev').onclick = () => decPlayIndex(decTv.currentIndex - 1);
   if ($('btn-dec-ch-next')) $('btn-dec-ch-next').onclick = () => decPlayIndex(decTv.currentIndex + 1);
   if ($('btn-dec-mute')) $('btn-dec-mute').onclick = () => {
-    const v = $('dec-video');
-    if (!v) return;
-    v.muted = !v.muted;
-    decShowVolumeOsd(v.volume, v.muted);
+    decTv.userMuted = !decTv.userMuted;
+    const v = decTv.activeSlot && decTv.activeSlot.video;
+    if (v) v.muted = decTv.userMuted;
+    decShowVolumeOsd(decTv.userVolume, decTv.userMuted);
   };
   if ($('btn-dec-fs')) $('btn-dec-fs').onclick = () => {
     const scr = $('iptv-decoder-screen');
@@ -9553,22 +9726,10 @@
       if (decTv.channels.length) decShowEpgScheduleFor(0);
     };
   });
-  if ($('dec-video')) {
-    $('dec-video').addEventListener('playing', () => {
-      if ($('dec-loader')) $('dec-loader').classList.add('hidden');
-      decDetectVideoTech();
-    });
-    $('dec-video').addEventListener('waiting', () => {
-      if (decTv.open && $('dec-loader')) {
-        $('dec-loader').classList.remove('hidden');
-        if ($('dec-loader-status')) $('dec-loader-status').textContent = 'Buforowanie…';
-      }
-    });
-  }
   if ($('iptv-decoder-screen')) {
     $('iptv-decoder-screen').addEventListener('mousemove', () => decTriggerOsd(4500));
     $('iptv-decoder-screen').addEventListener('click', (e) => {
-      if (e.target && (e.target.id === 'dec-video' || e.target.classList.contains('dec-video-wrap'))) {
+      if (e.target && (e.target.classList.contains('dec-slot-video') || e.target.classList.contains('dec-video-wrap'))) {
         decTriggerOsd(5000);
       }
     });
@@ -9639,12 +9800,14 @@
     }
     if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !decTv.epgOpen) {
       e.preventDefault();
-      const v = $('dec-video');
+      decTv.userMuted = false;
+      decTv.userVolume = Math.max(0, Math.min(1, decTv.userVolume + (e.key === 'ArrowRight' ? 0.1 : -0.1)));
+      const v = decTv.activeSlot && decTv.activeSlot.video;
       if (v) {
         v.muted = false;
-        v.volume = Math.max(0, Math.min(1, v.volume + (e.key === 'ArrowRight' ? 0.1 : -0.1)));
-        decShowVolumeOsd(v.volume, v.muted);
+        v.volume = decTv.userVolume;
       }
+      decShowVolumeOsd(decTv.userVolume, decTv.userMuted);
       return;
     }
     if (/^[0-9]$/.test(e.key) && !decTv.epgOpen) {
@@ -9666,6 +9829,327 @@
       }, 950);
     }
   });
+
+  // ============================================================================
+  // ADMIN SETTINGS: EDITABLE IPTV CHANNEL LIST & 30-SECOND SEQUENTIAL SCANNER
+  // ============================================================================
+  const admIptvState = {
+    channels: [],
+    blockedCount: 0,
+    scan: null,
+    lastRemovedCount: 0,
+  };
+
+  function invalidateIptvPlayerList() {
+    iptvState.loadedOnce = false;
+    if (state.iptvLocalMode || (state.advancedOpen && state.advActiveFeatureId === 'tv_iptv')) {
+      loadIptvCatalog(iptvState.category || 'pl', { refresh: true });
+    }
+  }
+
+  async function loadAdminIptvManager(autoInit = false) {
+    if (!state.user || state.user.role !== 'admin') return;
+    const listEl = $('adm-iptv-ch-list');
+    if (listEl && !admIptvState.channels.length) {
+      listEl.innerHTML = '<div class="mode-desc" style="padding:12px 0">Ładowanie i synchronizowanie listy kanałów IPTV…</div>';
+    }
+    try {
+      const qs = autoInit ? '?init=1' : '';
+      const res = await apiFetch(`/api/admin/iptv/channels${qs}`).then((r) => r.json());
+      if (res && res.ok) {
+        admIptvState.channels = Array.isArray(res.channels) ? res.channels : [];
+        admIptvState.blockedCount = Number(res.blocked_count || 0);
+        if ($('adm-iptv-blocked-cnt')) $('adm-iptv-blocked-cnt').textContent = String(admIptvState.blockedCount);
+        renderAdminIptvList();
+        if (res.scan) applyAdminIptvScanUi(res.scan, { skipReload: true });
+      }
+    } catch (e) {
+      if ($('adm-iptv-msg')) $('adm-iptv-msg').textContent = 'Błąd ładowania listy IPTV: ' + e;
+    }
+  }
+
+  function applyAdminIptvScanUi(scan, opts = {}) {
+    if (!scan) return;
+    const prevRunning = !!(admIptvState.scan && admIptvState.scan.running);
+    const prevRemoved = admIptvState.lastRemovedCount || 0;
+    admIptvState.scan = scan;
+    admIptvState.lastRemovedCount = Number(scan.removed_count || 0);
+
+    const pill = $('adm-iptv-scan-pill');
+    const startBtn = $('btn-adm-iptv-scan-start');
+    const stopBtn = $('btn-adm-iptv-scan-stop');
+    const box = $('adm-iptv-scan-progress-box');
+    const msgEl = $('adm-iptv-scan-msg');
+    const cntEl = $('adm-iptv-scan-counters');
+    const fillEl = $('adm-iptv-scan-fill');
+    const logEl = $('adm-iptv-scan-log');
+
+    if (pill) {
+      pill.textContent = scan.running ? `SKANOWANIE ${scan.checked}/${scan.total}` : 'Bezczynny';
+      pill.classList.toggle('pill-accent', !!scan.running);
+    }
+    if (startBtn) startBtn.disabled = !!scan.running;
+    if (stopBtn) stopBtn.classList.toggle('hidden', !scan.running);
+    if (box) box.classList.toggle('hidden', !scan.running && scan.checked === 0 && !(scan.recent_log && scan.recent_log.length));
+    if (msgEl) msgEl.textContent = scan.message || '';
+    if (cntEl) cntEl.textContent = `${scan.checked} / ${scan.total} • OK: ${scan.ok_count} • Usunięte: ${scan.removed_count}`;
+    if (fillEl) {
+      const pct = scan.total > 0 ? Math.min(100, (scan.checked / scan.total) * 100) : 0;
+      fillEl.style.width = `${pct.toFixed(1)}%`;
+    }
+    if (logEl && Array.isArray(scan.recent_log)) {
+      logEl.innerHTML = scan.recent_log.map((line) => {
+        const cls = line.startsWith('✓') ? 'ok-line' : (line.startsWith('✕') ? 'del-line' : '');
+        return `<div class="${cls}">${escapeHtml(line)}</div>`;
+      }).join('');
+    }
+
+    // Refresh editable list whenever a channel was deleted or scan finished
+    if (!opts.skipReload && (scan.removed_count > prevRemoved || (prevRunning && !scan.running))) {
+      loadAdminIptvManager(false);
+      invalidateIptvPlayerList();
+    }
+  }
+
+  function openAdminIptvEditForm(ch = null) {
+    const form = $('adm-iptv-edit-form');
+    if (!form) return;
+    form.classList.remove('hidden');
+    if ($('adm-iptv-edit-msg')) $('adm-iptv-edit-msg').textContent = '';
+    if (ch) {
+      if ($('adm-iptv-edit-id')) $('adm-iptv-edit-id').value = ch.id;
+      if ($('adm-iptv-edit-title')) $('adm-iptv-edit-title').textContent = `Edycja kanału: ${ch.name}`;
+      if ($('adm-iptv-f-name')) $('adm-iptv-f-name').value = ch.name || '';
+      if ($('adm-iptv-f-cat')) $('adm-iptv-f-cat').value = ch.category || 'pl';
+      if ($('adm-iptv-f-group')) $('adm-iptv-f-group').value = ch.group || '';
+      if ($('adm-iptv-f-country')) $('adm-iptv-f-country').value = ch.country || 'PL';
+      if ($('adm-iptv-f-url')) $('adm-iptv-f-url').value = ch.url || '';
+      if ($('adm-iptv-f-logo')) $('adm-iptv-f-logo').value = ch.logo || '';
+      if ($('adm-iptv-f-tvgid')) $('adm-iptv-f-tvgid').value = ch.tvg_id || '';
+    } else {
+      if ($('adm-iptv-edit-id')) $('adm-iptv-edit-id').value = '';
+      if ($('adm-iptv-edit-title')) $('adm-iptv-edit-title').textContent = 'Dodaj nowy kanał IPTV';
+      if ($('adm-iptv-f-name')) $('adm-iptv-f-name').value = '';
+      if ($('adm-iptv-f-cat')) $('adm-iptv-f-cat').value = ($('adm-iptv-filter-cat')?.value && $('adm-iptv-filter-cat').value !== 'all') ? $('adm-iptv-filter-cat').value : 'pl';
+      if ($('adm-iptv-f-group')) $('adm-iptv-f-group').value = 'Polska';
+      if ($('adm-iptv-f-country')) $('adm-iptv-f-country').value = 'PL';
+      if ($('adm-iptv-f-url')) $('adm-iptv-f-url').value = '';
+      if ($('adm-iptv-f-logo')) $('adm-iptv-f-logo').value = '';
+      if ($('adm-iptv-f-tvgid')) $('adm-iptv-f-tvgid').value = '';
+    }
+    if ($('adm-iptv-f-name')) $('adm-iptv-f-name').focus();
+  }
+
+  function renderAdminIptvList() {
+    const listEl = $('adm-iptv-ch-list');
+    if (!listEl) return;
+    const cat = $('adm-iptv-filter-cat') ? $('adm-iptv-filter-cat').value : 'all';
+    const q = ($('adm-iptv-search')?.value || '').trim().toLowerCase();
+
+    const filtered = admIptvState.channels.filter((c) => {
+      if (cat && cat !== 'all') {
+        if (cat === 'pl') {
+          const isPl = c.category === 'pl' || String(c.country || '').toUpperCase() === 'PL' || String(c.country || '').toUpperCase() === 'ALL';
+          if (!isPl) return false;
+        } else if (c.category !== cat) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return `${c.name} ${c.group} ${c.url} ${c.country} ${c.tvg_id || ''}`.toLowerCase().includes(q);
+    });
+
+    if ($('adm-iptv-ch-count')) {
+      $('adm-iptv-ch-count').textContent = `${filtered.length} / ${admIptvState.channels.length} kanałów`;
+    }
+    if (!filtered.length) {
+      listEl.innerHTML = '<div class="mode-desc" style="padding:12px 0">Brak kanałów w tym filtrze — kliknij „Synchronizuj FTA” lub „+ Dodaj kanał”.</div>';
+      return;
+    }
+
+    listEl.innerHTML = filtered.map((ch, idx) => {
+      const logo = ch.logo
+        ? `<img class="adm-iptv-ch-logo" src="${escapeHtml(ch.logo)}" loading="lazy" alt="" onerror="this.style.display='none'" />`
+        : '';
+      const okBadge = ch.last_check_ok === true
+        ? `<span class="adm-iptv-badge-ok tnum">OK${ch.last_check_ms ? ` ${ch.last_check_ms} ms` : ''}</span>`
+        : '';
+      const tvgBadge = ch.tvg_id ? `<span class="pill" style="font-size:10px">EPG: ${escapeHtml(ch.tvg_id)}</span>` : '';
+      return `<div class="adm-iptv-ch-row" data-adm-chid="${escapeHtml(ch.id)}">`
+        + `<span class="adm-iptv-ch-num tnum">${idx + 1}.</span>`
+        + logo
+        + `<div class="adm-iptv-ch-info">`
+        + `<div class="adm-iptv-ch-title"><strong>${escapeHtml(ch.name)}</strong><span class="pill" style="font-size:10px">${escapeHtml(ch.category.toUpperCase())} • ${escapeHtml(ch.group || '')}</span>${okBadge}${tvgBadge}</div>`
+        + `<div class="adm-iptv-ch-url tnum" title="${escapeHtml(ch.url)}">${escapeHtml(ch.url)}</div>`
+        + `</div>`
+        + `<div class="adm-iptv-ch-acts">`
+        + `<button type="button" class="btn btn-sm" data-adm-act="up" title="Przesuń wyżej">↑</button>`
+        + `<button type="button" class="btn btn-sm" data-adm-act="down" title="Przesuń niżej">↓</button>`
+        + `<button type="button" class="btn btn-sm" data-adm-act="edit">Edytuj</button>`
+        + `<button type="button" class="btn btn-sm" style="color:#ff6961" data-adm-act="del">Usuń</button>`
+        + `</div></div>`;
+    }).join('');
+
+    listEl.querySelectorAll('.adm-iptv-ch-row').forEach((row) => {
+      const id = row.dataset.admChid;
+      const ch = admIptvState.channels.find((c) => c.id === id);
+      row.querySelectorAll('[data-adm-act]').forEach((btn) => {
+        btn.onclick = async () => {
+          const act = btn.dataset.admAct;
+          if (act === 'edit' && ch) {
+            openAdminIptvEditForm(ch);
+          } else if (act === 'up' || act === 'down') {
+            const res = await apiFetch(`/api/admin/iptv/channels/${encodeURIComponent(id)}/move`, {
+              method: 'POST',
+              body: JSON.stringify({ direction: act }),
+            }).then((r) => r.json());
+            if (res && Array.isArray(res.channels)) {
+              admIptvState.channels = res.channels;
+              renderAdminIptvList();
+              invalidateIptvPlayerList();
+            }
+          } else if (act === 'del') {
+            const res = await apiFetch(`/api/admin/iptv/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }).then((r) => r.json());
+            if (res && Array.isArray(res.channels)) {
+              admIptvState.channels = res.channels;
+              admIptvState.blockedCount = Number(res.blocked_count || 0);
+              if ($('adm-iptv-blocked-cnt')) $('adm-iptv-blocked-cnt').textContent = String(admIptvState.blockedCount);
+              renderAdminIptvList();
+              invalidateIptvPlayerList();
+            }
+          }
+        };
+      });
+    });
+  }
+
+  if ($('adm-iptv-search')) $('adm-iptv-search').oninput = renderAdminIptvList;
+  if ($('adm-iptv-filter-cat')) $('adm-iptv-filter-cat').onchange = renderAdminIptvList;
+  if ($('btn-adm-iptv-add-open')) $('btn-adm-iptv-add-open').onclick = () => openAdminIptvEditForm(null);
+  if ($('btn-adm-iptv-edit-cancel')) $('btn-adm-iptv-edit-cancel').onclick = () => $('adm-iptv-edit-form')?.classList.add('hidden');
+  if ($('adm-iptv-edit-form')) {
+    $('adm-iptv-edit-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const id = ($('adm-iptv-edit-id')?.value || '').trim();
+      const payload = {
+        name: ($('adm-iptv-f-name')?.value || '').trim(),
+        url: ($('adm-iptv-f-url')?.value || '').trim(),
+        category: $('adm-iptv-f-cat')?.value || 'pl',
+        group: ($('adm-iptv-f-group')?.value || '').trim(),
+        country: ($('adm-iptv-f-country')?.value || '').trim(),
+        logo: ($('adm-iptv-f-logo')?.value || '').trim() || null,
+        tvg_id: ($('adm-iptv-f-tvgid')?.value || '').trim() || null,
+      };
+      if ($('adm-iptv-edit-msg')) $('adm-iptv-edit-msg').textContent = 'Zapisywanie…';
+      try {
+        const url = id ? `/api/admin/iptv/channels/${encodeURIComponent(id)}` : '/api/admin/iptv/channels';
+        const res = await apiFetch(url, {
+          method: id ? 'PUT' : 'POST',
+          body: JSON.stringify(payload),
+        }).then((r) => r.json());
+        if (res && res.ok) {
+          admIptvState.channels = Array.isArray(res.channels) ? res.channels : admIptvState.channels;
+          admIptvState.blockedCount = Number(res.blocked_count || 0);
+          if ($('adm-iptv-blocked-cnt')) $('adm-iptv-blocked-cnt').textContent = String(admIptvState.blockedCount);
+          $('adm-iptv-edit-form').classList.add('hidden');
+          if ($('adm-iptv-msg')) $('adm-iptv-msg').textContent = res.message || 'Zapisano.';
+          renderAdminIptvList();
+          invalidateIptvPlayerList();
+        } else if ($('adm-iptv-edit-msg')) {
+          $('adm-iptv-edit-msg').textContent = (res && res.message) || 'Błąd zapisu.';
+        }
+      } catch (err) {
+        if ($('adm-iptv-edit-msg')) $('adm-iptv-edit-msg').textContent = 'Błąd: ' + err;
+      }
+    };
+  }
+  if ($('btn-adm-iptv-sync')) {
+    $('btn-adm-iptv-sync').onclick = async () => {
+      if ($('adm-iptv-msg')) $('adm-iptv-msg').textContent = 'Synchronizowanie publicznych kanałów FTA…';
+      try {
+        const res = await apiFetch('/api/admin/iptv/channels/sync', {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }).then((r) => r.json());
+        if (res && res.ok) {
+          admIptvState.channels = Array.isArray(res.channels) ? res.channels : [];
+          admIptvState.blockedCount = Number(res.blocked_count || 0);
+          if ($('adm-iptv-blocked-cnt')) $('adm-iptv-blocked-cnt').textContent = String(admIptvState.blockedCount);
+          if ($('adm-iptv-msg')) $('adm-iptv-msg').textContent = res.message || 'Zsynchronizowano.';
+          renderAdminIptvList();
+          invalidateIptvPlayerList();
+        } else if ($('adm-iptv-msg')) {
+          $('adm-iptv-msg').textContent = (res && res.message) || 'Błąd synchronizacji.';
+        }
+      } catch (e) {
+        if ($('adm-iptv-msg')) $('adm-iptv-msg').textContent = 'Błąd: ' + e;
+      }
+    };
+  }
+  if ($('btn-adm-iptv-import-m3u')) {
+    $('btn-adm-iptv-import-m3u').onclick = async () => {
+      const m3uUrl = ($('adm-iptv-m3u-url')?.value || '').trim();
+      if (!m3uUrl) return;
+      const targetCat = $('adm-iptv-m3u-cat')?.value || 'pl';
+      if ($('adm-iptv-msg')) $('adm-iptv-msg').textContent = 'Importowanie playlisty M3U…';
+      try {
+        const res = await apiFetch('/api/admin/iptv/channels/sync', {
+          method: 'POST',
+          body: JSON.stringify({ custom_m3u: m3uUrl, custom_category: targetCat }),
+        }).then((r) => r.json());
+        if (res && res.ok) {
+          admIptvState.channels = Array.isArray(res.channels) ? res.channels : [];
+          if ($('adm-iptv-m3u-url')) $('adm-iptv-m3u-url').value = '';
+          if ($('adm-iptv-msg')) $('adm-iptv-msg').textContent = res.message || 'Zaimportowano.';
+          renderAdminIptvList();
+          invalidateIptvPlayerList();
+        } else if ($('adm-iptv-msg')) {
+          $('adm-iptv-msg').textContent = (res && res.message) || 'Błąd importu M3U.';
+        }
+      } catch (e) {
+        if ($('adm-iptv-msg')) $('adm-iptv-msg').textContent = 'Błąd: ' + e;
+      }
+    };
+  }
+  if ($('btn-adm-iptv-clear-blocked')) {
+    $('btn-adm-iptv-clear-blocked').onclick = async () => {
+      if (!admIptvState.blockedCount) return;
+      if (!confirm(`Odblokować ${admIptvState.blockedCount} wcześniej usuniętych adresów URL (pozwoli je ponownie zaimportować przez „Synchronizuj FTA”)?`)) return;
+      const res = await apiFetch('/api/admin/iptv/channels/clear-blocked', { method: 'POST' }).then((r) => r.json());
+      if (res && res.ok) {
+        admIptvState.blockedCount = 0;
+        if ($('adm-iptv-blocked-cnt')) $('adm-iptv-blocked-cnt').textContent = '0';
+        if ($('adm-iptv-msg')) $('adm-iptv-msg').textContent = res.message || 'Odblokowano.';
+      }
+    };
+  }
+  if ($('btn-adm-iptv-scan-start')) {
+    $('btn-adm-iptv-scan-start').onclick = async () => {
+      const cat = $('adm-iptv-scan-cat')?.value || 'pl';
+      const timeoutSec = Number($('adm-iptv-scan-timeout')?.value || 30);
+      try {
+        const res = await apiFetch('/api/admin/iptv/scan/start', {
+          method: 'POST',
+          body: JSON.stringify({ category: cat, timeout_sec: timeoutSec }),
+        }).then((r) => r.json());
+        if (res && res.ok && res.scan) {
+          applyAdminIptvScanUi(res.scan, { skipReload: true });
+        } else if ($('adm-iptv-msg')) {
+          $('adm-iptv-msg').textContent = (res && res.message) || 'Nie można rozpocząć skanowania.';
+        }
+      } catch (e) {
+        if ($('adm-iptv-msg')) $('adm-iptv-msg').textContent = 'Błąd uruchamiania skanowania: ' + e;
+      }
+    };
+  }
+  if ($('btn-adm-iptv-scan-stop')) {
+    $('btn-adm-iptv-scan-stop').onclick = async () => {
+      try {
+        const res = await apiFetch('/api/admin/iptv/scan/stop', { method: 'POST' }).then((r) => r.json());
+        if (res && res.scan) applyAdminIptvScanUi(res.scan, { skipReload: true });
+      } catch (_) {}
+    };
+  }
 
   // ============================================================================
   // NORMAL-MODE SMART CHANNEL BANK SCANNER & SAVED SCAN LISTS MANAGER

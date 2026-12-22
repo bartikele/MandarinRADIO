@@ -5672,11 +5672,172 @@ body.iptv-local-active #mobile-player-card {
   justify-content: center;
   background: #000;
 }
-#dec-video {
+#dec-video,
+.dec-slot-video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
   background: #000;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.dec-slot-video.is-active {
+  opacity: 1;
+  z-index: 2;
+}
+
+/* Admin Settings: IPTV Channel Editor & 30s Health Scanner */
+.adm-iptv-scan-controls,
+.adm-iptv-import-row,
+.adm-iptv-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+.adm-iptv-import-row input,
+.adm-iptv-filter-row input {
+  flex: 1;
+  min-width: 200px;
+  background: #0b0e14;
+  border: 1px solid #262c3a;
+  border-radius: 8px;
+  padding: 7px 11px;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.adm-iptv-scan-box {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #0b0e15;
+  border: 1px solid #242b3a;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.adm-iptv-scan-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.adm-iptv-scan-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.adm-iptv-scan-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #ff8c00, #ffb800);
+  transition: width 0.25s ease;
+}
+.adm-iptv-scan-log {
+  max-height: 150px;
+  overflow-y: auto;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.adm-iptv-scan-log .ok-line { color: #4ade80; }
+.adm-iptv-scan-log .del-line { color: #ff6961; }
+.adm-iptv-edit-form {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #0c1018;
+  border: 1px solid rgba(255, 140, 0, 0.35);
+}
+.adm-iptv-edit-head,
+.adm-iptv-edit-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.adm-iptv-edit-foot {
+  margin-bottom: 0;
+  margin-top: 10px;
+}
+.adm-iptv-ch-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 520px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.adm-iptv-ch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #0d1119;
+  border: 1px solid #222836;
+}
+.adm-iptv-ch-num {
+  width: 28px;
+  text-align: right;
+  font-size: 11.5px;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+.adm-iptv-ch-logo {
+  width: 34px;
+  height: 24px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: #05070b;
+  flex-shrink: 0;
+}
+.adm-iptv-ch-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.adm-iptv-ch-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.adm-iptv-ch-url {
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.adm-iptv-ch-acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.adm-iptv-badge-ok {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(74, 222, 128, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(74, 222, 128, 0.35);
 }
 .dec-loader {
   position: absolute;

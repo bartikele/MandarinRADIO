@@ -448,7 +448,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.18 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.19 - by Mandarin<sup>&copy;</sup> 2026</span>
       </div>
     </footer>
   </div>
@@ -1763,6 +1763,150 @@
             </div>
           </section>
 
+          <!-- ADMIN PANE: IPTV CHANNEL LIST EDITOR & 30-SECOND SEQUENTIAL HEALTH SCANNER -->
+          <section id="set-pane-iptv-admin" class="unifi-set-pane hidden">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-radio"/></svg> Skaner kanałów IPTV — automatyczne usuwanie niedziałających</h3>
+                <span class="pill tnum" id="adm-iptv-scan-pill">Bezczynny</span>
+              </div>
+              <p class="mode-desc">Sprawdza kanały po kolei: jeśli strumień nie połączy się i nie dostarczy danych w wyznaczonym czasie (domyślnie 30 sekund), zostaje automatycznie usunięty z listy IPTV.</p>
+              <div class="adm-iptv-scan-controls">
+                <select id="adm-iptv-scan-cat" class="compact-sel" aria-label="Zakres skanowania IPTV">
+                  <option value="all">Wszystkie kategorie</option>
+                  <option value="pl" selected>Polska (PL)</option>
+                  <option value="admin">Własne / Admin</option>
+                  <option value="news">Wiadomości</option>
+                  <option value="science">Nauka / Kosmos</option>
+                  <option value="weather">Pogoda</option>
+                  <option value="documentary">Dokumentalne</option>
+                  <option value="music">Muzyka</option>
+                  <option value="sports">Sport</option>
+                </select>
+                <label class="inline-select">Limit czasu
+                  <select id="adm-iptv-scan-timeout" class="compact-sel">
+                    <option value="10">10 s</option>
+                    <option value="15">15 s</option>
+                    <option value="20">20 s</option>
+                    <option value="30" selected>30 s (domyślny)</option>
+                    <option value="45">45 s</option>
+                  </select>
+                </label>
+                <button id="btn-adm-iptv-scan-start" type="button" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-play"/></svg> Skanuj i usuń niedziałające</button>
+                <button id="btn-adm-iptv-scan-stop" type="button" class="btn btn-sm hidden" style="color:#ff6961"><svg class="ico"><use href="#i-stop"/></svg> Zatrzymaj skan</button>
+              </div>
+              <div id="adm-iptv-scan-progress-box" class="adm-iptv-scan-box hidden">
+                <div class="adm-iptv-scan-top">
+                  <strong id="adm-iptv-scan-msg">Gotowy</strong>
+                  <span class="pill tnum" id="adm-iptv-scan-counters">0 / 0 • OK: 0 • Usunięte: 0</span>
+                </div>
+                <div class="adm-iptv-scan-track">
+                  <div id="adm-iptv-scan-fill" class="adm-iptv-scan-fill" style="width:0%"></div>
+                </div>
+                <div id="adm-iptv-scan-log" class="adm-iptv-scan-log tnum"></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-layers"/></svg> Edycja listy kanałów IPTV</h3>
+                <div class="tab-btns">
+                  <span class="pill tnum" id="adm-iptv-ch-count">0 kanałów</span>
+                  <button id="btn-adm-iptv-add-open" type="button" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-plus"/></svg> Dodaj kanał</button>
+                  <button id="btn-adm-iptv-sync" type="button" class="btn btn-sm" title="Pobierz/uzupełnij publiczne kanały FTA (z pominięciem usuniętych)"><svg class="ico"><use href="#i-refresh"/></svg> Synchronizuj FTA</button>
+                  <button id="btn-adm-iptv-clear-blocked" type="button" class="btn btn-sm" title="Odblokuj wcześniej usunięte adresy URL">Usunięte (<span id="adm-iptv-blocked-cnt">0</span>)</button>
+                </div>
+              </div>
+
+              <!-- Add / Edit IPTV Channel Form -->
+              <form id="adm-iptv-edit-form" class="adm-iptv-edit-form hidden">
+                <input id="adm-iptv-edit-id" type="hidden" value="" />
+                <div class="adm-iptv-edit-head">
+                  <strong id="adm-iptv-edit-title">Dodaj nowy kanał IPTV</strong>
+                  <button id="btn-adm-iptv-edit-cancel" type="button" class="btn btn-sm">Anuluj</button>
+                </div>
+                <div class="adv-iptv-admin-grid">
+                  <div class="form-row">
+                    <label>Nazwa kanału</label>
+                    <input id="adm-iptv-f-name" type="text" placeholder="np. TVP Info HD" required />
+                  </div>
+                  <div class="form-row">
+                    <label>Kategoria</label>
+                    <select id="adm-iptv-f-cat">
+                      <option value="pl">Polska (PL)</option>
+                      <option value="admin">Własne / Admin</option>
+                      <option value="news">Wiadomości</option>
+                      <option value="science">Nauka / Kosmos</option>
+                      <option value="weather">Pogoda</option>
+                      <option value="documentary">Dokumentalne</option>
+                      <option value="music">Muzyka</option>
+                      <option value="sports">Sport</option>
+                    </select>
+                  </div>
+                  <div class="form-row">
+                    <label>Grupa</label>
+                    <input id="adm-iptv-f-group" type="text" placeholder="np. Polska, Informacyjne" value="Polska" />
+                  </div>
+                  <div class="form-row">
+                    <label>Kraj</label>
+                    <input id="adm-iptv-f-country" type="text" placeholder="PL" value="PL" />
+                  </div>
+                </div>
+                <div class="adv-iptv-admin-grid" style="margin-top:6px">
+                  <div class="form-row" style="grid-column:span 2">
+                    <label>Adres URL strumienia (.m3u8 / .mp4 / .ts)</label>
+                    <input id="adm-iptv-f-url" type="url" placeholder="https://.../index.m3u8" required />
+                  </div>
+                  <div class="form-row">
+                    <label>Logo URL (opcjonalnie)</label>
+                    <input id="adm-iptv-f-logo" type="url" placeholder="https://.../logo.png" />
+                  </div>
+                  <div class="form-row">
+                    <label>EPG tvg-id (opcjonalnie)</label>
+                    <input id="adm-iptv-f-tvgid" type="text" placeholder="np. TVPInfo.pl" />
+                  </div>
+                </div>
+                <div class="adm-iptv-edit-foot">
+                  <span id="adm-iptv-edit-msg" class="status-note"></span>
+                  <button type="submit" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-save"/></svg> Zapisz kanał</button>
+                </div>
+              </form>
+
+              <!-- Quick M3U Import Row -->
+              <div class="adm-iptv-import-row">
+                <input id="adm-iptv-m3u-url" type="url" placeholder="Importuj kanały z playlisty .m3u / .m3u8 (wklej URL)..." />
+                <select id="adm-iptv-m3u-cat" class="compact-sel">
+                  <option value="pl" selected>do Polska (PL)</option>
+                  <option value="admin">do Własne</option>
+                  <option value="news">do Wiadomości</option>
+                  <option value="music">do Muzyka</option>
+                  <option value="sports">do Sport</option>
+                </select>
+                <button id="btn-adm-iptv-import-m3u" type="button" class="btn btn-sm"><svg class="ico"><use href="#i-download"/></svg> Importuj M3U</button>
+              </div>
+
+              <!-- Filter & Search Row -->
+              <div class="adm-iptv-filter-row">
+                <input id="adm-iptv-search" type="search" placeholder="Szukaj kanału po nazwie, grupie lub URL…" />
+                <select id="adm-iptv-filter-cat" class="compact-sel">
+                  <option value="all">Wszystkie kategorie</option>
+                  <option value="pl" selected>Polska (PL)</option>
+                  <option value="admin">Własne / Admin</option>
+                  <option value="news">Wiadomości</option>
+                  <option value="science">Nauka / Kosmos</option>
+                  <option value="weather">Pogoda</option>
+                  <option value="documentary">Dokumentalne</option>
+                  <option value="music">Muzyka</option>
+                  <option value="sports">Sport</option>
+                </select>
+              </div>
+              <span id="adm-iptv-msg" class="status-note"></span>
+              <div id="adm-iptv-ch-list" class="adm-iptv-ch-list">
+                <div class="mode-desc" style="padding:12px 0">Ładowanie listy kanałów IPTV…</div>
+              </div>
+            </div>
+          </section>
+
           <!-- ADMIN PANE 4: RECEIVER HARDWARE CONFIG -->
           <section id="set-pane-receiver" class="unifi-set-pane hidden">
             <div class="card">
@@ -2006,7 +2150,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.18</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.19</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -2407,6 +2551,7 @@
           <div id="unifi-nav-admin-group" class="unifi-nav-group unifi-nav-group-admin hidden">
             <div class="unifi-nav-heading">Administracja</div>
             <button type="button" class="unifi-nav-item" data-pane="presets"><svg class="ico"><use href="#i-layers"/></svg><span>Predefiniowane kanały</span></button>
+            <button type="button" class="unifi-nav-item" data-pane="iptv-admin"><svg class="ico"><use href="#i-radio"/></svg><span>Kanały IPTV</span></button>
             <button type="button" class="unifi-nav-item" data-pane="dmr-hotspot"><svg class="ico"><use href="#i-globe"/></svg><span>DMR Virtual Hotspot</span></button>
             <button type="button" class="unifi-nav-item" data-pane="users"><svg class="ico"><use href="#i-users"/></svg><span>Użytkownicy</span></button>
             <button type="button" class="unifi-nav-item" data-pane="feedback"><svg class="ico"><use href="#i-message"/></svg><span>Zgłoszenia</span><span id="adm-fb-nav-badge" class="fb-nav-badge tnum hidden">0</span></button>
@@ -2422,7 +2567,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.18</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.19</div>
           </div>
         </aside>
       </div>
@@ -2825,10 +2970,10 @@
       </div>
     </div>
 
-    <!-- FULL-SCREEN IPTV SET-TOP-BOX DECODER MODE (Inspired by dekode app: Sliding OSD + Live EPG Guide + Zapper) -->
+    <!-- FULL-SCREEN IPTV SET-TOP-BOX DECODER MODE (Inspired by dekode app: Instant Preload + Sliding OSD + Honest EPG + Zapper) -->
     <div id="iptv-decoder-screen" class="dec-tv-screen hidden" role="dialog" aria-modal="true" aria-label="Tryb Dekodera TV IPTV">
-      <div class="dec-video-wrap">
-        <video id="dec-video" autoplay playsinline></video>
+      <div class="dec-video-wrap" id="dec-video-stage">
+        <video id="dec-video" class="dec-slot-video is-active" autoplay playsinline></video>
       </div>
 
       <!-- Loading Spinner Overlay -->
@@ -2878,7 +3023,7 @@
         </div>
         <div class="dec-osd-st-name" id="dec-osd-st-name">Wybierz kanał…</div>
 
-        <div class="dec-osd-timeline-row">
+        <div class="dec-osd-timeline-row" id="dec-osd-timeline-row">
           <div class="dec-osd-time tnum" id="dec-osd-elapsed">00:00</div>
           <div class="dec-osd-timeline-bar">
             <div class="dec-osd-timeline-fill" id="dec-osd-progress"></div>
@@ -2887,7 +3032,7 @@
         </div>
 
         <div class="dec-osd-prog-row">
-          <span class="dec-osd-prog-title" id="dec-osd-prog-title">Program na żywo</span>
+          <span class="dec-osd-prog-title" id="dec-osd-prog-title">Brak informacji EPG</span>
           <span class="dec-osd-prog-type" id="dec-osd-prog-type"></span>
         </div>
         <div class="dec-osd-next-row" id="dec-osd-next-row"></div>
@@ -2957,7 +3102,7 @@
       <footer class="rs-footer-bar sys-upd-footer">
         <div class="rs-footer-brand">
           <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.18 - by Mandarin<sup>&copy;</sup> 2026</span>
+          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.19 - by Mandarin<sup>&copy;</sup> 2026</span>
         </div>
       </footer>
     </div>

@@ -7,7 +7,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -371,13 +371,27 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/advanced/catalog", get(api_advanced_catalog))
         .route("/api/advanced/codecs", get(api_advanced_codecs))
         .route("/api/advanced/codecs/install", post(api_advanced_install_codec))
-        // Internet TV (IPTV) Public Legal Catalog, Persistent Admin Sources, Live EPG & HLS Anti-CORS Proxy
+        // Internet TV (IPTV) Public Legal Catalog, Persistent Admin Sources, Managed Channel List, Live EPG & HLS Proxy
         .route("/api/iptv/catalog", get(api_iptv_catalog))
         .route("/api/iptv/epg", get(api_iptv_epg))
         .route("/api/iptv/proxy", get(api_iptv_proxy))
         .route("/api/iptv/sources", get(api_iptv_list_sources))
         .route("/api/admin/iptv/sources", post(api_admin_iptv_add_source))
         .route("/api/admin/iptv/sources/{id}", delete(api_admin_iptv_delete_source))
+        .route(
+            "/api/admin/iptv/channels",
+            get(api_admin_iptv_list_channels).post(api_admin_iptv_add_channel),
+        )
+        .route(
+            "/api/admin/iptv/channels/{id}",
+            put(api_admin_iptv_update_channel).delete(api_admin_iptv_delete_channel),
+        )
+        .route("/api/admin/iptv/channels/{id}/move", post(api_admin_iptv_move_channel))
+        .route("/api/admin/iptv/channels/sync", post(api_admin_iptv_sync_channels))
+        .route("/api/admin/iptv/channels/clear-blocked", post(api_admin_iptv_clear_blocked))
+        .route("/api/admin/iptv/scan/start", post(api_admin_iptv_scan_start))
+        .route("/api/admin/iptv/scan/stop", post(api_admin_iptv_scan_stop))
+        .route("/api/admin/iptv/scan/status", get(api_admin_iptv_scan_status))
         .route(
             "/api/advanced/custom-modes",
             get(api_advanced_list_custom).post(api_advanced_save_custom),
@@ -1814,6 +1828,300 @@ async fn api_admin_iptv_delete_source(
         "ok": deleted,
         "sources": crate::iptv::list_admin_sources(),
         "message": if deleted { "Usunięto źródło IPTV." } else { "Nie znaleziono źródła." },
+    }))
+    .into_response()
+}
+
+fn require_admin_resp(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    let Some(tok) = extract_token(headers) else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+        )
+            .into_response());
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
+async fn api_admin_iptv_list_channels(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(resp) = require_admin_resp(&state, &headers) {
+        return resp;
+    }
+    let auto_init = params.get("init").map(|s| s == "1" || s == "true").unwrap_or(false);
+    let mut snap = crate::iptv::get_managed_snapshot();
+    if auto_init && !snap.initialized {
+        if let Ok((_, synced)) = crate::iptv::sync_managed_channels(None, None, None).await {
+            snap = synced;
+        }
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "initialized": snap.initialized,
+        "channels": snap.channels,
+        "blocked_count": snap.blocked_urls.len(),
+        "scan": crate::iptv::get_iptv_health_scan_status(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct AdminIptvChannelReq {
+    name: String,
+    url: String,
+    #[serde(default)]
+    group: String,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    logo: Option<String>,
+    #[serde(default)]
+    tvg_id: Option<String>,
+}
+
+async fn api_admin_iptv_add_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AdminIptvChannelReq>,
+) -> Response {
+    if let Err(resp) = require_admin_resp(&state, &headers) {
+        return resp;
+    }
+    match crate::iptv::add_managed_channel(
+        &req.name,
+        &req.url,
+        &req.group,
+        &req.country,
+        &req.category,
+        req.logo.as_deref(),
+        req.tvg_id.as_deref(),
+    ) {
+        Ok(ch) => {
+            let snap = crate::iptv::get_managed_snapshot();
+            Json(serde_json::json!({
+                "ok": true,
+                "channel": ch,
+                "channels": snap.channels,
+                "blocked_count": snap.blocked_urls.len(),
+                "message": "Dodano kanał IPTV do listy.",
+            }))
+            .into_response()
+        }
+        Err(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": msg })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_admin_iptv_update_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<AdminIptvChannelReq>,
+) -> Response {
+    if let Err(resp) = require_admin_resp(&state, &headers) {
+        return resp;
+    }
+    match crate::iptv::update_managed_channel(
+        &id,
+        &req.name,
+        &req.url,
+        &req.group,
+        &req.country,
+        &req.category,
+        req.logo.as_deref(),
+        req.tvg_id.as_deref(),
+    ) {
+        Ok(ch) => {
+            let snap = crate::iptv::get_managed_snapshot();
+            Json(serde_json::json!({
+                "ok": true,
+                "channel": ch,
+                "channels": snap.channels,
+                "blocked_count": snap.blocked_urls.len(),
+                "message": "Zapisano zmiany kanału IPTV.",
+            }))
+            .into_response()
+        }
+        Err(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": msg })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_admin_iptv_delete_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = require_admin_resp(&state, &headers) {
+        return resp;
+    }
+    let deleted = crate::iptv::delete_managed_channel(&id);
+    let snap = crate::iptv::get_managed_snapshot();
+    Json(serde_json::json!({
+        "ok": deleted,
+        "channels": snap.channels,
+        "blocked_count": snap.blocked_urls.len(),
+        "message": if deleted { "Usunięto kanał z listy IPTV." } else { "Nie znaleziono kanału." },
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct MoveChannelReq {
+    direction: String,
+}
+
+async fn api_admin_iptv_move_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<MoveChannelReq>,
+) -> Response {
+    if let Err(resp) = require_admin_resp(&state, &headers) {
+        return resp;
+    }
+    let moved = crate::iptv::move_managed_channel(&id, &req.direction);
+    let snap = crate::iptv::get_managed_snapshot();
+    Json(serde_json::json!({
+        "ok": moved,
+        "channels": snap.channels,
+        "blocked_count": snap.blocked_urls.len(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct SyncIptvReq {
+    #[serde(default)]
+    categories: Option<Vec<String>>,
+    #[serde(default)]
+    custom_m3u: Option<String>,
+    #[serde(default)]
+    custom_category: Option<String>,
+}
+
+async fn api_admin_iptv_sync_channels(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SyncIptvReq>,
+) -> Response {
+    if let Err(resp) = require_admin_resp(&state, &headers) {
+        return resp;
+    }
+    match crate::iptv::sync_managed_channels(
+        req.categories,
+        req.custom_m3u.as_deref(),
+        req.custom_category.as_deref(),
+    )
+    .await
+    {
+        Ok((added, snap)) => Json(serde_json::json!({
+            "ok": true,
+            "added": added,
+            "channels": snap.channels,
+            "blocked_count": snap.blocked_urls.len(),
+            "message": format!("Zsynchronizowano listę IPTV — dodano {} nowych kanałów (łącznie {}).", added, snap.channels.len()),
+        }))
+        .into_response(),
+        Err(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": msg })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_admin_iptv_clear_blocked(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_resp(&state, &headers) {
+        return resp;
+    }
+    let cleared = crate::iptv::clear_blocked_urls();
+    Json(serde_json::json!({
+        "ok": true,
+        "cleared": cleared,
+        "blocked_count": 0,
+        "message": format!("Wyczyszczono {} zablokowanych adresów URL.", cleared),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct StartIptvScanReq {
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    timeout_sec: Option<u64>,
+}
+
+async fn api_admin_iptv_scan_start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<StartIptvScanReq>,
+) -> Response {
+    if let Err(resp) = require_admin_resp(&state, &headers) {
+        return resp;
+    }
+    // Auto-initialize list from public catalogs if Admin hasn't synced yet
+    if !crate::iptv::get_managed_snapshot().initialized {
+        let _ = crate::iptv::sync_managed_channels(None, None, None).await;
+    }
+    let timeout_sec = req.timeout_sec.unwrap_or(30);
+    match crate::iptv::start_iptv_health_scan(
+        req.category,
+        timeout_sec,
+        state.broadcast_store.events_tx.clone(),
+    ) {
+        Ok(scan) => Json(serde_json::json!({ "ok": true, "scan": scan })).into_response(),
+        Err(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": msg })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_admin_iptv_scan_stop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_resp(&state, &headers) {
+        return resp;
+    }
+    let scan = crate::iptv::stop_iptv_health_scan();
+    Json(serde_json::json!({ "ok": true, "scan": scan })).into_response()
+}
+
+async fn api_admin_iptv_scan_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_resp(&state, &headers) {
+        return resp;
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "scan": crate::iptv::get_iptv_health_scan_status(),
     }))
     .into_response()
 }
