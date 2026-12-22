@@ -68,6 +68,27 @@ get_lan_ip() {
 
 SDR_DECODER_PKGS=(rtl-433 multimon-ng codec2 direwolf wsjtx fldigi dump1090-mutability welle.io ffmpeg sox qsstv)
 
+disable_conflicting_sdr_daemons() {
+    # Prevent background SDR packages (especially dump1090-mutability!) from hijacking RTL-SDR USB interface 0
+    if [[ -f /etc/default/dump1090-mutability ]]; then
+        sed -i 's/^START_DAEMON=.*/START_DAEMON="no"/' /etc/default/dump1090-mutability 2>/dev/null || true
+    fi
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        for svc in dump1090-mutability dump1090-fa readsb rtl-433 direwolf; do
+            if systemctl list-unit-files "${svc}.service" 2>/dev/null | grep -q "${svc}" || [[ -f "/etc/init.d/${svc}" ]]; then
+                systemctl stop "${svc}.service" 2>/dev/null || true
+                systemctl disable "${svc}.service" 2>/dev/null || true
+                systemctl mask "${svc}.service" 2>/dev/null || true
+            fi
+        done
+    fi
+    pkill -x dump1090-mutability 2>/dev/null || true
+    pkill -x dump1090 2>/dev/null || true
+    if command -v modprobe >/dev/null 2>&1; then
+        modprobe -r rtl2832_sdr dvb_usb_rtl28xxu rtl2832 rtl2830 r820t dvb_usb_v2 2>/dev/null || true
+    fi
+}
+
 ensure_sdr_decoders_installed() {
     local missing=()
     for pkg in "${SDR_DECODER_PKGS[@]}"; do
@@ -79,6 +100,7 @@ ensure_sdr_decoders_installed() {
         fi
     done
     if [[ "${#missing[@]}" -eq 0 ]]; then
+        disable_conflicting_sdr_daemons || true
         echo "==> Wszystkie dostępne kodery SDR (APT) są już zainstalowane."
         return 0
     fi
@@ -87,6 +109,7 @@ ensure_sdr_decoders_installed() {
     for pkg in "${missing[@]}"; do
         apt-get install -y --no-install-recommends "$pkg" || echo "Pominięto niedostępny pakiet: $pkg"
     done
+    disable_conflicting_sdr_daemons || true
     return 0
 }
 
@@ -263,6 +286,7 @@ case "$CMD" in
         for pkg in "${REQ_PKGS[@]}"; do
             apt-get install -y "$pkg" || echo "Pominięto niedostępny pakiet: $pkg"
         done
+        disable_conflicting_sdr_daemons || true
         echo "==> Instalacja koderów zakończona."
         ;;
     help|-h|--help|*)

@@ -98,9 +98,26 @@ if [[ -f /etc/sudoers.d/mandarinsdr-update ]]; then
     chmod 0440 /etc/sudoers.d/mandarinsdr-update || true
 fi
 
+# Stop & disable conflicting background SDR daemons installed via Recommends (e.g. dump1090-mutability!)
+# Their CLI binaries remain available on demand, but they MUST NOT hog the RTL-SDR USB port!
+if [[ -f /etc/default/dump1090-mutability ]]; then
+    sed -i 's/^START_DAEMON=.*/START_DAEMON="no"/' /etc/default/dump1090-mutability 2>/dev/null || true
+fi
+if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    for _svc in dump1090-mutability dump1090-fa readsb rtl-433 direwolf; do
+        if systemctl list-unit-files "${_svc}.service" 2>/dev/null | grep -q "${_svc}" || [[ -f "/etc/init.d/${_svc}" ]]; then
+            systemctl stop "${_svc}.service" 2>/dev/null || true
+            systemctl disable "${_svc}.service" 2>/dev/null || true
+            systemctl mask "${_svc}.service" 2>/dev/null || true
+        fi
+    done
+fi
+pkill -x dump1090-mutability 2>/dev/null || true
+pkill -x dump1090 2>/dev/null || true
+
 # Unload kernel DVB-T driver immediately so RTL-SDR works without rebooting
 if command -v modprobe >/dev/null 2>&1; then
-    modprobe -r dvb_usb_rtl28xxu rtl2832_sdr rtl2832 rtl2830 2>/dev/null || true
+    modprobe -r rtl2832_sdr dvb_usb_rtl28xxu rtl2832 rtl2830 r820t dvb_usb_v2 2>/dev/null || true
 fi
 
 if command -v udevadm >/dev/null 2>&1; then

@@ -183,9 +183,29 @@ impl RtlSdrUsb {
             .context("Failed to open RTL-SDR USB device (on Windows ensure WinUSB driver is installed)")?;
 
         #[cfg(target_os = "linux")]
-        let iface = device
-            .detach_and_claim_interface(0)
-            .context("Failed to detach kernel dvb_usb_rtl28xxu driver and claim USB interface 0")?;
+        let iface = match device.detach_and_claim_interface(0) {
+            Ok(i) => i,
+            Err(detach_err) => match device.claim_interface(0) {
+                Ok(i) => i,
+                Err(claim_err) => {
+                    let is_busy = matches!(
+                        claim_err.raw_os_error().or_else(|| detach_err.raw_os_error()),
+                        Some(16) // EBUSY
+                    );
+                    if is_busy {
+                        bail!(
+                            "Interfejs USB 0 RTL-SDR jest zajęty (EBUSY: {}) — inny proces (np. dump1090-mutability, rtl_tcp, rtl_433) lub sterownik jądra dvb_usb_rtl28xxu blokuje odbiornik. Uruchom: sudo systemctl disable --now dump1090-mutability; sudo modprobe -r dvb_usb_rtl28xxu rtl2832_sdr rtl2832; sudo mandarinsdr-ctl restart",
+                            claim_err
+                        );
+                    }
+                    bail!(
+                        "Failed to detach kernel dvb_usb_rtl28xxu driver and claim USB interface 0 ({} / {})",
+                        detach_err,
+                        claim_err
+                    );
+                }
+            },
+        };
 
         #[cfg(not(target_os = "linux"))]
         let iface = device
