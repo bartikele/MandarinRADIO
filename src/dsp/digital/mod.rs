@@ -10,6 +10,7 @@ pub mod nxdn;
 pub mod p25;
 pub mod sstv;
 pub mod stqc;
+pub mod tetra;
 pub mod voice_common;
 pub mod wx_sat;
 pub mod ysf;
@@ -30,6 +31,62 @@ pub struct DigitalMessage {
     pub text: String,
     pub snr_db: Option<f32>,
     pub kind: String, // "decode", "metadata", "status"
+}
+
+/// Per-timeslot live status for TDMA/FDMA digital voice protocols (DMR TS1/TS2, TETRA TS1..TS4, P25 FDMA/TDMA).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VoiceSlotInfo {
+    /// 1-based slot number (DMR: 1..=2, TETRA: 1..=4, P25 Phase 2: 1..=2, P25 Phase 1 FDMA: 1)
+    pub slot: u8,
+    /// Short slot badge label ("TS1", "TS2", "TS3", "TS4", "FDMA")
+    pub label: String,
+    /// Whether this slot currently has active voice/data/carrier traffic
+    pub active: bool,
+    /// Whether this slot is the currently audible/selected slot
+    pub audible: bool,
+    /// Optional per-slot talkgroup / destination ID ("TG 260", "PRIV 2601234", "GSSI 1001")
+    pub tg: Option<String>,
+    /// Optional per-slot source ID ("2601234")
+    pub src: Option<String>,
+    /// Optional per-slot call / channel state ("BS Voice", "Traffic", "Control", "LDU1")
+    pub state: Option<String>,
+    /// Encrypted flag if detected
+    pub encrypted: bool,
+}
+
+/// Structured real-time telemetry snapshot for DMR, TETRA, and P25 (Color Code / NAC, Time Slot, TG, SRC).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VoiceMetaSnapshot {
+    /// Protocol mode id: "dmr", "tetra", "p25"
+    pub mode: String,
+    /// Display protocol badge: "DMR", "TETRA", "P25"
+    pub protocol: String,
+    /// Whether carrier / frame sync is currently locked
+    pub synced: bool,
+    /// Label for Color Code / NAC field: "Color Code" (DMR/TETRA) or "NAC" (P25)
+    pub cc_label: String,
+    /// Formatted Color Code / NAC value (e.g. "CC 1", "CC 24", "0x293")
+    pub cc_value: Option<String>,
+    /// Raw numeric Color Code / NAC if decoded
+    pub cc_num: Option<u16>,
+    /// Currently active 1-based time slot (1..=2 for DMR/P25 P2, 1..=4 for TETRA, 1 for P25 FDMA)
+    pub active_slot: Option<u8>,
+    /// Total TDMA slots for this protocol (2 for DMR, 4 for TETRA, 1 for P25 Phase 1 FDMA, 2 for P25 Phase 2 TDMA)
+    pub total_slots: u8,
+    /// Formatted active slot text (e.g. "TS1", "TS2", "TS1 (BSCH)", "FDMA (Phase 1)")
+    pub slot_text: Option<String>,
+    /// Per-slot status array
+    pub slots: Vec<VoiceSlotInfo>,
+    /// Active TalkGroup / Destination (e.g. "TG 260", "GSSI 500", "PRIV 12345")
+    pub talkgroup: Option<String>,
+    /// Active Source Radio ID
+    pub source_id: Option<String>,
+    /// Frame / Mode / Network summary (e.g. "BS Voice", "TMO FN:12 MN:34", "LDU1 • Phase 1")
+    pub call_mode: Option<String>,
+    /// Optional network identity (e.g. TETRA "MCC 260 • MNC 1234", P25 "SysID 0x3A2 • Site 4")
+    pub network: Option<String>,
+    /// Whether current transmission is encrypted
+    pub encrypted: bool,
 }
 
 impl DigitalMessage {
@@ -94,7 +151,7 @@ pub struct DigitalEngine {
     psk31: native::Psk31Decoder,
     pocsag: native::PocsagDecoder,
     aprs: native::AprsDecoder,
-    tetra: native::TetraAnalyzer,
+    tetra: tetra::TetraDecoder,
     adsb: native::AdsbDecoder,
     dmr: dmr::DmrDecoder,
     p25: p25::P25Decoder,
@@ -115,6 +172,7 @@ pub struct DigitalEngine {
     meteor: wx_sat::MeteorLrptNativeDecoder,
     ext_bridge: external::ExternalDecoderBridge,
     status_emitted: bool,
+    last_voice_meta: Option<VoiceMetaSnapshot>,
 }
 
 impl DigitalEngine {
@@ -128,7 +186,7 @@ impl DigitalEngine {
             psk31: native::Psk31Decoder::new(48_000.0),
             pocsag: native::PocsagDecoder::new(48_000.0, 1200.0),
             aprs: native::AprsDecoder::new(48_000.0),
-            tetra: native::TetraAnalyzer::new(48_000.0),
+            tetra: tetra::TetraDecoder::new(48_000.0),
             adsb: native::AdsbDecoder::new(),
             dmr: dmr::DmrDecoder::new(),
             p25: p25::P25Decoder::new(),
@@ -149,6 +207,7 @@ impl DigitalEngine {
             meteor: wx_sat::MeteorLrptNativeDecoder::new(),
             ext_bridge: external::ExternalDecoderBridge::new(),
             status_emitted: false,
+            last_voice_meta: None,
         }
     }
 
@@ -157,6 +216,7 @@ impl DigitalEngine {
             self.rds.reset();
             self.rtty.reset();
             self.aprs.reset();
+            self.tetra.reset();
             self.dmr.reset();
             self.p25.reset();
             self.nxdn.reset();
@@ -180,6 +240,14 @@ impl DigitalEngine {
         std::mem::take(&mut self.pending_sstv)
     }
 
+    /// Reset live SSTV / NOAA APT / METEOR-M2 image decoders (called when user clicks Clear).
+    pub fn reset_image_decoders(&mut self) {
+        self.sstv.reset();
+        self.noaa_apt.reset();
+        self.meteor.reset();
+        self.pending_sstv.clear();
+    }
+
     pub fn take_ism433_updates(&mut self) -> Vec<ism433::Ism433Reading> {
         std::mem::take(&mut self.pending_ism433)
     }
@@ -200,6 +268,7 @@ impl DigitalEngine {
         match mode {
             DemodMode::Dmr => self.dmr.is_synced(),
             DemodMode::P25 => self.p25.is_synced(),
+            DemodMode::Tetra => self.tetra.is_synced(),
             DemodMode::Nxdn => self.nxdn.is_synced(),
             DemodMode::Ysf => self.ysf.is_synced(),
             DemodMode::M17 => self.m17.is_synced(),
@@ -215,12 +284,30 @@ impl DigitalEngine {
         self.rds.take_snapshot_if_dirty(stereo)
     }
 
+    /// Return structured live DMR / TETRA / P25 telemetry (Color Code / NAC, Time Slot, TG, SRC)
+    /// whenever the state changes since the previous push.
+    pub fn take_voice_meta_update(&mut self, mode: DemodMode) -> Option<VoiceMetaSnapshot> {
+        let cur = match mode {
+            DemodMode::Dmr => Some(self.dmr.voice_meta()),
+            DemodMode::Tetra => Some(self.tetra.voice_meta()),
+            DemodMode::P25 => Some(self.p25.voice_meta()),
+            _ => None,
+        };
+        if cur != self.last_voice_meta {
+            self.last_voice_meta = cur.clone();
+            cur
+        } else {
+            None
+        }
+    }
+
     pub fn set_mode(&mut self, mode: DemodMode) -> Option<DigitalMessage> {
         if self.active_mode == mode && self.status_emitted {
             return None;
         }
         self.active_mode = mode;
         self.status_emitted = true;
+        self.last_voice_meta = None;
         self.ext_bridge.stop();
 
         let spec = mode.spec();
@@ -389,9 +476,17 @@ impl DigitalEngine {
         }
 
         // Feed active external decoder bridge if running
+        let pre_ext_len = msgs.len();
         let ext_audio = self
             .ext_bridge
             .feed_and_poll(&demod.audio_pcm, baseband_iq, self.last_freq_hz, &mut msgs);
+        if mode == DemodMode::Tetra {
+            for m in &msgs[pre_ext_len..] {
+                if m.kind != "status" {
+                    self.tetra.ingest_external_line(&m.text);
+                }
+            }
+        }
 
         (msgs, ext_audio.or(native_audio))
     }

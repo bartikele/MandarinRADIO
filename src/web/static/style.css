@@ -4558,6 +4558,128 @@ html {
   color: #ffd066;
 }
 
+/* ---- Live Digital Voice Telemetry HUD (DMR / TETRA / P25: Color Code / NAC & Time Slots) ---- */
+.dv-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(14, 17, 24, 0.92);
+  border: 1px solid #262c3a;
+  border-radius: 10px;
+}
+.dv-meta-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  min-width: 82px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #131720;
+  border: 1px solid #232836;
+}
+.dv-meta-slots-cell {
+  min-width: 120px;
+}
+.dv-meta-k {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #8c96aa;
+  line-height: 1.1;
+}
+.dv-meta-v {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f3f5fa;
+  line-height: 1.2;
+}
+.dv-meta-v.dv-meta-accent {
+  color: #ffb84d;
+  font-size: 14px;
+}
+.dv-meta-v.dv-meta-sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: #cfd6e6;
+}
+.dv-meta-dec {
+  font-size: 11px;
+  font-weight: 500;
+  color: #8c96aa;
+  margin-left: 4px;
+}
+.dv-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #8c96aa;
+}
+.dv-sync-badge::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4b5568;
+}
+.dv-sync-badge.synced {
+  color: #4ade80;
+}
+.dv-sync-badge.synced::before {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+}
+.dv-slots-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.dv-slot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #181d28;
+  border: 1px solid #2b3142;
+  color: #6c768a;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.dv-slot-chip.active {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.65);
+  color: #86efac;
+}
+.dv-slot-chip.audible {
+  background: linear-gradient(135deg, rgba(255, 140, 0, 0.28), rgba(255, 184, 0, 0.18));
+  border-color: var(--mandarin);
+  color: #fff;
+  box-shadow: 0 0 10px rgba(255, 140, 0, 0.28);
+}
+.dv-slot-chip.enc {
+  border-color: rgba(239, 68, 68, 0.75);
+}
+.dv-enc-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+
 /* =========================================================================
    PC-ONLY ADVANCED MODE ("TRYB ZAAWANSOWANY") WORKBENCH
    ========================================================================= */

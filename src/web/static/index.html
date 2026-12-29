@@ -448,7 +448,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.23 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.24 - by Mandarin<sup>&copy;</sup> 2026</span>
       </div>
     </footer>
   </div>
@@ -768,12 +768,42 @@
             <button id="btn-td-clear" class="btn btn-sm" title="Wyczyść okno"><svg class="ico"><use href="#i-trash"/></svg> Wyczyść</button>
           </div>
         </div>
-        <div id="ftx-freq-bar" class="ftx-freq-bar hidden" aria-label="Lista częstotliwości FT8 / FT4">
+        <div id="ftx-freq-bar" class="ftx-freq-bar hidden" aria-label="Lista predefiniowanych częstotliwości">
           <div class="ftx-freq-head">
             <span class="ftx-freq-label" id="ftx-freq-label">Częstotliwości FT8 (USB):</span>
-            <select id="ftx-freq-select" class="ftx-freq-select tnum" aria-label="Wybierz pasmo FT8/FT4"></select>
+            <select id="ftx-freq-select" class="ftx-freq-select tnum" aria-label="Wybierz predefiniowany kanał"></select>
           </div>
           <div id="ftx-freq-pills" class="ftx-freq-pills"></div>
+        </div>
+        <div id="dv-meta-bar" class="dv-meta-bar hidden" aria-label="Parametry transmisji DMR / TETRA / P25">
+          <div class="dv-meta-cell dv-meta-sync-cell">
+            <span class="dv-meta-k">Status</span>
+            <span id="dv-meta-sync" class="dv-sync-badge">NASŁUCH</span>
+          </div>
+          <div class="dv-meta-cell">
+            <span class="dv-meta-k" id="dv-meta-cc-label">Color Code</span>
+            <span id="dv-meta-cc" class="dv-meta-v dv-meta-accent tnum">—</span>
+          </div>
+          <div class="dv-meta-cell dv-meta-slots-cell">
+            <span class="dv-meta-k">Time Slot</span>
+            <div id="dv-meta-slots" class="dv-slots-strip tnum"></div>
+          </div>
+          <div class="dv-meta-cell" id="dv-meta-tg-cell">
+            <span class="dv-meta-k" id="dv-meta-tg-label">TalkGroup</span>
+            <span id="dv-meta-tg" class="dv-meta-v tnum">—</span>
+          </div>
+          <div class="dv-meta-cell" id="dv-meta-src-cell">
+            <span class="dv-meta-k" id="dv-meta-src-label">ID / SRC</span>
+            <span id="dv-meta-src" class="dv-meta-v tnum">—</span>
+          </div>
+          <div class="dv-meta-cell" id="dv-meta-mode-cell">
+            <span class="dv-meta-k">Ramka / Tryb</span>
+            <span id="dv-meta-mode" class="dv-meta-v dv-meta-sub tnum">—</span>
+          </div>
+          <div class="dv-meta-cell hidden" id="dv-meta-net-cell">
+            <span class="dv-meta-k">Sieć</span>
+            <span id="dv-meta-net" class="dv-meta-v dv-meta-sub tnum">—</span>
+          </div>
         </div>
         <div id="td-output" class="td-output" aria-live="polite"></div>
       </section>
@@ -789,10 +819,10 @@
             <span class="mode-desc" id="sstv-status-text">Nasłuchiwanie nagłówka VIS (Martin / Scottie / Robot / PD120)...</span>
           </div>
           <div class="td-actions">
-            <button id="btn-sstv-tune-20m" class="btn btn-sm" title="20m HF SSTV (USB)">14.230 HF</button>
-            <button id="btn-sstv-tune-iss" class="btn btn-sm" title="ISS 2m SSTV (NFM)">145.800 ISS</button>
+            <button id="btn-sstv-tune-20m" type="button" class="btn btn-sm" title="20m HF SSTV (USB)">14.230 HF</button>
+            <button id="btn-sstv-tune-iss" type="button" class="btn btn-sm" title="ISS 2m SSTV (NFM)">145.800 ISS</button>
             <a id="btn-sstv-download" class="btn btn-sm btn-primary hidden" download="mandarinsdr-sstv.png"><svg class="ico"><use href="#i-save"/></svg> Pobierz PNG</a>
-            <button id="btn-sstv-clear" class="btn btn-sm" title="Wyczyść galerię SSTV"><svg class="ico"><use href="#i-trash"/></svg> Wyczyść</button>
+            <button id="btn-sstv-clear" type="button" class="btn btn-sm" title="Wyczyść galerię SSTV"><svg class="ico"><use href="#i-trash"/></svg> Wyczyść</button>
           </div>
         </div>
         <div id="sstv-progress-wrap" class="sstv-progress-wrap hidden">
@@ -2150,7 +2180,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.23</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.24</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -2567,7 +2597,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.23</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.24</div>
           </div>
         </aside>
       </div>
@@ -3102,7 +3132,7 @@
       <footer class="rs-footer-bar sys-upd-footer">
         <div class="rs-footer-brand">
           <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.23 - by Mandarin<sup>&copy;</sup> 2026</span>
+          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.24 - by Mandarin<sup>&copy;</sup> 2026</span>
         </div>
       </footer>
     </div>

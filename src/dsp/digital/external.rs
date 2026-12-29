@@ -16,7 +16,10 @@ use rustfft::num_complex::Complex32;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static BATCH_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -207,11 +210,16 @@ impl WavBatchCapture {
         let msg_tx = self.msg_tx.clone();
 
         tokio::spawn(async move {
-            let work_dir = std::env::temp_dir().join(format!(
-                "mandarinsdr_{}_{}",
-                if mode == DemodMode::Wspr { "wspr" } else { "jt9" },
-                std::process::id()
-            ));
+            // Isolate every batch job in its own unique subdirectory so multiple concurrent
+            // WebSDR clients/tabs in DIG or WSPR mode NEVER overwrite or delete each other's WAV!
+            let job_seq = BATCH_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+            let work_dir = std::env::temp_dir()
+                .join(format!(
+                    "mandarinsdr_{}_{}",
+                    if mode == DemodMode::Wspr { "wspr" } else { "jt9" },
+                    std::process::id()
+                ))
+                .join(format!("job_{}", job_seq));
             let fname = if mode == DemodMode::Wspr {
                 format_yymmdd_hhmm_wav(slot_unix)
             } else {
@@ -228,6 +236,11 @@ impl WavBatchCapture {
             .await;
             if !matches!(write_res, Ok(Ok(()))) {
                 warn!("Failed to write temporary WAV for {}", bin_path.display());
+                let work_dir_clean = work_dir.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(&work_dir_clean);
+                })
+                .await;
                 return;
             }
 
@@ -261,9 +274,9 @@ impl WavBatchCapture {
             )
             .await;
 
-            let wav_path_del = wav_path.clone();
+            let work_dir_del = work_dir.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let _ = std::fs::remove_file(&wav_path_del);
+                let _ = std::fs::remove_dir_all(&work_dir_del);
             })
             .await;
 
@@ -275,7 +288,7 @@ impl WavBatchCapture {
                         let trimmed = line.trim();
                         if trimmed.is_empty()
                             || trimmed.starts_with('<')
-                            || trimmed.starts_with("EOF on input file")
+                            || trimmed.contains("EOF on input file")
                         {
                             continue;
                         }

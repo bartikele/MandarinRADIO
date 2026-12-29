@@ -502,6 +502,7 @@ async fn main() -> Result<()> {
         feedback_store,
         recorder: recorder_mgr,
         sstv_gallery: Arc::new(RwLock::new(Vec::new())),
+        sstv_clear_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         ism433_sensors: Arc::new(RwLock::new(Vec::new())),
         codec_installer: crate::advanced::installer::CodecInstallerManager::new(),
         custom_modes: Arc::new(crate::advanced::CustomModeStore::load_or_default()),

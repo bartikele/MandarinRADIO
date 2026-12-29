@@ -268,6 +268,7 @@ pub struct AppState {
     pub feedback_store: Arc<FeedbackStore>,
     pub recorder: Arc<RecorderManager>,
     pub sstv_gallery: Arc<RwLock<Vec<SstvDecodedImage>>>,
+    pub sstv_clear_gen: Arc<std::sync::atomic::AtomicU64>,
     pub ism433_sensors: Arc<RwLock<Vec<Ism433Reading>>>,
     pub codec_installer: CodecInstallerManager,
     pub custom_modes: Arc<CustomModeStore>,
@@ -365,6 +366,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/map/qth", post(api_map_set_qth))
         // SSTV Decoded Image Gallery
         .route("/api/sstv/images", get(api_sstv_list).delete(api_sstv_clear))
+        .route("/api/sstv/clear", post(api_sstv_clear))
         // ISM 433 / LPD433 Wireless Weather & Telemetry Sensors
         .route("/api/ism433/sensors", get(api_ism433_list).delete(api_ism433_clear))
         // PC Advanced Mode: Full 36-Category Catalog, Plug & Play Codec Installer & Custom Mode Builder
@@ -1702,6 +1704,7 @@ async fn api_sstv_list(State(state): State<AppState>) -> Json<serde_json::Value>
 
 async fn api_sstv_clear(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.sstv_gallery.write().clear();
+    state.sstv_clear_gen.fetch_add(1, Ordering::Release);
     let _ = state.broadcast_store.events_tx.send(serde_json::json!({
         "type": "sstv_cleared",
     }));
@@ -2866,6 +2869,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let dsp_logos = state.logos.clone();
     let dsp_map = state.map_store.clone();
     let dsp_sstv = state.sstv_gallery.clone();
+    let dsp_sstv_clear_gen = state.sstv_clear_gen.clone();
     let dsp_ism433 = state.ism433_sensors.clone();
     let dsp_hw_cmd_tx = state.hw_cmd_tx.clone();
     let dsp_rtltcp_flag = state.rtltcp_server.active_flag();
@@ -2898,6 +2902,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         let mut dab_slow_blocks: u32 = 0;
         let mut dab_last_key: Option<(u64, u64, u32)> = None;
         let mut adpcm_idx: i32 = 24;
+        let mut last_sstv_clear_gen = dsp_sstv_clear_gen.load(Ordering::Acquire);
 
         let fast_block_dbfs = |raw: &[u8]| -> f32 {
             let lut = &*IQ_LUT;
@@ -3313,6 +3318,11 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 audio_comp: params.audio_comp,
             };
             {
+                let clear_gen = dsp_sstv_clear_gen.load(Ordering::Acquire);
+                if clear_gen != last_sstv_clear_gen {
+                    last_sstv_clear_gen = clear_gen;
+                    digital.reset_image_decoders();
+                }
                 let rx_cur = dsp_rx_state.read();
                 digital.set_nxdn_scrambler_key(rx_cur.nxdn_scrambler_key);
                 digital.set_p25_trunking(rx_cur.p25_trunking, rx_cur.p25_tg_filter, params.tune_freq_hz);
@@ -3488,6 +3498,17 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     let payload = serde_json::json!({
                         "type": "rds",
                         "rds": rds,
+                    });
+                    let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
+                }
+            }
+
+            // Push live structured Color Code / NAC & Time Slot telemetry for DMR, TETRA, and P25
+            if matches!(params.mode, DemodMode::Dmr | DemodMode::Tetra | DemodMode::P25) {
+                if let Some(meta) = digital.take_voice_meta_update(params.mode) {
+                    let payload = serde_json::json!({
+                        "type": "voice_meta",
+                        "meta": meta,
                     });
                     let _ = dsp_out_tx.try_send(Message::Text(payload.to_string().into()));
                 }

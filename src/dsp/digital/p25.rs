@@ -18,7 +18,7 @@ use super::voice_common::{
     dibit_to_symbol, symbol_to_dibit, symbol_to_soft_pair, warm_vocoder_enhancement, RrcFilter,
     VoiceAudioOut, VoiceAudioParams,
 };
-use super::DigitalMessage;
+use super::{DigitalMessage, VoiceMetaSnapshot, VoiceSlotInfo};
 
 const SAMPLES_PER_SYM: usize = 10; // 48,000 / 4,800
 const SYNC_SYMS: usize = 24; // 48-bit P25 Frame Sync
@@ -276,6 +276,17 @@ pub struct P25Decoder {
     last_voice_activity_sample: u64,
     band_plans: [Option<P25BandPlan>; 16],
     pending_action: Option<P25TrunkAction>,
+
+    // Live UI telemetry metadata (NAC, Phase/Slot, DUID, TG/SRC, SysID/RFSS/Site)
+    last_nac: Option<u16>,
+    last_duid: Option<u8>,
+    is_tdma: bool,
+    active_tdma_slot: Option<u8>,
+    last_tg: Option<String>,
+    last_src: Option<String>,
+    last_sys_id: Option<u16>,
+    last_rfss: Option<u8>,
+    last_site: Option<u8>,
 }
 
 impl P25Decoder {
@@ -310,6 +321,15 @@ impl P25Decoder {
             last_voice_activity_sample: 0,
             band_plans: [None; 16],
             pending_action: None,
+            last_nac: None,
+            last_duid: None,
+            is_tdma: false,
+            active_tdma_slot: None,
+            last_tg: None,
+            last_src: None,
+            last_sys_id: None,
+            last_rfss: None,
+            last_site: None,
         }
     }
 
@@ -339,10 +359,133 @@ impl P25Decoder {
         self.vocoder.reset();
         self.audio_out.reset();
         self.last_sync_sample = 0;
+        self.last_nac = None;
+        self.last_duid = None;
+        self.is_tdma = false;
+        self.active_tdma_slot = None;
+        self.last_tg = None;
+        self.last_src = None;
+        self.last_sys_id = None;
+        self.last_rfss = None;
+        self.last_site = None;
     }
 
     pub fn is_synced(&self) -> bool {
         self.last_sync_sample > 0 && self.sample_idx.saturating_sub(self.last_sync_sample) < 48_000
+    }
+
+    /// Live telemetry snapshot (NAC / Color Code, Phase 1 FDMA or Phase 2 TDMA TS1/TS2, DUID, TG, SRC, SysID).
+    pub fn voice_meta(&self) -> VoiceMetaSnapshot {
+        let synced = self.is_synced();
+        let duid_label = match self.last_duid {
+            Some(0x0) => Some("HDU"),
+            Some(0x3) => Some("TDU"),
+            Some(0x5) => Some("LDU1"),
+            Some(0x7) => Some("TSDU"),
+            Some(0xA) => Some("LDU2"),
+            Some(0xF) => Some("TDULC"),
+            _ => None,
+        };
+        let is_voice_duid = matches!(self.last_duid, Some(0x5 | 0xA | 0x0));
+
+        let (total_slots, active_slot, slot_text, slots) = if self.is_tdma {
+            let act = if synced {
+                self.active_tdma_slot.or(Some(1))
+            } else {
+                None
+            };
+            let s_vec = (1..=2u8)
+                .map(|s| {
+                    let is_act = act == Some(s);
+                    VoiceSlotInfo {
+                        slot: s,
+                        label: format!("TS{}", s),
+                        active: is_act,
+                        audible: is_act && is_voice_duid,
+                        tg: if is_act { self.last_tg.clone() } else { None },
+                        src: if is_act { self.last_src.clone() } else { None },
+                        state: if is_act {
+                            duid_label.map(|d| format!("{} TDMA", d))
+                        } else {
+                            None
+                        },
+                        encrypted: false,
+                    }
+                })
+                .collect();
+            (
+                2u8,
+                act,
+                act.map(|s| format!("TS{} (Phase 2)", s)),
+                s_vec,
+            )
+        } else {
+            let act = if synced { Some(1u8) } else { None };
+            let s_vec = vec![VoiceSlotInfo {
+                slot: 1,
+                label: "FDMA".to_string(),
+                active: synced,
+                audible: synced && is_voice_duid,
+                tg: if synced { self.last_tg.clone() } else { None },
+                src: if synced { self.last_src.clone() } else { None },
+                state: if synced {
+                    duid_label.map(|d| d.to_string())
+                } else {
+                    None
+                },
+                encrypted: false,
+            }];
+            (
+                1u8,
+                act,
+                if synced {
+                    Some("FDMA (Phase 1)".to_string())
+                } else {
+                    None
+                },
+                s_vec,
+            )
+        };
+
+        let call_mode = if !synced {
+            None
+        } else {
+            let phase = if self.is_tdma { "Phase 2 TDMA" } else { "Phase 1 FDMA" };
+            match duid_label {
+                Some(d) => Some(format!("{} • {}", d, phase)),
+                None => Some(phase.to_string()),
+            }
+        };
+
+        let network = match (self.last_sys_id, self.last_rfss, self.last_site) {
+            (Some(sys), Some(rfss), Some(site)) => {
+                Some(format!("SysID 0x{:03X} • RFSS {} • Site {}", sys, rfss, site))
+            }
+            (Some(sys), _, _) => Some(format!("SysID 0x{:03X}", sys)),
+            _ => None,
+        };
+
+        VoiceMetaSnapshot {
+            mode: "p25".to_string(),
+            protocol: "P25".to_string(),
+            synced,
+            cc_label: "NAC".to_string(),
+            cc_value: if synced {
+                self.last_nac.map(|n| format!("0x{:03X}", n))
+            } else {
+                None
+            },
+            cc_num: if synced { self.last_nac } else { None },
+            active_slot,
+            total_slots,
+            slot_text,
+            slots,
+            talkgroup: if synced { self.last_tg.clone() } else { None },
+            source_id: if synced { self.last_src.clone() } else { None },
+            call_mode,
+            network,
+            encrypted: false,
+        }
     }
 
     #[inline]
@@ -551,6 +694,9 @@ impl P25Decoder {
                     if let Some((dec_nac, dec_duid)) = decode_p25_nid(nid_bits) {
                         *nac = dec_nac;
                         *duid = dec_duid;
+                        self.last_nac = Some(dec_nac);
+                        self.last_duid = Some(dec_duid);
+                        self.last_sync_sample = self.sample_idx;
                         match dec_duid {
                             0x5 | 0xA => {
                                 // LDU1 or LDU2 voice frame (864 channel symbols = 180 ms)
@@ -731,6 +877,9 @@ impl P25Decoder {
                         let rfss = tsbk[5];
                         let site = tsbk[6];
                         let ch = u16::from_be_bytes([tsbk[7], tsbk[8]]);
+                        self.last_sys_id = Some(sys_id);
+                        self.last_rfss = Some(rfss);
+                        self.last_site = Some(site);
                         if let Some(cc_f) = self.resolve_channel_freq(ch) {
                             if self.trunking_enabled && self.control_freq_hz.is_none() {
                                 self.control_freq_hz = Some(cc_f);
@@ -752,6 +901,20 @@ impl P25Decoder {
                         let ch = u16::from_be_bytes([tsbk[3], tsbk[4]]);
                         let tg = u16::from_be_bytes([tsbk[5], tsbk[6]]);
                         let src_id = ((tsbk[7] as u32) << 16) | ((tsbk[8] as u32) << 8) | (tsbk[9] as u32);
+                        let band_id = ((ch >> 12) & 0x0F) as usize;
+                        if let Some(bp) = self.band_plans[band_id] {
+                            if bp.slots_per_carrier >= 2 {
+                                self.is_tdma = true;
+                                self.active_tdma_slot = Some(((ch & 1) + 1) as u8);
+                            } else {
+                                self.is_tdma = false;
+                                self.active_tdma_slot = None;
+                            }
+                        }
+                        self.last_tg = Some(format!("TG {}", tg));
+                        if src_id > 0 {
+                            self.last_src = Some(src_id.to_string());
+                        }
                         let freq_opt = self.resolve_channel_freq(ch);
                         let freq_txt = freq_opt
                             .map(|f| format!("{:.5} MHz", f as f64 / 1e6))
@@ -784,6 +947,17 @@ impl P25Decoder {
                         let ch = u16::from_be_bytes([tsbk[2], tsbk[3]]);
                         let dst_id = ((tsbk[4] as u32) << 16) | ((tsbk[5] as u32) << 8) | (tsbk[6] as u32);
                         let src_id = ((tsbk[7] as u32) << 16) | ((tsbk[8] as u32) << 8) | (tsbk[9] as u32);
+                        let band_id = ((ch >> 12) & 0x0F) as usize;
+                        if let Some(bp) = self.band_plans[band_id] {
+                            if bp.slots_per_carrier >= 2 {
+                                self.is_tdma = true;
+                                self.active_tdma_slot = Some(((ch & 1) + 1) as u8);
+                            }
+                        }
+                        self.last_tg = Some(format!("PRIV {}", dst_id));
+                        if src_id > 0 {
+                            self.last_src = Some(src_id.to_string());
+                        }
                         let freq_opt = self.resolve_channel_freq(ch);
                         let freq_txt = freq_opt
                             .map(|f| format!("{:.5} MHz", f as f64 / 1e6))
@@ -1173,5 +1347,14 @@ mod tests {
                 src_id: 123456,
             }
         );
+
+        let meta = dec.voice_meta();
+        assert!(meta.synced);
+        assert_eq!(meta.cc_label, "NAC");
+        assert_eq!(meta.cc_value.as_deref(), Some("0x293"));
+        assert_eq!(meta.cc_num, Some(0x293));
+        assert_eq!(meta.slot_text.as_deref(), Some("FDMA (Phase 1)"));
+        assert_eq!(meta.talkgroup.as_deref(), Some("TG 1042"));
+        assert_eq!(meta.source_id.as_deref(), Some("123456"));
     }
 }

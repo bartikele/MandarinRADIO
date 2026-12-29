@@ -1714,70 +1714,7 @@ fn crc16_ccitt(data: &[u8]) -> u16 {
 // 8. TETRA pi/4-DQPSK BURST & SIGNAL ANALYZER
 // ============================================================================
 
-pub struct TetraAnalyzer {
-    sample_rate: f32,
-    prev: Complex32,
-    sym_acc: f32,
-    dqpsk_hits: u32,
-    dqpsk_total: u32,
-    report_cooldown: u32,
-}
-
-impl TetraAnalyzer {
-    pub fn new(sample_rate: f32) -> Self {
-        Self {
-            sample_rate,
-            prev: Complex32::new(1.0, 0.0),
-            sym_acc: 0.0,
-            dqpsk_hits: 0,
-            dqpsk_total: 0,
-            report_cooldown: 0,
-        }
-    }
-
-    pub fn process(&mut self, iq: &[Complex32], s_meter_db: f32, out: &mut Vec<DigitalMessage>) {
-        // TETRA symbol rate = 18,000 symbols/sec, phase transitions at +/-pi/4, +/-3pi/4
-        let step = 18_000.0 / self.sample_rate;
-        for &c in iq {
-            self.sym_acc += step;
-            if self.sym_acc >= 1.0 {
-                self.sym_acc -= 1.0;
-                let diff = c * self.prev.conj();
-                self.prev = c;
-                let angle = diff.im.atan2(diff.re).abs();
-                // Check proximity to pi/4 (0.785) or 3pi/4 (2.356)
-                let d1 = (angle - std::f32::consts::FRAC_PI_4).abs();
-                let d2 = (angle - 3.0 * std::f32::consts::FRAC_PI_4).abs();
-                if d1 < 0.25 || d2 < 0.25 {
-                    self.dqpsk_hits += 1;
-                }
-                self.dqpsk_total += 1;
-
-                if self.dqpsk_total >= 4500 {
-                    let ratio = self.dqpsk_hits as f32 / self.dqpsk_total as f32;
-                    self.dqpsk_hits = 0;
-                    self.dqpsk_total = 0;
-                    if self.report_cooldown > 0 {
-                        self.report_cooldown -= 1;
-                    } else if ratio > 0.62 && s_meter_db > -65.0 {
-                        self.report_cooldown = 8;
-                        out.push(DigitalMessage::with_meta(
-                            "TETRA",
-                            Some("pi/4-DQPSK".to_string()),
-                            None,
-                            format!(
-                                "TETRA 18 ksym/s carrier locked (constellation fit {:.0}%, {:.1} dBFS)",
-                                ratio * 100.0,
-                                s_meter_db
-                            ),
-                            Some(s_meter_db),
-                        ));
-                    }
-                }
-            }
-        }
-    }
-}
+// (TETRA π/4-DQPSK PHY, TDMA 4-slot tracker & BSCH Colour Code decoder live in `src/dsp/digital/tetra.rs`)
 
 // ============================================================================
 // 9. ADS-B 1090 MHz MODE-S DF17 NATIVE DECODER

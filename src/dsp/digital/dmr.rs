@@ -17,7 +17,7 @@ use blip25_vocoder::vocoder::{Rate, Vocoder, FRAME_SAMPLES};
 use std::f32::consts::PI;
 
 use super::voice_common::{warm_vocoder_enhancement, VoiceAudioOut, VoiceAudioParams};
-use super::DigitalMessage;
+use super::{DigitalMessage, VoiceMetaSnapshot, VoiceSlotInfo};
 
 const SAMPLES_PER_SYM: usize = 10; // Exact 48,000 / 4,800 = 10 samples/symbol
 const BURST_SYMS: usize = 132; // 264 bits = 54 left + 24 sync/emb + 54 right
@@ -215,6 +215,8 @@ struct SlotState {
     frames_decoded: u64,
     consec_bad_frames: u8,
     color_code: Option<u8>,
+    encrypted: bool,
+    last_kind_label: Option<&'static str>,
     last_lc: Option<FullLcInfo>,
 }
 
@@ -230,6 +232,8 @@ impl SlotState {
             frames_decoded: 0,
             consec_bad_frames: 0,
             color_code: None,
+            encrypted: false,
+            last_kind_label: None,
             last_lc: None,
         }
     }
@@ -297,6 +301,8 @@ impl DmrDecoder {
             s.consec_bad_frames = 0;
             s.last_lc = None;
             s.color_code = None;
+            s.encrypted = false;
+            s.last_kind_label = None;
         }
         self.slot_phase_anchor = None;
         self.audio_out.reset();
@@ -305,6 +311,93 @@ impl DmrDecoder {
 
     pub fn is_synced(&self) -> bool {
         self.last_sync_sample > 0 && self.sample_idx.saturating_sub(self.last_sync_sample) < 48_000
+    }
+
+    /// Live telemetry snapshot (Color Code, TS1/TS2 activity, TalkGroup, Source ID, Encryption).
+    pub fn voice_meta(&self) -> VoiceMetaSnapshot {
+        let synced = self.is_synced();
+        let active_window: u64 = 48_000; // 1.0 s hold for visual slot indicator
+        let mut slots_vec = Vec::with_capacity(2);
+        let mut best_cc: Option<u8> = None;
+
+        for idx in 0..2usize {
+            let s = &self.slots[idx];
+            let slot_active = synced
+                && (s.active_until_sample > self.sample_idx
+                    || (s.last_valid_voice_sample > 0
+                        && self.sample_idx.saturating_sub(s.last_valid_voice_sample) < active_window));
+            if let Some(cc) = s.color_code {
+                if idx == self.active_slot || best_cc.is_none() {
+                    best_cc = Some(cc);
+                }
+            }
+            let (tg, src, lc_enc) = match &s.last_lc {
+                Some(info) => {
+                    let prefix = if info.is_group { "TG" } else { "PRIV" };
+                    (
+                        Some(format!("{} {}", prefix, info.dst_id)),
+                        Some(info.src_id.to_string()),
+                        info.encrypted,
+                    )
+                }
+                None => (None, None, false),
+            };
+            slots_vec.push(VoiceSlotInfo {
+                slot: (idx + 1) as u8,
+                label: format!("TS{}", idx + 1),
+                active: slot_active,
+                audible: slot_active && idx == self.active_slot,
+                tg: if synced { tg } else { None },
+                src: if synced { src } else { None },
+                state: if slot_active {
+                    s.last_kind_label.map(|l| l.to_string())
+                } else {
+                    None
+                },
+                encrypted: slot_active && (s.encrypted || lc_enc),
+            });
+        }
+
+        let active_slot = if synced {
+            if slots_vec[self.active_slot].active {
+                Some((self.active_slot + 1) as u8)
+            } else if slots_vec[0].active {
+                Some(1)
+            } else if slots_vec[1].active {
+                Some(2)
+            } else {
+                Some((self.active_slot + 1) as u8)
+            }
+        } else {
+            None
+        };
+
+        let cur_idx = active_slot.map(|s| (s - 1) as usize).unwrap_or(self.active_slot);
+        let cur_slot = &slots_vec[cur_idx];
+        let slot_text = match (slots_vec[0].active, slots_vec[1].active) {
+            (true, true) => Some(format!("TS{} (TS1+TS2)", cur_idx + 1)),
+            (true, false) => Some("TS1".to_string()),
+            (false, true) => Some("TS2".to_string()),
+            (false, false) => active_slot.map(|s| format!("TS{}", s)),
+        };
+
+        VoiceMetaSnapshot {
+            mode: "dmr".to_string(),
+            protocol: "DMR".to_string(),
+            synced,
+            cc_label: "Color Code".to_string(),
+            cc_value: if synced { best_cc.map(|c| format!("CC {}", c)) } else { None },
+            cc_num: if synced { best_cc.map(|c| c as u16) } else { None },
+            active_slot,
+            total_slots: 2,
+            slot_text,
+            talkgroup: cur_slot.tg.clone(),
+            source_id: cur_slot.src.clone(),
+            call_mode: cur_slot.state.clone(),
+            network: None,
+            encrypted: cur_slot.encrypted,
+            slots: slots_vec,
+        }
     }
 
     #[inline]
@@ -643,9 +736,14 @@ impl DmrDecoder {
                 let cc = (st_byte >> 4) & 0x0f;
                 let dtype = st_byte & 0x0f;
                 self.slots[burst.slot_idx].color_code = Some(cc);
+                self.slots[burst.slot_idx].last_kind_label = Some(burst.kind.label());
+                self.slots[burst.slot_idx].active_until_sample =
+                    self.sample_idx.saturating_add(48_000);
+                self.last_sync_sample = self.sample_idx;
                 if dtype == 1 || dtype == 2 {
                     let lc = decode_bptc_full_lc(&syms);
                     if let Some(ref info) = lc {
+                        self.slots[burst.slot_idx].encrypted = info.encrypted;
                         self.slots[burst.slot_idx].last_lc = Some(info.clone());
                     }
                     let lbl = if dtype == 1 {
@@ -672,6 +770,22 @@ impl DmrDecoder {
             }
             return;
         }
+
+        // ---- VOICE BURST: Extract EMB QR(16,7,6) Color Code & Privacy on frames B..F ----
+        if burst.frame_in_superframe >= 1 {
+            let mut emb_word = 0u16;
+            for k in (54..58).chain(74..78) {
+                let d = symbol_to_dibit(syms[k]);
+                emb_word = (emb_word << 2) | (d as u16);
+            }
+            if let Some(emb7) = qr_16_7_6_decode(emb_word) {
+                let cc = (emb7 >> 3) & 0x0F;
+                let pi = (emb7 & 0x04) != 0;
+                self.slots[burst.slot_idx].color_code = Some(cc);
+                self.slots[burst.slot_idx].encrypted = pi;
+            }
+        }
+        self.slots[burst.slot_idx].last_kind_label = Some(burst.kind.label());
 
         // ---- VOICE BURST: Extract 3 × 36-dibit (72-bit) AMBE+2 frames ----
         // Frame 0: syms[0..36]
@@ -903,6 +1017,45 @@ fn decode_bptc_full_lc(syms: &[f32; BURST_SYMS]) -> Option<FullLcInfo> {
         dst_id,
         src_id,
     })
+}
+
+/// Quadratic Residue QR(16, 7, 6) encoder for DMR EMB (ETSI TS 102 361-1 §B.1.1).
+/// Derived from primitive QR(17,9,5) generator `G(x) = x^8 + x^5 + x^4 + x^3 + 1` (`0x139`)
+/// shortened by 2 information bits and extended with an overall even-parity bit (`d_min = 6`).
+fn qr_16_7_6_encode(info7: u8) -> u16 {
+    let data = (info7 & 0x7F) as u16;
+    let mut rem = data << 8;
+    for bit in (8..15).rev() {
+        if (rem & (1 << bit)) != 0 {
+            rem ^= 0x139u16 << (bit - 8);
+        }
+    }
+    let cw15 = (data << 8) | (rem & 0xFF);
+    let parity = (cw15.count_ones() & 1) as u16;
+    (cw15 << 1) | parity
+}
+
+/// Quadratic Residue QR(16, 7, 6) maximum-likelihood decoder for DMR EMB (ETSI TS 102 361-1 §B.1.1).
+/// Corrects up to 2 bit errors (`d_min = 6`) and returns 7 info bits: `[CC3..CC0 | PI | LCSS1..0]`.
+fn qr_16_7_6_decode(rx: u16) -> Option<u8> {
+    let mut best_info = 0u8;
+    let mut best_dist = 16u32;
+    for info in 0..128u8 {
+        let cw = qr_16_7_6_encode(info);
+        let d = (cw ^ rx).count_ones();
+        if d < best_dist {
+            best_dist = d;
+            best_info = info;
+            if d == 0 {
+                break;
+            }
+        }
+    }
+    if best_dist <= 2 {
+        Some(best_info)
+    } else {
+        None
+    }
 }
 
 /// Golay(20, 8) decoder for DMR Slot Type (ETSI TS 102 361-1 §B.1.2, generator 0xDC5).
@@ -1217,5 +1370,53 @@ mod tests {
             "Decoded noisy DMR voice audio too quiet (peak={})",
             peak
         );
+    }
+
+    #[test]
+    fn test_dmr_qr_16_7_6_emb_color_code_and_voice_meta() {
+        // Verify QR(16,7,6) minimum Hamming distance is strictly 6 across all 128 codewords
+        let mut min_d = 16u32;
+        for a in 0..128u8 {
+            let ca = qr_16_7_6_encode(a);
+            assert_eq!(ca.count_ones() % 2, 0, "QR(16,7,6) codeword must have even weight");
+            for b in (a + 1)..128u8 {
+                let d = (ca ^ qr_16_7_6_encode(b)).count_ones();
+                if d < min_d {
+                    min_d = d;
+                }
+            }
+        }
+        assert_eq!(min_d, 6, "ETSI QR(16,7,6) must have exact d_min = 6");
+
+        // Verify 2-bit error correction for CC=7, PI=1, LCSS=01 (0b0111_1_01 = 0x3D)
+        let info = (7u8 << 3) | 0x04 | 0x01;
+        let cw = qr_16_7_6_encode(info);
+        let corrupted = cw ^ (1 << 2) ^ (1 << 11);
+        let decoded = qr_16_7_6_decode(corrupted).expect("2-bit error must decode");
+        assert_eq!((decoded >> 3) & 0x0F, 7);
+        assert_ne!(decoded & 0x04, 0);
+        assert_eq!(decoded & 0x03, 1);
+
+        // Verify voice_meta reports Color Code & active TS2 cleanly
+        let mut dec = DmrDecoder::new();
+        dec.sample_idx = 10_000;
+        dec.last_sync_sample = 10_000;
+        dec.active_slot = 1;
+        dec.slots[1].color_code = Some(12);
+        dec.slots[1].active_until_sample = 50_000;
+        dec.slots[1].last_kind_label = Some("BS Voice");
+        dec.slots[1].last_lc = Some(FullLcInfo {
+            is_group: true,
+            encrypted: false,
+            dst_id: 260,
+            src_id: 2601234,
+        });
+        let meta = dec.voice_meta();
+        assert!(meta.synced);
+        assert_eq!(meta.cc_value.as_deref(), Some("CC 12"));
+        assert_eq!(meta.active_slot, Some(2));
+        assert_eq!(meta.slot_text.as_deref(), Some("TS2"));
+        assert_eq!(meta.talkgroup.as_deref(), Some("TG 260"));
+        assert_eq!(meta.source_id.as_deref(), Some("2601234"));
     }
 }

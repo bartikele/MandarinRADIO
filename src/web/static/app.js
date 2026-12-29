@@ -1039,6 +1039,7 @@
     const prevFreq = state.tuneFreqHz;
     state.tuneFreqHz = freqHz;
     state.rds = null;
+    state.voiceMeta = null;
     state.lastRdsLogoKey = '';
     applyToneDetectUi({ ctcss_hz: null, dcs_code: null, dcs_inverted: false, dcs_label: null });
     renderFreqDigits();
@@ -1173,6 +1174,35 @@
       { band: '70cm', freq: 432_300_000, label: '432.300 MHz' },
       { band: '23cm', freq: 1_296_500_000, label: '1296.500 MHz' },
     ],
+    rtty: [
+      { band: '160m', freq: 1_838_000, label: '1.838 MHz' },
+      { band: '80m', freq: 3_585_000, label: '3.585 MHz' },
+      { band: '40m EU', freq: 7_043_000, label: '7.043 MHz' },
+      { band: '40m DX', freq: 7_080_000, label: '7.080 MHz' },
+      { band: '30m', freq: 10_143_000, label: '10.143 MHz' },
+      { band: '20m', freq: 14_085_000, label: '14.085 MHz' },
+      { band: '17m', freq: 18_105_000, label: '18.105 MHz' },
+      { band: '15m', freq: 21_085_000, label: '21.085 MHz' },
+      { band: '12m', freq: 24_925_000, label: '24.925 MHz' },
+      { band: '10m', freq: 28_085_000, label: '28.085 MHz' },
+      { band: '6m', freq: 50_600_000, label: '50.600 MHz' },
+      { band: '2m', freq: 144_600_000, label: '144.600 MHz' },
+    ],
+    psk31: [
+      { band: '160m', freq: 1_838_000, label: '1.838 MHz' },
+      { band: '80m', freq: 3_580_000, label: '3.580 MHz' },
+      { band: '60m EU', freq: 5_354_000, label: '5.354 MHz' },
+      { band: '40m EU', freq: 7_035_000, label: '7.035 MHz' },
+      { band: '40m DX', freq: 7_070_000, label: '7.070 MHz' },
+      { band: '30m', freq: 10_142_000, label: '10.142 MHz' },
+      { band: '20m', freq: 14_070_000, label: '14.070 MHz' },
+      { band: '17m', freq: 18_100_000, label: '18.100 MHz' },
+      { band: '15m', freq: 21_070_000, label: '21.070 MHz' },
+      { band: '12m', freq: 24_920_000, label: '24.920 MHz' },
+      { band: '10m', freq: 28_120_000, label: '28.120 MHz' },
+      { band: '6m', freq: 50_290_000, label: '50.290 MHz' },
+      { band: '2m', freq: 144_144_000, label: '144.144 MHz' },
+    ],
     acars: [
       { band: 'Świat', freq: 131_550_000, label: '131.550 MHz' },
       { band: 'EU 1', freq: 131_725_000, label: '131.725 MHz' },
@@ -1202,6 +1232,8 @@
     ft8: { label: 'FT8', mod: 'USB' },
     ft4: { label: 'FT4', mod: 'USB' },
     wspr: { label: 'WSPR', mod: 'USB' },
+    rtty: { label: 'RTTY', mod: 'USB' },
+    psk31: { label: 'PSK31', mod: 'USB' },
     acars: { label: 'ACARS', mod: 'AM-MSK' },
     ais: { label: 'AIS', mod: 'GMSK/FM' },
     noaa_apt: { label: 'NOAA APT', mod: 'FM 40 kHz' },
@@ -1299,7 +1331,116 @@
     if (badge) badge.textContent = spec ? spec.label : state.mode.toUpperCase();
     if (title) title.textContent = cfg.title;
     updateFtxFreqBar();
+    updateVoiceMetaBar();
     renderTextDecoderOutput();
+  }
+
+  function applyVoiceMetaUi(meta) {
+    if (!meta || meta.mode !== state.mode) return;
+    state.voiceMeta = meta;
+    updateVoiceMetaBar();
+  }
+
+  function updateVoiceMetaBar() {
+    const bar = $('dv-meta-bar');
+    if (!bar) return;
+    const isDvMode = state.mode === 'dmr' || state.mode === 'tetra' || state.mode === 'p25';
+    bar.classList.toggle('hidden', !isDvMode);
+    if (!isDvMode) return;
+
+    const meta = (state.voiceMeta && state.voiceMeta.mode === state.mode) ? state.voiceMeta : null;
+    const synced = !!(meta && meta.synced);
+
+    const syncEl = $('dv-meta-sync');
+    if (syncEl) {
+      syncEl.classList.toggle('synced', synced);
+      syncEl.textContent = synced ? 'SYNC' : 'NASŁUCH';
+    }
+
+    const ccLbl = $('dv-meta-cc-label');
+    const ccEl = $('dv-meta-cc');
+    if (ccLbl) {
+      ccLbl.textContent = state.mode === 'p25' ? 'NAC (Color Code)' : 'Color Code';
+    }
+    if (ccEl) {
+      if (meta && meta.cc_value) {
+        if (state.mode === 'p25' && typeof meta.cc_num === 'number') {
+          ccEl.innerHTML = `${escapeHtml(meta.cc_value)}<span class="dv-meta-dec">(${meta.cc_num})</span>`;
+        } else {
+          ccEl.textContent = meta.cc_value;
+        }
+      } else {
+        ccEl.textContent = '—';
+      }
+    }
+
+    const slotsEl = $('dv-meta-slots');
+    if (slotsEl) {
+      let slots = meta && Array.isArray(meta.slots) && meta.slots.length ? meta.slots : null;
+      if (!slots) {
+        if (state.mode === 'dmr') {
+          slots = [
+            { slot: 1, label: 'TS1', active: false, audible: false, encrypted: false },
+            { slot: 2, label: 'TS2', active: false, audible: false, encrypted: false },
+          ];
+        } else if (state.mode === 'tetra') {
+          slots = [1, 2, 3, 4].map((n) => ({
+            slot: n, label: `TS${n}`, active: false, audible: false, encrypted: false,
+          }));
+        } else {
+          slots = [{ slot: 1, label: 'FDMA', active: false, audible: false, encrypted: false }];
+        }
+      }
+      slotsEl.innerHTML = slots.map((s) => {
+        const cls = ['dv-slot-chip'];
+        if (s.active) cls.push('active');
+        if (s.audible) cls.push('audible');
+        if (s.encrypted) cls.push('enc');
+        const tipParts = [s.label];
+        if (s.state) tipParts.push(s.state);
+        if (s.tg) tipParts.push(s.tg);
+        if (s.src) tipParts.push(`SRC ${s.src}`);
+        if (s.encrypted) tipParts.push('SZYFROWANA');
+        return `<span class="${cls.join(' ')}" title="${escapeHtml(tipParts.join(' • '))}">${escapeHtml(s.label)}</span>`;
+      }).join('');
+    }
+
+    const tgLbl = $('dv-meta-tg-label');
+    const srcLbl = $('dv-meta-src-label');
+    if (tgLbl) tgLbl.textContent = state.mode === 'tetra' ? 'GSSI / TG' : 'TalkGroup';
+    if (srcLbl) srcLbl.textContent = state.mode === 'tetra' ? 'SSI / SRC' : 'ID / SRC';
+
+    const tgEl = $('dv-meta-tg');
+    if (tgEl) {
+      if (meta && meta.talkgroup) {
+        const encHtml = meta.encrypted ? '<span class="dv-enc-tag">ENC</span>' : '';
+        tgEl.innerHTML = `${escapeHtml(meta.talkgroup)}${encHtml}`;
+      } else if (meta && meta.encrypted) {
+        tgEl.innerHTML = `<span class="dv-enc-tag">ENC</span>`;
+      } else {
+        tgEl.textContent = '—';
+      }
+    }
+
+    const srcEl = $('dv-meta-src');
+    if (srcEl) {
+      srcEl.textContent = (meta && meta.source_id) ? meta.source_id : '—';
+    }
+
+    const modeEl = $('dv-meta-mode');
+    if (modeEl) {
+      modeEl.textContent = (meta && meta.call_mode)
+        ? meta.call_mode
+        : (state.mode === 'dmr' ? '4FSK TDMA' : state.mode === 'tetra' ? 'π/4-DQPSK TDMA' : 'C4FM Phase 1');
+    }
+
+    const netCell = $('dv-meta-net-cell');
+    const netEl = $('dv-meta-net');
+    if (netCell && netEl) {
+      const hasNet = !!(meta && meta.network);
+      netCell.classList.toggle('hidden', !hasNet);
+      if (hasNet) netEl.textContent = meta.network;
+    }
   }
 
   function renderTextDecoderOutput() {
@@ -2176,10 +2317,14 @@
 
     if (!active) {
       if (empty) empty.classList.remove('hidden');
-      if (mainImg) mainImg.classList.add('hidden');
+      if (mainImg) {
+        mainImg.classList.add('hidden');
+        mainImg.removeAttribute('src');
+      }
       if (mainMeta) mainMeta.classList.add('hidden');
       if (dlBtn) dlBtn.classList.add('hidden');
       strip.innerHTML = '';
+      if (typeof syncAdvancedSstvFrame === 'function') syncAdvancedSstvFrame();
       return;
     }
 
@@ -4055,6 +4200,7 @@
     state.viewCenterOffsetHz = 0;
     state.tuneFreqHz = p.tune_freq_hz;
     state.rds = null;
+    state.voiceMeta = null;
     state.lastRdsLogoKey = '';
     applyToneDetectUi({ ctcss_hz: null, dcs_code: null, dcs_inverted: false, dcs_label: null });
     sendJson({ type: 'tune', tune_freq_hz: p.tune_freq_hz, center_freq_hz: p.center_freq_hz });
@@ -4823,6 +4969,8 @@
           applyNtpStatusUi(msg.ntp, msg.reason || '');
         } else if (msg.type === 'rds') {
           applyRdsUi(msg.rds);
+        } else if (msg.type === 'voice_meta' && msg.meta) {
+          applyVoiceMetaUi(msg.meta);
         } else if (msg.type === 'tone_detect') {
           applyToneDetectUi(msg);
         } else if (msg.type === 'bank_scan_state' && msg.scan) {
@@ -4877,9 +5025,7 @@
           state.sstvActiveId = msg.image.id;
           renderSstvGallery();
         } else if (msg.type === 'sstv_cleared') {
-          state.sstvImages = [];
-          state.sstvActiveId = null;
-          renderSstvGallery();
+          resetSstvUiCleared();
         } else if (msg.type === 'ism433_sensor' && msg.sensor) {
           upsertIsm433Sensor(msg.sensor);
         } else if (msg.type === 'ism433_cleared') {
@@ -5446,11 +5592,37 @@
     setTuneFreq(145_800_000, true);
     selectMode('sstv');
   };
-  if ($('btn-sstv-clear')) $('btn-sstv-clear').onclick = async () => {
-    try { await apiFetch('/api/sstv/images', { method: 'DELETE' }); } catch (_) {}
+  function resetSstvUiCleared() {
     state.sstvImages = [];
     state.sstvActiveId = null;
+    if ($('sstv-progress-wrap')) $('sstv-progress-wrap').classList.add('hidden');
+    if ($('sstv-progress-fill')) $('sstv-progress-fill').style.width = '0%';
+    if ($('sstv-status-text')) {
+      if (state.mode === 'noaa_apt') {
+        $('sstv-status-text').textContent = 'Wyczyszczono — nasłuchiwanie NOAA APT 137 MHz...';
+      } else if (state.mode === 'meteor') {
+        $('sstv-status-text').textContent = 'Wyczyszczono — nasłuchiwanie METEOR-M2 LRPT...';
+      } else {
+        $('sstv-status-text').textContent = 'Wyczyszczono — nasłuchiwanie nagłówka VIS (Martin / Scottie / Robot / PD120)...';
+      }
+    }
     renderSstvGallery();
+  }
+
+  async function clearSstvGalleryAndDecoder() {
+    resetSstvUiCleared();
+    try {
+      const r = await apiFetch('/api/sstv/clear', { method: 'POST' });
+      if (!r.ok) {
+        await apiFetch('/api/sstv/images', { method: 'DELETE' });
+      }
+    } catch (_) {
+      try { await apiFetch('/api/sstv/images', { method: 'DELETE' }); } catch (__) {}
+    }
+  }
+
+  if ($('btn-sstv-clear')) $('btn-sstv-clear').onclick = () => {
+    clearSstvGalleryAndDecoder();
   };
   if ($('ftx-freq-select')) {
     $('ftx-freq-select').onchange = (e) => {
@@ -9081,6 +9253,9 @@
     setTimeout(syncAdvancedMediaAudioBtn, 150);
   };
   if ($('btn-adv-media-clear')) $('btn-adv-media-clear').onclick = () => {
+    if (['hi_sstv', 'sat_noaa_apt', 'sat_meteor_lrpt'].includes(state.advActiveFeatureId)) {
+      clearSstvGalleryAndDecoder();
+    }
     clearAdvancedMediaCanvas('Wyczyszczono bufor obrazu — oczekiwanie na kolejne linie/klatki…');
   };
   if ($('btn-adv-media-save')) $('btn-adv-media-save').onclick = () => {
