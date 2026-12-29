@@ -448,7 +448,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.25 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.26 - by Mandarin<sup>&copy;</sup> 2026</span>
       </div>
     </footer>
   </div>
@@ -1768,6 +1768,29 @@
                 <span id="adm-msg" class="status-note"></span>
               </div>
               <div id="adm-users-list" class="drv-table"></div>
+
+              <!-- DISCORD-STYLE PER-USER GRANULAR PERMISSIONS EDITOR -->
+              <div id="adm-perm-panel" class="perm-editor-card hidden">
+                <div class="perm-editor-head">
+                  <div class="perm-editor-who">
+                    <strong id="adm-perm-title">Uprawnienia użytkownika</strong>
+                    <span id="adm-perm-role-pill" class="pill">Użytkownik</span>
+                    <span id="adm-perm-ov-count" class="mode-desc tnum"></span>
+                  </div>
+                  <div class="perm-editor-actions">
+                    <button id="btn-adm-perm-reset" type="button" class="btn btn-sm" title="Przywróć wszystkie uprawnienia do wartości domyślnych rangi">Resetuj domyślne</button>
+                    <button id="btn-adm-perm-save" type="button" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-save"/></svg> Zapisz uprawnienia</button>
+                    <button id="btn-adm-perm-close" type="button" class="btn btn-icon btn-sm" title="Zamknij panel uprawnień"><svg class="ico"><use href="#i-x"/></svg></button>
+                  </div>
+                </div>
+                <div class="perm-legend">
+                  <span><b class="perm-leg-deny">✕</b> Odmówiono</span>
+                  <span><b class="perm-leg-def">/</b> Domyślnie (dziedziczy z rangi)</span>
+                  <span><b class="perm-leg-allow">✓</b> Zezwolono</span>
+                  <span id="adm-perm-msg" class="status-note" style="margin-left:auto"></span>
+                </div>
+                <div id="adm-perm-groups" class="perm-groups-wrap"></div>
+              </div>
             </div>
           </section>
 
@@ -2181,7 +2204,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.25</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.26</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -2598,7 +2621,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.25</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.26</div>
           </div>
         </aside>
       </div>
@@ -3133,7 +3156,7 @@
       <footer class="rs-footer-bar sys-upd-footer">
         <div class="rs-footer-brand">
           <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.25 - by Mandarin<sup>&copy;</sup> 2026</span>
+          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.26 - by Mandarin<sup>&copy;</sup> 2026</span>
         </div>
       </footer>
     </div>

@@ -4761,6 +4761,172 @@ html {
   color: #475569;
 }
 
+/* ---- Discord-style Per-User 3-State Permissions Editor ---- */
+.adm-user-row {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.adm-user-row:hover {
+  border-color: rgba(255, 140, 0, 0.45);
+}
+.adm-user-row.is-selected {
+  border-color: var(--mandarin);
+  background: rgba(255, 140, 0, 0.08);
+}
+.perm-editor-card {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #10131b;
+  border: 1px solid #272e3f;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.perm-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.perm-editor-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.perm-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.perm-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid #202634;
+  font-size: 11.5px;
+  color: #a6b0c3;
+}
+.perm-leg-deny { color: #f87171; }
+.perm-leg-def { color: #94a3b8; }
+.perm-leg-allow { color: #4ade80; }
+.perm-groups-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.perm-group-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #8c96aa;
+  margin-bottom: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid #202636;
+}
+.perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #141925;
+  border: 1px solid #1f2535;
+  margin-bottom: 6px;
+}
+.perm-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.perm-row-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #eef2f8;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.perm-row-desc {
+  font-size: 11.5px;
+  color: #8d97ab;
+}
+.perm-eff-hint {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  color: #94a3b8;
+}
+.perm-eff-hint.is-allow {
+  background: rgba(34, 197, 94, 0.14);
+  color: #4ade80;
+}
+.perm-eff-hint.is-deny {
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+}
+.perm-tri {
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #2c3347;
+  background: #0d1018;
+}
+.perm-tri-btn {
+  width: 34px;
+  height: 29px;
+  border: none;
+  border-right: 1px solid #252b3c;
+  background: transparent;
+  color: #7c869b;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.perm-tri-btn:last-child {
+  border-right: none;
+}
+.perm-tri-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+}
+.perm-tri-btn.is-deny.active {
+  background: #dc2626;
+  color: #fff;
+}
+.perm-tri-btn.is-default.active {
+  background: #475569;
+  color: #fff;
+}
+.perm-tri-btn.is-allow.active {
+  background: #16a34a;
+  color: #fff;
+}
+@media (max-width: 640px) {
+  .perm-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
 /* =========================================================================
    PC-ONLY ADVANCED MODE ("TRYB ZAAWANSOWANY") WORKBENCH
    ========================================================================= */

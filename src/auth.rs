@@ -27,6 +27,79 @@ pub enum UserRole {
     User,
 }
 
+/// Discord-style per-user permission override (`Allow` = ✓, `Deny` = ✕; absent key = `/` Default from role).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PermOverride {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct PermDef {
+    pub key: &'static str,
+    pub group: &'static str, // "settings" | "features"
+    pub label: &'static str,
+    pub description: &'static str,
+    pub default_user: bool,
+    pub default_admin: bool,
+}
+
+/// Canonical catalog of every per-tab and per-feature permission in RadioServer.
+pub const PERMISSION_CATALOG: &[PermDef] = &[
+    // ---- Zakładki Ustawień (każda osobno) ----
+    PermDef { key: "tab_my_channels", group: "settings", label: "Moje grupy i kanały", description: "Zakładka zapisanych grup, kanałów i list skanowania", default_user: true, default_admin: true },
+    PermDef { key: "tab_display", group: "settings", label: "Spektrogram i Widok", description: "Zakładka kolorów wodospadu, zakresu dB i wyglądu", default_user: true, default_admin: true },
+    PermDef { key: "tab_recording", group: "settings", label: "Nagrywanie (zakładka)", description: "Zakładka nagrywania pasma i harmonogramu nagrań", default_user: true, default_admin: true },
+    PermDef { key: "tab_account", group: "settings", label: "Konto", description: "Zakładka zmiany loginu, hasła i sesji", default_user: true, default_admin: true },
+    PermDef { key: "tab_presets", group: "settings", label: "Admin: Predefiniowane kanały", description: "Zarządzanie wspólnym katalogiem kanałów serwera", default_user: false, default_admin: true },
+    PermDef { key: "tab_iptv_admin", group: "settings", label: "Admin: Kanały IPTV", description: "Edycja listy kanałów IPTV, źródeł M3U8 i skaner 30 s", default_user: false, default_admin: true },
+    PermDef { key: "tab_dmr_hotspot", group: "settings", label: "Admin: DMR Virtual Hotspot", description: "Konfiguracja połączenia DMR Hotspot / BrandMeister", default_user: false, default_admin: true },
+    PermDef { key: "tab_users", group: "settings", label: "Admin: Użytkownicy i permisje", description: "Tworzenie/usuwanie kont, role i edycja uprawnień", default_user: false, default_admin: true },
+    PermDef { key: "tab_feedback", group: "settings", label: "Admin: Zgłoszenia i pomysły", description: "Przeglądanie i usuwanie zgłoszeń użytkowników", default_user: false, default_admin: true },
+    PermDef { key: "tab_receiver", group: "settings", label: "Admin: Konfiguracja odbiornika", description: "Ustawienia USB RTL-SDR, próbkowania, wzmocnienia i PPM", default_user: false, default_admin: true },
+    PermDef { key: "tab_fft", group: "settings", label: "Admin: Silnik FFT i Waterfall", description: "Rozmiar FFT, FPS wodospadu i parametry DSP", default_user: false, default_admin: true },
+    PermDef { key: "tab_opmode", group: "settings", label: "Admin: Tryb pracy odbiornika", description: "Przełączanie trybu WebSDR / serwer rtl_tcp", default_user: false, default_admin: true },
+    PermDef { key: "tab_resources", group: "settings", label: "Admin: Zasoby", description: "Podgląd obciążenia CPU, RAM, temperatury i sieci", default_user: false, default_admin: true },
+    PermDef { key: "tab_manage", group: "settings", label: "Admin: Zarządzanie i aktualizacje", description: "Aktualizacje systemu, sterowniki i strefa resetu", default_user: false, default_admin: true },
+    // ---- Funkcje aplikacji (osobno) ----
+    PermDef { key: "feat_tuner", group: "features", label: "Strojenie odbiornika (częstotliwość i tryb)", description: "Zmiana częstotliwości, modulacji i szerokości filtru", default_user: true, default_admin: true },
+    PermDef { key: "feat_advanced_mode", group: "features", label: "Tryb Zaawansowany (PC)", description: "Dostęp do panelu Trybu Zaawansowanego i narzędzi RF", default_user: true, default_admin: true },
+    PermDef { key: "feat_iptv", group: "features", label: "IPTV i Tryb Dekodera", description: "Oglądanie kanałów IPTV oraz pełnoekranowy Tryb Dekodera", default_user: true, default_admin: true },
+    PermDef { key: "feat_map", group: "features", label: "Mapa RF (APRS / FT8 / RTTY / AIS)", description: "Dostęp do widoku mapy odebranych stacji i linii RF", default_user: true, default_admin: true },
+    PermDef { key: "feat_map_admin", group: "features", label: "Zarządzanie mapą (QTH / Weryfikuj / Usuń)", description: "Ustawianie QTH serwera, ręczna weryfikacja i usuwanie stacji", default_user: false, default_admin: true },
+    PermDef { key: "feat_recording", group: "features", label: "Nagrywanie i Odtwarzacz (Replay)", description: "Dostęp do zakładki Nagrania i pobierania plików MP3", default_user: true, default_admin: true },
+    PermDef { key: "feat_scanner", group: "features", label: "Skaner kanałów (listy skanowania)", description: "Uruchamianie pętli skanowania wybranych list kanałów", default_user: true, default_admin: true },
+    PermDef { key: "feat_fm_dab_scan", group: "features", label: "Skanowanie pasm FM i DAB+", description: "Wyszukiwanie stacji FM oraz multipleksów DAB/DAB+", default_user: true, default_admin: true },
+    PermDef { key: "feat_sstv_clear", group: "features", label: "Czyszczenie galerii SSTV i czujników 433", description: "Resetowanie odebranych obrazów SSTV/NOAA i listy czujników", default_user: true, default_admin: true },
+    PermDef { key: "feat_feedback", group: "features", label: "Zgłaszanie błędów i propozycji", description: "Przycisk zgłaszania błędów i pomysłów na górnym pasku", default_user: true, default_admin: true },
+];
+
+pub fn is_valid_permission_key(key: &str) -> bool {
+    PERMISSION_CATALOG.iter().any(|p| p.key == key)
+}
+
+pub fn resolve_permission(role: UserRole, overrides: &HashMap<String, PermOverride>, key: &str) -> bool {
+    if let Some(ov) = overrides.get(key) {
+        return *ov == PermOverride::Allow;
+    }
+    if let Some(def) = PERMISSION_CATALOG.iter().find(|p| p.key == key) {
+        match role {
+            UserRole::Admin => def.default_admin,
+            UserRole::User => def.default_user,
+        }
+    } else {
+        role == UserRole::Admin
+    }
+}
+
+pub fn compute_effective_permissions(role: UserRole, overrides: &HashMap<String, PermOverride>) -> HashMap<String, bool> {
+    PERMISSION_CATALOG
+        .iter()
+        .map(|p| (p.key.to_string(), resolve_permission(role, overrides, p.key)))
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedChannel {
     pub id: String,
@@ -174,7 +247,41 @@ struct StoredUser {
     favorite_bands: Vec<String>,
     #[serde(default)]
     scan_lists: Vec<ScanList>,
+    #[serde(default)]
+    permissions: HashMap<String, PermOverride>,
     created_at: u64,
+}
+
+impl StoredUser {
+    fn total_saved_channels(&self) -> usize {
+        let grouped: usize = self.groups.iter().map(|g| g.channels.len()).sum();
+        self.bookmarks.len() + grouped
+    }
+
+    fn to_public(&self) -> PublicUser {
+        PublicUser {
+            username: self.username.clone(),
+            role: self.role,
+            bookmarks_count: self.total_saved_channels(),
+            groups_count: self.groups.len(),
+            permissions: self.permissions.clone(),
+            effective_permissions: compute_effective_permissions(self.role, &self.permissions),
+            created_at: self.created_at,
+        }
+    }
+
+    fn to_session(&self) -> SessionUser {
+        SessionUser {
+            username: self.username.clone(),
+            role: self.role,
+            bookmarks: self.bookmarks.clone(),
+            groups: self.groups.clone(),
+            favorite_bands: self.favorite_bands.clone(),
+            scan_lists: self.scan_lists.clone(),
+            permissions: self.permissions.clone(),
+            effective_permissions: compute_effective_permissions(self.role, &self.permissions),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -182,6 +289,9 @@ pub struct PublicUser {
     pub username: String,
     pub role: UserRole,
     pub bookmarks_count: usize,
+    pub groups_count: usize,
+    pub permissions: HashMap<String, PermOverride>,
+    pub effective_permissions: HashMap<String, bool>,
     pub created_at: u64,
 }
 
@@ -193,6 +303,8 @@ pub struct SessionUser {
     pub groups: Vec<ChannelGroup>,
     pub favorite_bands: Vec<String>,
     pub scan_lists: Vec<ScanList>,
+    pub permissions: HashMap<String, PermOverride>,
+    pub effective_permissions: HashMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +348,7 @@ impl AuthManager {
                 groups: vec![],
                 favorite_bands: vec![],
                 scan_lists: vec![],
+                permissions: HashMap::new(),
                 created_at: now_secs(),
             });
             let _ = save_db(&db);
@@ -287,17 +400,7 @@ impl AuthManager {
             );
             let _ = save_sessions(&sess);
         }
-        Ok((
-            token,
-            SessionUser {
-                username: user.username.clone(),
-                role: user.role,
-                bookmarks: user.bookmarks.clone(),
-                groups: user.groups.clone(),
-                favorite_bands: user.favorite_bands.clone(),
-                scan_lists: user.scan_lists.clone(),
-            },
-        ))
+        Ok((token, user.to_session()))
     }
 
     pub fn logout(&self, token: &str) {
@@ -338,6 +441,7 @@ impl AuthManager {
                 groups: vec![],
                 favorite_bands: vec![],
                 scan_lists: vec![],
+                permissions: HashMap::new(),
                 created_at: now,
             });
             save_db(&db)?;
@@ -367,6 +471,8 @@ impl AuthManager {
                 groups: vec![],
                 favorite_bands: vec![],
                 scan_lists: vec![],
+                permissions: HashMap::new(),
+                effective_permissions: compute_effective_permissions(UserRole::Admin, &HashMap::new()),
             },
         ))
     }
@@ -405,14 +511,7 @@ impl AuthManager {
             }
         }
         let db = self.db.read();
-        db.users.iter().find(|u| u.username == uname).map(|u| SessionUser {
-            username: u.username.clone(),
-            role: u.role,
-            bookmarks: u.bookmarks.clone(),
-            groups: u.groups.clone(),
-            favorite_bands: u.favorite_bands.clone(),
-            scan_lists: u.scan_lists.clone(),
-        })
+        db.users.iter().find(|u| u.username == uname).map(|u| u.to_session())
     }
 
     pub fn require_admin(&self, token: &str) -> Result<String> {
@@ -425,18 +524,19 @@ impl AuthManager {
         Ok(u.username)
     }
 
+    /// Checks a granular permission (respecting Allow/Deny overrides or inheriting from UserRole).
+    pub fn require_permission(&self, token: &str, perm_key: &str) -> Result<String> {
+        let u = self
+            .session_user(token)
+            .ok_or_else(|| anyhow::anyhow!("Wymagane logowanie."))?;
+        if !resolve_permission(u.role, &u.permissions, perm_key) {
+            bail!("Brak wymaganych uprawnień ({}).", perm_key);
+        }
+        Ok(u.username)
+    }
+
     pub fn list_users(&self) -> Vec<PublicUser> {
-        self.db
-            .read()
-            .users
-            .iter()
-            .map(|u| PublicUser {
-                username: u.username.clone(),
-                role: u.role,
-                bookmarks_count: u.bookmarks.len(),
-                created_at: u.created_at,
-            })
-            .collect()
+        self.db.read().users.iter().map(|u| u.to_public()).collect()
     }
 
     pub fn create_user(&self, username: &str, password: &str, role: UserRole) -> Result<PublicUser> {
@@ -456,7 +556,7 @@ impl AuthManager {
         let salt = gen_random_hex(16);
         let password_hash = hash_password(password, &salt);
         let created_at = now_secs();
-        db.users.push(StoredUser {
+        let new_user = StoredUser {
             username: uname.clone(),
             role,
             salt,
@@ -465,15 +565,13 @@ impl AuthManager {
             groups: vec![],
             favorite_bands: vec![],
             scan_lists: vec![],
+            permissions: HashMap::new(),
             created_at,
-        });
+        };
+        let pub_u = new_user.to_public();
+        db.users.push(new_user);
         save_db(&db)?;
-        Ok(PublicUser {
-            username: uname,
-            role,
-            bookmarks_count: 0,
-            created_at,
-        })
+        Ok(pub_u)
     }
 
     pub fn delete_user(&self, target_username: &str) -> Result<()> {
@@ -497,6 +595,78 @@ impl AuthManager {
         sess.retain(|_, s| s.username != removed_name);
         let _ = save_sessions(&sess);
         Ok(())
+    }
+
+    /// Promote an existing user to Admin or demote an Admin back to User.
+    /// Multiple administrators are supported; blocks demoting the last remaining Admin.
+    pub fn set_user_role(&self, target_username: &str, new_role: UserRole) -> Result<PublicUser> {
+        let mut db = self.db.write();
+        let target_idx = db
+            .users
+            .iter()
+            .position(|u| u.username.eq_ignore_ascii_case(target_username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono użytkownika."))?;
+
+        if db.users[target_idx].role == UserRole::Admin && new_role != UserRole::Admin {
+            let admin_cnt = db.users.iter().filter(|u| u.role == UserRole::Admin).count();
+            if admin_cnt <= 1 {
+                bail!("Nie można odebrać uprawnień jedynemu administratorowi.");
+            }
+        }
+
+        db.users[target_idx].role = new_role;
+        let pub_user = db.users[target_idx].to_public();
+        save_db(&db)?;
+        Ok(pub_user)
+    }
+
+    /// Replace or update per-user Discord-style permission overrides (`Some(Allow)` / `Some(Deny)` / `None` = Default).
+    /// Prevents removing `tab_users` from the last account that can manage users/permissions.
+    pub fn set_user_permissions(
+        &self,
+        target_username: &str,
+        updates: HashMap<String, Option<PermOverride>>,
+    ) -> Result<PublicUser> {
+        let mut db = self.db.write();
+        let target_idx = db
+            .users
+            .iter()
+            .position(|u| u.username.eq_ignore_ascii_case(target_username))
+            .ok_or_else(|| anyhow::anyhow!("Nie znaleziono użytkownika."))?;
+
+        let mut next_perms = db.users[target_idx].permissions.clone();
+        for (k, val) in updates {
+            if !is_valid_permission_key(&k) {
+                continue;
+            }
+            match val {
+                Some(ov) => {
+                    next_perms.insert(k, ov);
+                }
+                None => {
+                    next_perms.remove(&k);
+                }
+            }
+        }
+
+        // Guard against locking everyone out of user management
+        let would_have_users_tab = resolve_permission(db.users[target_idx].role, &next_perms, "tab_users");
+        if !would_have_users_tab {
+            let others_with_users = db
+                .users
+                .iter()
+                .enumerate()
+                .filter(|(i, u)| *i != target_idx && resolve_permission(u.role, &u.permissions, "tab_users"))
+                .count();
+            if others_with_users == 0 {
+                bail!("Nie można zablokować dostępu do zakładki Użytkownicy jedynemu kontu z tym uprawnieniem.");
+            }
+        }
+
+        db.users[target_idx].permissions = next_perms;
+        let pub_user = db.users[target_idx].to_public();
+        save_db(&db)?;
+        Ok(pub_user)
     }
 
     pub fn change_username(&self, old_username: &str, new_username: &str) -> Result<String> {
@@ -868,14 +1038,28 @@ impl AuthManager {
 }
 
 fn save_db(db: &UsersDb) -> Result<()> {
-    let json = serde_json::to_string_pretty(db)?;
-    std::fs::write(USERS_FILE, json)?;
+    #[cfg(not(test))]
+    {
+        let json = serde_json::to_string_pretty(db)?;
+        std::fs::write(USERS_FILE, json)?;
+    }
+    #[cfg(test)]
+    {
+        let _ = db;
+    }
     Ok(())
 }
 
 fn save_sessions(sessions: &HashMap<String, StoredSession>) -> Result<()> {
-    let json = serde_json::to_string_pretty(sessions)?;
-    std::fs::write(SESSIONS_FILE, json)?;
+    #[cfg(not(test))]
+    {
+        let json = serde_json::to_string_pretty(sessions)?;
+        std::fs::write(SESSIONS_FILE, json)?;
+    }
+    #[cfg(test)]
+    {
+        let _ = sessions;
+    }
     Ok(())
 }
 
@@ -1011,4 +1195,93 @@ fn now_millis_auth() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_promote_multiple_admins_and_protect_last_admin() {
+        let auth = AuthManager {
+            db: RwLock::new(UsersDb::default()),
+            sessions: RwLock::new(HashMap::new()),
+        };
+        let _ = auth.create_user("boss1", "pass1234", UserRole::Admin).unwrap();
+        let _ = auth.create_user("alice", "pass1234", UserRole::User).unwrap();
+
+        // Cannot demote sole admin
+        assert!(auth.set_user_role("boss1", UserRole::User).is_err());
+
+        // Promote existing user 'alice' -> now 2 admins exist!
+        let promoted = auth.set_user_role("alice", UserRole::Admin).unwrap();
+        assert_eq!(promoted.role, UserRole::Admin);
+
+        // Now boss1 CAN be demoted because alice is still Admin
+        let demoted = auth.set_user_role("boss1", UserRole::User).unwrap();
+        assert_eq!(demoted.role, UserRole::User);
+
+        // Now alice is the sole admin -> cannot be demoted
+        assert!(auth.set_user_role("alice", UserRole::User).is_err());
+
+        // Test channel count includes grouped channels + Discord-style 3-state permissions!
+        let grp = auth.create_group("boss1", "Moje").unwrap();
+        let ch = UserChannel {
+            id: String::new(),
+            name: "RMF FM".into(),
+            freq_hz: 96_000_000,
+            mode: DemodMode::Wfm,
+            logo_url: String::new(),
+            favorite: false,
+            dmr_traffic: "auto".into(),
+            tone_mode: "off".into(),
+            ctcss_hz: 88.5,
+            dcs_code: 23,
+            dcs_inverted: false,
+            dab_channel: None,
+            dab_sid: None,
+            preset_id: None,
+            low_cut_hz: None,
+            high_cut_hz: None,
+            volume: None,
+            audio_gain_db: None,
+            squelch_db: None,
+            voice_enhance: None,
+            audio_comp: None,
+            agc_enabled: None,
+            nr_enabled: None,
+            nxdn_scrambler_key: None,
+            p25_trunking: None,
+            p25_tg_filter: None,
+            outputs: vec![],
+            notes: String::new(),
+            created_at: 0,
+        };
+        let _ = auth.add_channel_to_group("boss1", &grp.id, ch).unwrap();
+        let list = auth.list_users();
+        let boss1_pub = list.iter().find(|u| u.username == "boss1").unwrap();
+        assert_eq!(boss1_pub.bookmarks_count, 1, "Grouped channels must be counted!");
+
+        // Grant normal user 'boss1' explicit access to tab_feedback and deny feat_iptv
+        let mut patch = HashMap::new();
+        patch.insert("tab_feedback".to_string(), Some(PermOverride::Allow));
+        patch.insert("feat_iptv".to_string(), Some(PermOverride::Deny));
+        let updated = auth.set_user_permissions("boss1", patch).unwrap();
+        assert_eq!(updated.effective_permissions.get("tab_feedback"), Some(&true));
+        assert_eq!(updated.effective_permissions.get("feat_iptv"), Some(&false));
+        // Unspecified keys inherit from UserRole::User
+        assert_eq!(updated.effective_permissions.get("tab_receiver"), Some(&false));
+        assert_eq!(updated.effective_permissions.get("feat_map"), Some(&true));
+
+        // Cannot lock out sole account (alice) from tab_users
+        let mut lock_self = HashMap::new();
+        lock_self.insert("tab_users".to_string(), Some(PermOverride::Deny));
+        assert!(auth.set_user_permissions("alice", lock_self).is_err());
+
+        // Reset tab_feedback back to Default (None) -> reverts to User default (false)
+        let mut reset_fb = HashMap::new();
+        reset_fb.insert("tab_feedback".to_string(), None);
+        let reverted = auth.set_user_permissions("boss1", reset_fb).unwrap();
+        assert_eq!(reverted.effective_permissions.get("tab_feedback"), Some(&false));
+    }
 }

@@ -557,12 +557,61 @@
   state.nxdnScramblerKey = 0;
   state.p25Trunking = false;
   state.p25TgFilter = 0;
+  state.admUsersCache = [];
+  state.admPermCatalog = [];
+  state.admPermEditingUser = null;
+  state.admPermDraft = {};
+
+  const PANE_PERM_MAP = {
+    'my-channels': 'tab_my_channels',
+    display: 'tab_display',
+    recording: 'tab_recording',
+    account: 'tab_account',
+    presets: 'tab_presets',
+    'iptv-admin': 'tab_iptv_admin',
+    'dmr-hotspot': 'tab_dmr_hotspot',
+    users: 'tab_users',
+    feedback: 'tab_feedback',
+    receiver: 'tab_receiver',
+    fft: 'tab_fft',
+    opmode: 'tab_opmode',
+    resources: 'tab_resources',
+    manage: 'tab_manage',
+  };
+
+  const ADMIN_PANES_ORDER = ['presets', 'iptv-admin', 'dmr-hotspot', 'users', 'feedback', 'receiver', 'fft', 'opmode', 'resources', 'manage'];
+  const USER_PANES_ORDER = ['my-channels', 'display', 'recording', 'account'];
+
+  function hasPerm(permKey) {
+    const u = state.user;
+    if (!u) return false;
+    if (u.effective_permissions && typeof u.effective_permissions[permKey] === 'boolean') {
+      return u.effective_permissions[permKey];
+    }
+    const isAdmin = u.role === 'admin';
+    if (isAdmin) return true;
+    return [
+      'tab_my_channels', 'tab_display', 'tab_recording', 'tab_account',
+      'feat_tuner', 'feat_advanced_mode', 'feat_iptv', 'feat_map',
+      'feat_recording', 'feat_scanner', 'feat_fm_dab_scan', 'feat_sstv_clear', 'feat_feedback',
+    ].includes(permKey);
+  }
+
+  function hasPanePerm(paneName) {
+    const key = PANE_PERM_MAP[paneName];
+    return key ? hasPerm(key) : true;
+  }
+
+  function firstAllowedSettingsPane() {
+    for (const p of [...USER_PANES_ORDER, ...ADMIN_PANES_ORDER]) {
+      if (hasPanePerm(p)) return p;
+    }
+    return 'account';
+  }
 
   function openSettingsPane(paneName) {
-    const isAdmin = !!(state.user && state.user.role === 'admin');
-    const adminPanes = ['presets', 'dmr-hotspot', 'users', 'feedback', 'receiver', 'fft', 'opmode', 'resources', 'manage'];
-    if (!isAdmin && adminPanes.includes(paneName)) {
-      paneName = 'my-channels';
+    if (!hasPanePerm(paneName)) {
+      paneName = firstAllowedSettingsPane();
     }
     state.activeSettingsPane = paneName;
 
@@ -579,11 +628,11 @@
       loadUserGroups();
     } else if (paneName === 'dmr-hotspot') {
       loadDmrHotspotStatus();
-    } else if (paneName === 'users' && isAdmin) {
+    } else if (paneName === 'users' && hasPerm('tab_users')) {
       loadAdminUsers();
-    } else if (paneName === 'feedback' && isAdmin) {
+    } else if (paneName === 'feedback' && hasPerm('tab_feedback')) {
       loadAdminFeedback();
-    } else if (paneName === 'iptv-admin' && isAdmin) {
+    } else if (paneName === 'iptv-admin' && hasPerm('tab_iptv_admin')) {
       loadAdminIptvManager(true);
     } else if (paneName === 'receiver') {
       refreshUsbDevices();
@@ -604,36 +653,38 @@
     }
   }
 
-  function rebuildMobileSettingsSelect(isAdmin) {
+  function rebuildMobileSettingsSelect() {
     const sel = $('unifi-set-mob-select');
     if (!sel) return;
-    const opts = [
+    const allOpts = [
       ['my-channels', 'Moje grupy i kanały'],
       ['display', 'Spektrogram i Widok'],
       ['recording', 'Nagrywanie'],
       ['account', 'Konto'],
+      ['presets', 'Administracja: Predefiniowane kanały'],
+      ['iptv-admin', 'Administracja: Kanały IPTV'],
+      ['dmr-hotspot', 'Administracja: DMR Virtual Hotspot'],
+      ['users', 'Administracja: Użytkownicy'],
+      ['feedback', 'Administracja: Zgłoszenia i pomysły'],
+      ['receiver', 'Administracja: Konfiguracja odbiornika'],
+      ['fft', 'Administracja: Silnik FFT i Waterfall'],
+      ['opmode', 'Administracja: Tryb pracy odbiornika'],
+      ['resources', 'Administracja: Zasoby'],
+      ['manage', 'Administracja: Zarządzanie'],
     ];
-    if (isAdmin) {
-      opts.push(
-        ['presets', 'Administracja: Predefiniowane kanały'],
-        ['iptv-admin', 'Administracja: Kanały IPTV'],
-        ['dmr-hotspot', 'Administracja: DMR Virtual Hotspot'],
-        ['users', 'Administracja: Użytkownicy'],
-        ['feedback', 'Administracja: Zgłoszenia i pomysły'],
-        ['receiver', 'Administracja: Konfiguracja odbiornika'],
-        ['fft', 'Administracja: Silnik FFT i Waterfall'],
-        ['opmode', 'Administracja: Tryb pracy odbiornika'],
-        ['resources', 'Administracja: Zasoby'],
-        ['manage', 'Administracja: Zarządzanie'],
-      );
-    }
+    const opts = allOpts.filter(([pane]) => hasPanePerm(pane));
     sel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+    if (!hasPanePerm(state.activeSettingsPane)) {
+      state.activeSettingsPane = firstAllowedSettingsPane();
+    }
     sel.value = state.activeSettingsPane;
   }
 
   function switchView(viewName, settingsPane = null) {
     if (viewName === 'accounts') { viewName = 'settings'; settingsPane = settingsPane || 'account'; }
     if (viewName === 'monitor') { viewName = 'settings'; settingsPane = settingsPane || 'resources'; }
+    if (viewName === 'map' && state.user && !hasPerm('feat_map')) viewName = 'sdr';
+    if (viewName === 'replay' && state.user && !hasPerm('feat_recording')) viewName = 'sdr';
     if (typeof setMobileDeckOpen === 'function') setMobileDeckOpen(false);
     state.activeView = viewName;
     document.querySelectorAll('.nav-tab').forEach((b) => {
@@ -661,8 +712,7 @@
         renderMap();
       });
     } else if (viewName === 'settings') {
-      const isAdmin = !!(state.user && state.user.role === 'admin');
-      const targetPane = settingsPane || state.activeSettingsPane || (isAdmin ? 'presets' : 'my-channels');
+      const targetPane = settingsPane || state.activeSettingsPane || firstAllowedSettingsPane();
       openSettingsPane(targetPane);
     }
   }
@@ -1034,6 +1084,9 @@
   }
 
   function setTuneFreq(freqHz, alsoCenterHw = false, opts = {}) {
+    if (state.user && !hasPerm('feat_tuner') && !opts.fromServer) {
+      return;
+    }
     freqHz = Math.max(MIN_FREQ_HZ, Math.min(MAX_FREQ_HZ, Math.round(freqHz)));
     const prevCenter = state.centerFreqHz;
     const nextCenter = alsoCenterHw ? freqHz : prevCenter;
@@ -1687,27 +1740,54 @@
       if ($('acc-role-badge')) $('acc-role-badge').textContent = user.role === 'admin' ? 'Administrator' : 'Użytkownik';
       if ($('acc-logged-name')) $('acc-logged-name').textContent = user.username;
       if ($('acc-logged-role')) $('acc-logged-role').textContent = `Rola: ${user.role === 'admin' ? 'Administrator' : 'Użytkownik'} • Sesja 90 dni`;
-      const isAdmin = user.role === 'admin';
-      if ($('unifi-nav-admin-group')) $('unifi-nav-admin-group').classList.toggle('hidden', !isAdmin);
-      if ($('admin-users-card')) $('admin-users-card').classList.toggle('hidden', !isAdmin);
-      if ($('admin-feedback-card')) $('admin-feedback-card').classList.toggle('hidden', !isAdmin);
-      if ($('map-admin-qth-card')) $('map-admin-qth-card').classList.toggle('hidden', !isAdmin);
-      if ($('btn-map-clear')) $('btn-map-clear').classList.toggle('hidden', !isAdmin);
-      if ($('admin-danger-zone')) $('admin-danger-zone').classList.toggle('hidden', !isAdmin);
+      const canMapAdmin = hasPerm('feat_map_admin');
+      const canUsers = hasPerm('tab_users');
+      const canFeedback = hasPerm('tab_feedback');
+      const canManage = hasPerm('tab_manage');
+
+      // Enforce per-tab granular visibility on desktop Settings sidebar
+      document.querySelectorAll('.unifi-nav-item[data-pane]').forEach((btn) => {
+        btn.classList.toggle('hidden', !hasPanePerm(btn.dataset.pane));
+      });
+      const anyAdminPane = ADMIN_PANES_ORDER.some((p) => hasPanePerm(p));
+      if ($('unifi-nav-admin-group')) $('unifi-nav-admin-group').classList.toggle('hidden', !anyAdminPane);
+      if ($('admin-users-card')) $('admin-users-card').classList.toggle('hidden', !canUsers);
+      if ($('admin-feedback-card')) $('admin-feedback-card').classList.toggle('hidden', !canFeedback);
+      if ($('map-admin-qth-card')) $('map-admin-qth-card').classList.toggle('hidden', !canMapAdmin);
+      if ($('btn-map-clear')) $('btn-map-clear').classList.toggle('hidden', !canMapAdmin);
+      if ($('admin-danger-zone')) $('admin-danger-zone').classList.toggle('hidden', !canManage);
+
+      // Enforce per-feature granular visibility across app
+      document.querySelectorAll('.nav-tab[data-view="map"], .mnav-tab[data-view="map"]').forEach((b) => {
+        b.classList.toggle('hidden', !hasPerm('feat_map'));
+      });
+      document.querySelectorAll('.nav-tab[data-view="replay"], .mnav-tab[data-view="replay"]').forEach((b) => {
+        b.classList.toggle('hidden', !hasPerm('feat_recording'));
+      });
+      if ($('btn-advanced-mode')) $('btn-advanced-mode').classList.toggle('hidden', !hasPerm('feat_advanced_mode'));
+      if ($('btn-feedback-open')) $('btn-feedback-open').classList.toggle('hidden', !hasPerm('feat_feedback'));
+      if ($('btn-iptv-decoder-mode')) $('btn-iptv-decoder-mode').classList.toggle('hidden', !hasPerm('feat_iptv'));
+      document.querySelectorAll('[data-mode="iptv"]').forEach((b) => b.classList.toggle('hidden', !hasPerm('feat_iptv')));
+      if ($('btn-scan-toggle')) $('btn-scan-toggle').classList.toggle('hidden', !hasPerm('feat_scanner'));
+      if ($('btn-scan-manage')) $('btn-scan-manage').classList.toggle('hidden', !hasPerm('feat_scanner'));
+      for (const id of ['btn-mob-scan-fm', 'btn-mob-scan-dab', 'btn-fm-scan', 'btn-dab-scan']) {
+        if ($(id)) $(id).classList.toggle('hidden', !hasPerm('feat_fm_dab_scan'));
+      }
+      if ($('btn-sstv-clear')) $('btn-sstv-clear').classList.toggle('hidden', !hasPerm('feat_sstv_clear'));
+      if ($('btn-ism433-clear')) $('btn-ism433-clear').classList.toggle('hidden', !hasPerm('feat_sstv_clear'));
+
       state.userGroups = Array.isArray(user.groups) ? user.groups : [];
       state.scanLists = Array.isArray(user.scan_lists) ? user.scan_lists : [];
-      state.activeSettingsPane = 'my-channels';
-      rebuildMobileSettingsSelect(isAdmin);
+      state.activeSettingsPane = firstAllowedSettingsPane();
+      rebuildMobileSettingsSelect();
       renderUserChannelsCard();
       refreshScanListSelector();
       renderBookmarks(user.bookmarks || []);
       loadPresetsCatalog();
       loadDmrHotspotStatus();
       loadRecordingsData();
-      if (isAdmin) {
-        loadAdminUsers();
-        loadAdminFeedback();
-      }
+      if (canUsers) loadAdminUsers();
+      if (canFeedback) loadAdminFeedback();
     }
     updateBookmarkPreview();
   }
@@ -1793,31 +1873,217 @@
     }
   }
 
+  function openUserPermissionEditor(username) {
+    const u = (state.admUsersCache || []).find((x) => x.username === username);
+    if (!u) return;
+    state.admPermEditingUser = u.username;
+    state.admPermDraft = { ...(u.permissions || {}) };
+    renderAdminUsersList();
+    renderUserPermissionEditor();
+  }
+
+  function renderUserPermissionEditor() {
+    const panel = $('adm-perm-panel');
+    if (!panel) return;
+    const u = (state.admUsersCache || []).find((x) => x.username === state.admPermEditingUser);
+    if (!u) {
+      panel.classList.add('hidden');
+      return;
+    }
+    panel.classList.remove('hidden');
+    const isAdm = u.role === 'admin';
+    if ($('adm-perm-title')) $('adm-perm-title').textContent = `Uprawnienia: ${u.username}`;
+    if ($('adm-perm-role-pill')) {
+      $('adm-perm-role-pill').textContent = isAdm ? 'Administrator' : 'Użytkownik';
+      $('adm-perm-role-pill').className = isAdm ? 'pill pill-accent' : 'pill';
+    }
+    const ovCount = Object.values(state.admPermDraft || {}).filter((v) => v === 'allow' || v === 'deny').length;
+    if ($('adm-perm-ov-count')) {
+      $('adm-perm-ov-count').textContent = ovCount === 0 ? 'Wszystkie domyślne z rangi' : `Nadpisania: ${ovCount}`;
+    }
+
+    const catalog = state.admPermCatalog || [];
+    const groups = [
+      { id: 'settings', title: 'Zakładki Ustawień (osobny dostęp do każdej zakładki)' },
+      { id: 'features', title: 'Funkcje Aplikacji (osobny dostęp do każdej funkcji)' },
+    ];
+    const wrap = $('adm-perm-groups');
+    if (!wrap) return;
+    wrap.innerHTML = groups.map((g) => {
+      const items = catalog.filter((p) => p.group === g.id);
+      return `<div>
+        <div class="perm-group-title">${escapeHtml(g.title)}</div>
+        ${items.map((p) => {
+          const cur = state.admPermDraft[p.key] || 'default';
+          const roleDef = isAdm ? !!p.default_admin : !!p.default_user;
+          const eff = cur === 'allow' ? true : cur === 'deny' ? false : roleDef;
+          const effHint = cur === 'default'
+            ? `Domyślnie → ${roleDef ? 'Zezwolono' : 'Odmówiono'}`
+            : (cur === 'allow' ? 'Zezwolono (nadpisane)' : 'Odmówiono (nadpisane)');
+          return `<div class="perm-row">
+            <div class="perm-row-info">
+              <div class="perm-row-name">
+                <span>${escapeHtml(p.label)}</span>
+                <span class="perm-eff-hint ${eff ? 'is-allow' : 'is-deny'}">${escapeHtml(effHint)}</span>
+              </div>
+              <div class="perm-row-desc">${escapeHtml(p.description)}</div>
+            </div>
+            <div class="perm-tri" role="group" aria-label="${escapeHtml(p.label)}">
+              <button type="button" class="perm-tri-btn is-deny${cur === 'deny' ? ' active' : ''}" data-pkey="${escapeHtml(p.key)}" data-pval="deny" title="Odmówiono">✕</button>
+              <button type="button" class="perm-tri-btn is-default${cur === 'default' ? ' active' : ''}" data-pkey="${escapeHtml(p.key)}" data-pval="default" title="Domyślnie (z rangi: ${roleDef ? 'Zezwolono' : 'Odmówiono'})">/</button>
+              <button type="button" class="perm-tri-btn is-allow${cur === 'allow' ? ' active' : ''}" data-pkey="${escapeHtml(p.key)}" data-pval="allow" title="Zezwolono">✓</button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>`;
+    }).join('');
+
+    wrap.querySelectorAll('.perm-tri-btn').forEach((btn) => {
+      btn.onclick = () => {
+        const k = btn.dataset.pkey;
+        const v = btn.dataset.pval;
+        if (v === 'default') delete state.admPermDraft[k];
+        else state.admPermDraft[k] = v;
+        if ($('adm-perm-msg')) $('adm-perm-msg').textContent = 'Niezapisane zmiany';
+        renderUserPermissionEditor();
+      };
+    });
+  }
+
+  function renderAdminUsersList() {
+    const el = $('adm-users-list');
+    if (!el) return;
+    const users = state.admUsersCache || [];
+    const adminCount = users.filter((u) => u.role === 'admin').length;
+    const curUser = state.user ? String(state.user.username || '').toLowerCase() : '';
+    el.innerHTML = users.map((u) => {
+      const isAdm = u.role === 'admin';
+      const isSoleAdmin = isAdm && adminCount <= 1;
+      const isSel = state.admPermEditingUser === u.username;
+      const ovCnt = Object.keys(u.permissions || {}).length;
+      const grpTxt = u.groups_count ? ` (${u.groups_count} gr.)` : '';
+      const ovBadge = ovCnt > 0 ? `<span class="pill" title="Indywidualne nadpisania uprawnień">Permisje: ${ovCnt}</span>` : '';
+      const roleBtn = isAdm
+        ? `<button type="button" class="btn btn-sm adm-role-user" data-u="${escapeHtml(u.username)}" data-role="user" ${isSoleAdmin ? 'disabled title="Nie można odebrać uprawnień jedynemu administratorowi"' : 'title="Zmień rolę na zwykłego użytkownika"'}>Odbierz Admina</button>`
+        : `<button type="button" class="btn btn-sm btn-primary adm-role-user" data-u="${escapeHtml(u.username)}" data-role="admin" title="Nadaj pełne uprawnienia administratora">Nadaj Admina</button>`;
+      const delDisabled = isSoleAdmin ? 'disabled title="Nie można usunąć jedynego administratora"' : '';
+      return `
+        <div class="drv-item adm-user-row${isSel ? ' is-selected' : ''}" data-u="${escapeHtml(u.username)}" title="Kliknij, aby edytować uprawnienia konta">
+          <div>
+            <strong>${escapeHtml(u.username)}</strong>
+            <span class="pill${isAdm ? ' pill-accent' : ''}">${isAdm ? 'Admin' : 'Użytkownik'}</span>
+            ${ovBadge}
+            <span class="tool-hint"> • Kanały: ${u.bookmarks_count}${grpTxt}</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm adm-perm-open" data-u="${escapeHtml(u.username)}" title="Zarządzaj uprawnieniami zakładek i funkcji">${ico('i-sliders')} Permisje</button>
+            ${roleBtn}
+            <button type="button" class="btn btn-sm btn-danger adm-del-user" data-u="${escapeHtml(u.username)}" ${delDisabled}>${ico('i-trash')} Usuń</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    el.querySelectorAll('.adm-user-row').forEach((row) => {
+      row.onclick = (e) => {
+        if (e.target && e.target.closest && e.target.closest('button')) return;
+        openUserPermissionEditor(row.dataset.u);
+      };
+    });
+    el.querySelectorAll('.adm-perm-open').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        openUserPermissionEditor(btn.dataset.u);
+      };
+    });
+    el.querySelectorAll('.adm-role-user').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const target = btn.dataset.u;
+        const nextRole = btn.dataset.role;
+        const ask = nextRole === 'admin'
+          ? `Nadać kontu '${target}' uprawnienia administratora?`
+          : `Odebrać kontu '${target}' uprawnienia administratora?`;
+        if (!confirm(ask)) return;
+        const r = await apiFetch(`/api/admin/users/${encodeURIComponent(target)}/role`, {
+          method: 'POST',
+          body: JSON.stringify({ role: nextRole }),
+        }).then((x) => x.json());
+        $('adm-msg').textContent = r.message || '';
+        if (r.ok && String(target || '').toLowerCase() === curUser) {
+          await refreshUserMe();
+        } else {
+          await loadAdminUsers();
+        }
+      };
+    });
+    el.querySelectorAll('.adm-del-user').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        if (!confirm(`Usunąć konto '${btn.dataset.u}'?`)) return;
+        const r = await apiFetch(`/api/admin/users/${encodeURIComponent(btn.dataset.u)}`, { method: 'DELETE' }).then((x) => x.json());
+        $('adm-msg').textContent = r.message || '';
+        if (state.admPermEditingUser === btn.dataset.u) state.admPermEditingUser = null;
+        await loadAdminUsers();
+      };
+    });
+  }
+
   async function loadAdminUsers() {
     try {
       const res = await apiFetch('/api/admin/users').then((r) => r.json());
       if (!res.ok) return;
-      const el = $('adm-users-list');
-      el.innerHTML = res.users.map((u) => `
-        <div class="drv-item">
-          <div>
-            <strong>${escapeHtml(u.username)}</strong>
-            <span class="pill">${u.role}</span>
-            <span class="tool-hint"> • Kanały: ${u.bookmarks_count}</span>
-          </div>
-          <button class="btn btn-sm btn-danger adm-del-user" data-u="${escapeHtml(u.username)}">${ico('i-trash')} Usuń</button>
-        </div>
-      `).join('');
-      el.querySelectorAll('.adm-del-user').forEach((btn) => {
-        btn.onclick = async () => {
-          if (!confirm(`Usunąć konto '${btn.dataset.u}'?`)) return;
-          const r = await apiFetch(`/api/admin/users/${encodeURIComponent(btn.dataset.u)}`, { method: 'DELETE' }).then((x) => x.json());
-          $('adm-msg').textContent = r.message || '';
-          loadAdminUsers();
-        };
-      });
+      state.admUsersCache = Array.isArray(res.users) ? res.users : [];
+      if (Array.isArray(res.catalog)) state.admPermCatalog = res.catalog;
+      renderAdminUsersList();
+      if (state.admPermEditingUser) {
+        const stillExists = state.admUsersCache.find((x) => x.username === state.admPermEditingUser);
+        if (stillExists) {
+          state.admPermDraft = { ...(stillExists.permissions || {}) };
+          renderUserPermissionEditor();
+        } else {
+          state.admPermEditingUser = null;
+          renderUserPermissionEditor();
+        }
+      }
     } catch (_) { }
   }
+
+  if ($('btn-adm-perm-close')) $('btn-adm-perm-close').onclick = () => {
+    state.admPermEditingUser = null;
+    renderAdminUsersList();
+    renderUserPermissionEditor();
+  };
+  if ($('btn-adm-perm-reset')) $('btn-adm-perm-reset').onclick = () => {
+    state.admPermDraft = {};
+    if ($('adm-perm-msg')) $('adm-perm-msg').textContent = 'Przywrócono domyślne (kliknij Zapisz)';
+    renderUserPermissionEditor();
+  };
+  if ($('btn-adm-perm-save')) $('btn-adm-perm-save').onclick = async () => {
+    const target = state.admPermEditingUser;
+    if (!target) return;
+    const payload = {};
+    for (const p of (state.admPermCatalog || [])) {
+      const v = state.admPermDraft[p.key];
+      payload[p.key] = (v === 'allow' || v === 'deny') ? v : null;
+    }
+    try {
+      const r = await apiFetch(`/api/admin/users/${encodeURIComponent(target)}/permissions`, {
+        method: 'POST',
+        body: JSON.stringify({ permissions: payload }),
+      }).then((x) => x.json());
+      if ($('adm-perm-msg')) $('adm-perm-msg').textContent = r.message || '';
+      if (r.ok) {
+        const curUser = state.user ? String(state.user.username || '').toLowerCase() : '';
+        await loadAdminUsers();
+        if (String(target).toLowerCase() === curUser) {
+          await refreshUserMe();
+        }
+      }
+    } catch (err) {
+      if ($('adm-perm-msg')) $('adm-perm-msg').textContent = 'Błąd zapisu uprawnień.';
+    }
+  };
 
   function formatFeedbackTime(unixSec) {
     if (!unixSec) return '—';
@@ -2537,7 +2803,7 @@
     const maxDx = filtered.reduce((acc, s) => (s.distance_km != null && (!acc || s.distance_km > acc.distance_km) ? s : acc), null);
     $('map-dx-pill').textContent = maxDx ? `Rekord DX: ${maxDx.distance_km.toFixed(1)} km (${maxDx.callsign})` : 'Rekord DX: —';
 
-    const isAdmin = !!(state.user && state.user.role === 'admin');
+    const isAdmin = hasPerm('feat_map_admin');
     // Render sidebar station list
     const listEl = $('map-stations-list');
     if (!filtered.length) {

@@ -40,7 +40,10 @@ use crate::advanced::{
     catalog_payload, installer::CodecInstallerManager, ActiveAdvancedConfig, AdvancedEngine,
     CustomModeDef, CustomModeStore,
 };
-use crate::auth::{AuthManager, ScanList, ScanListChannel, UserChannel, UserRole, SESSION_TTL_SECS};
+use crate::auth::{
+    AuthManager, PermOverride, ScanList, ScanListChannel, UserChannel, UserRole,
+    PERMISSION_CATALOG, SESSION_TTL_SECS,
+};
 use crate::config::{default_presets, AppConfig, DemodMode};
 use crate::driver_win::{
     inspect_driver_status, install_winusb_driver_auto, WinDriverInstallResult, WinDriverStatus,
@@ -316,8 +319,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/auth/logout", post(api_auth_logout))
         .route("/api/auth/password", post(api_auth_password))
         .route("/api/auth/username", post(api_auth_username))
+        .route("/api/admin/permissions/catalog", get(api_admin_permissions_catalog))
         .route("/api/admin/users", get(api_admin_list_users).post(api_admin_create_user))
         .route("/api/admin/users/{username}", delete(api_admin_delete_user))
+        .route("/api/admin/users/{username}/role", post(api_admin_set_user_role).put(api_admin_set_user_role))
+        .route("/api/admin/users/{username}/permissions", post(api_admin_set_user_permissions).put(api_admin_set_user_permissions))
         .route("/api/admin/reconfigure", post(api_admin_reconfigure))
         // User Bug Reports & Feature Suggestions (submit by any user; list/delete by Admin)
         .route("/api/feedback", post(api_submit_feedback))
@@ -1166,11 +1172,11 @@ async fn api_admin_reconfigure(State(state): State<AppState>, headers: HeaderMap
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_manage") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -1231,14 +1237,29 @@ async fn api_auth_password(
     }
 }
 
-async fn api_admin_list_users(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn api_admin_permissions_catalog(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(tok) = extract_token(&headers) else {
-        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_users") {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
     }
-    Json(serde_json::json!({ "ok": true, "users": state.auth.list_users() })).into_response()
+    Json(serde_json::json!({ "ok": true, "permissions": PERMISSION_CATALOG })).into_response()
+}
+
+async fn api_admin_list_users(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
+    };
+    if let Err(e) = state.auth.require_permission(&tok, "tab_users") {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "users": state.auth.list_users(),
+        "catalog": PERMISSION_CATALOG,
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1254,9 +1275,9 @@ async fn api_admin_create_user(
     Json(req): Json<CreateUserReq>,
 ) -> Response {
     let Some(tok) = extract_token(&headers) else {
-        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_users") {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
     }
     match state.auth.create_user(&req.username, &req.password, req.role) {
@@ -1271,13 +1292,76 @@ async fn api_admin_delete_user(
     Path(username): Path<String>,
 ) -> Response {
     let Some(tok) = extract_token(&headers) else {
-        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_users") {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
     }
     match state.auth.delete_user(&username) {
         Ok(()) => Json(serde_json::json!({ "ok": true, "message": format!("Usunięto użytkownika '{}'.", username) })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetUserRoleReq {
+    role: UserRole,
+}
+
+async fn api_admin_set_user_role(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(username): Path<String>,
+    Json(req): Json<SetUserRoleReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
+    };
+    if let Err(e) = state.auth.require_permission(&tok, "tab_users") {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
+    }
+    match state.auth.set_user_role(&username, req.role) {
+        Ok(u) => {
+            let role_pl = if u.role == UserRole::Admin {
+                "Administrator"
+            } else {
+                "Użytkownik"
+            };
+            Json(serde_json::json!({
+                "ok": true,
+                "user": u,
+                "message": format!("Zmieniono rolę konta '{}' na {}.", u.username, role_pl),
+            }))
+            .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetUserPermissionsReq {
+    permissions: std::collections::HashMap<String, Option<PermOverride>>,
+}
+
+async fn api_admin_set_user_permissions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(username): Path<String>,
+    Json(req): Json<SetUserPermissionsReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
+    };
+    if let Err(e) = state.auth.require_permission(&tok, "tab_users") {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
+    }
+    match state.auth.set_user_permissions(&username, req.permissions) {
+        Ok(u) => Json(serde_json::json!({
+            "ok": true,
+            "user": u,
+            "message": format!("Zapisano uprawnienia konta '{}'.", u.username),
+        }))
+        .into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response(),
     }
 }
@@ -1299,13 +1383,27 @@ async fn api_submit_feedback(
     headers: HeaderMap,
     Json(req): Json<SubmitFeedbackReq>,
 ) -> Response {
-    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+    let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
+    let Some(user) = state.auth.session_user(&tok) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_permission(&tok, "feat_feedback") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
     match state
         .feedback_store
         .submit(&user.username, req.kind, req.title, req.message, req.device)
@@ -1334,11 +1432,11 @@ async fn api_admin_list_feedback(State(state): State<AppState>, headers: HeaderM
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_feedback") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -1360,11 +1458,11 @@ async fn api_admin_delete_feedback(
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_feedback") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -1652,9 +1750,9 @@ async fn api_map_set_qth(
     Json(req): Json<SetQthReq>,
 ) -> Response {
     let Some(tok) = extract_token(&headers) else {
-        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "feat_map_admin") {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
     }
     if !(-90.0..=90.0).contains(&req.lat) || !(-180.0..=180.0).contains(&req.lon) {
@@ -1691,9 +1789,9 @@ async fn api_map_set_qth(
 
 async fn api_map_clear(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(tok) = extract_token(&headers) else {
-        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "feat_map_admin") {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
     }
     state.map_store.clear(&state.broadcast_store.events_tx);
@@ -1713,9 +1811,9 @@ async fn api_map_verify_station(
     Json(req): Json<MapVerifyReq>,
 ) -> Response {
     let Some(tok) = extract_token(&headers) else {
-        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "feat_map_admin") {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
     }
     match state.map_store.set_manual_verification(&req.callsign, req.verified, &state.broadcast_store.events_tx) {
@@ -1746,9 +1844,9 @@ async fn api_map_delete_station(
     Json(req): Json<MapCallsignReq>,
 ) -> Response {
     let Some(tok) = extract_token(&headers) else {
-        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." }))).into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "feat_map_admin") {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
     }
     if state.map_store.delete_station(&req.callsign, &state.broadcast_store.events_tx) {
@@ -1763,13 +1861,22 @@ async fn api_sstv_list(State(state): State<AppState>) -> Json<serde_json::Value>
     Json(serde_json::json!({ "images": images }))
 }
 
-async fn api_sstv_clear(State(state): State<AppState>) -> Json<serde_json::Value> {
+async fn api_sstv_clear(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(tok) = extract_token(&headers) {
+        if let Err(e) = state.auth.require_permission(&tok, "feat_sstv_clear") {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+            )
+                .into_response();
+        }
+    }
     state.sstv_gallery.write().clear();
     state.sstv_clear_gen.fetch_add(1, Ordering::Release);
     let _ = state.broadcast_store.events_tx.send(serde_json::json!({
         "type": "sstv_cleared",
     }));
-    Json(serde_json::json!({ "ok": true }))
+    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 async fn api_ism433_list(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -1777,12 +1884,21 @@ async fn api_ism433_list(State(state): State<AppState>) -> Json<serde_json::Valu
     Json(serde_json::json!({ "sensors": sensors }))
 }
 
-async fn api_ism433_clear(State(state): State<AppState>) -> Json<serde_json::Value> {
+async fn api_ism433_clear(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(tok) = extract_token(&headers) {
+        if let Err(e) = state.auth.require_permission(&tok, "feat_sstv_clear") {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+            )
+                .into_response();
+        }
+    }
     state.ism433_sensors.write().clear();
     let _ = state.broadcast_store.events_tx.send(serde_json::json!({
         "type": "ism433_cleared",
     }));
-    Json(serde_json::json!({ "ok": true }))
+    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 async fn api_advanced_catalog(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -1834,11 +1950,11 @@ async fn api_admin_iptv_add_source(
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_iptv_admin") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -1876,11 +1992,11 @@ async fn api_admin_iptv_delete_source(
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_iptv_admin") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -1900,11 +2016,11 @@ fn require_admin_resp(state: &AppState, headers: &HeaderMap) -> Result<(), Respo
     let Some(tok) = extract_token(headers) else {
         return Err((
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response());
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_iptv_admin") {
         return Err((
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -2328,11 +2444,11 @@ async fn api_rtltcp_config(
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_opmode") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -4101,11 +4217,11 @@ async fn api_admin_upsert_preset(
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_presets") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -4135,11 +4251,11 @@ async fn api_admin_delete_preset(
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_presets") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -4493,11 +4609,11 @@ async fn api_admin_dmr_hotspot(
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_dmr_hotspot") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -4808,11 +4924,11 @@ async fn api_admin_recording_toggle(
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_manage") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -4944,11 +5060,11 @@ async fn api_admin_update_status(State(state): State<AppState>, headers: HeaderM
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_manage") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -4962,11 +5078,11 @@ async fn api_admin_update_check(State(state): State<AppState>, headers: HeaderMa
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_manage") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
@@ -5018,11 +5134,11 @@ async fn api_admin_update_apply(State(state): State<AppState>, headers: HeaderMa
     let Some(tok) = extract_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." })),
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
         )
             .into_response();
     };
-    if let Err(e) = state.auth.require_admin(&tok) {
+    if let Err(e) = state.auth.require_permission(&tok, "tab_manage") {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
