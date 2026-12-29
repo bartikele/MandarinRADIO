@@ -1,4 +1,4 @@
-# MandarinSDR — Turbo-Zoptymalizowany WebSDR w Rust (RTL-SDR Blog V3 & V4)
+# MandarinSDR — Zoptymalizowany WebSDR w Rust (RTL-SDR Blog V3 & V4)
 
 Szybki, lekki serwer WebSDR i `rtl_tcp` napisany w czystym Ruście (`axum` + `tokio` + `rustfft` SIMD AVX2/NEON + natywny sterownik USB `nusb`). Obsługuje **RTL-SDR Blog V3** oraz **RTL-SDR Blog V4** na **Windows** i **Raspberry Pi 4B (ARM64)**.
 
