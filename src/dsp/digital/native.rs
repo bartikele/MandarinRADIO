@@ -886,19 +886,73 @@ const BAUDOT_FIGS: [char; 32] = [
     '5', '"', ')', '2', '#', '6', '0', '1', '9', '?', '&', '\0', '.', '/', ';', '\0',
 ];
 
+#[derive(Debug, Clone, Copy)]
+struct RttyToneFilter {
+    phase: f32,
+    step: f32,
+    i1: f32,
+    q1: f32,
+    i2: f32,
+    q2: f32,
+}
+
+impl RttyToneFilter {
+    fn new(freq_hz: f32, sample_rate: f32) -> Self {
+        Self {
+            phase: 0.0,
+            step: TAU * freq_hz / sample_rate,
+            i1: 0.0,
+            q1: 0.0,
+            i2: 0.0,
+            q2: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.i1 = 0.0;
+        self.q1 = 0.0;
+        self.i2 = 0.0;
+        self.q2 = 0.0;
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, alpha: f32) -> f32 {
+        let (s, c) = self.phase.sin_cos();
+        self.phase += self.step;
+        if self.phase >= TAU {
+            self.phase -= TAU;
+        }
+        self.i1 += alpha * (x * c - self.i1);
+        self.q1 += alpha * (x * s - self.q1);
+        self.i2 += alpha * (self.i1 - self.i2);
+        self.q2 += alpha * (self.q1 - self.q2);
+        self.i2 * self.i2 + self.q2 * self.q2
+    }
+}
+
 pub struct RttyDecoder {
     sample_rate: f32,
-    mark_phase: f32,
-    space_phase: f32,
-    mark_i: f32,
-    mark_q: f32,
-    space_i: f32,
-    space_q: f32,
+    lpf_alpha: f32,
+    mark: RttyToneFilter,
+    space: RttyToneFilter,
+    /// Three in-band noise reference bins inside the 800–2600 Hz RTTY USB passband
+    /// (outside the 2125/2295 Hz FSK pair) for AGC-independent SNR squelch.
+    noise_refs: [RttyToneFilter; 3],
+    sig_env: f32,
+    noise_env: f32,
+    squelch_open: bool,
+    prev_is_mark: bool,
     bit_samples: f32,
-    state: u8, // 0=idle(wait start), 1..=5=data bits, 6=stop
+    /// 0=idle (wait Mark->Space edge), 1=verify start bit at 0.5 bit, 2..=6=data bits 0..4, 7=stop bit
+    state: u8,
     timer: f32,
     cur_byte: u8,
+    eye_sum: f32,
+    good_frames: u8,
+    bad_frames: u8,
+    locked: bool,
     figs: bool,
+    pending_buf: String,
     line_buf: String,
     context_buf: String,
     idle_samples: u32,
@@ -906,19 +960,32 @@ pub struct RttyDecoder {
 
 impl RttyDecoder {
     pub fn new(sample_rate: f32) -> Self {
+        // 2-stage cascaded 1-pole LPF: alpha=0.0065 @ 48 kHz => -3 dB @ ~32 Hz, -19 dB @ 170 Hz shift
+        let lpf_alpha = (0.0065 * (48_000.0 / sample_rate)).clamp(0.001, 0.25);
         Self {
             sample_rate,
-            mark_phase: 0.0,
-            space_phase: 0.0,
-            mark_i: 0.0,
-            mark_q: 0.0,
-            space_i: 0.0,
-            space_q: 0.0,
+            lpf_alpha,
+            mark: RttyToneFilter::new(2125.0, sample_rate),
+            space: RttyToneFilter::new(2295.0, sample_rate),
+            noise_refs: [
+                RttyToneFilter::new(1625.0, sample_rate),
+                RttyToneFilter::new(1895.0, sample_rate),
+                RttyToneFilter::new(2485.0, sample_rate),
+            ],
+            sig_env: 0.0,
+            noise_env: 1e-4,
+            squelch_open: false,
+            prev_is_mark: true,
             bit_samples: sample_rate / 45.45,
             state: 0,
             timer: 0.0,
             cur_byte: 0,
+            eye_sum: 0.0,
+            good_frames: 0,
+            bad_frames: 0,
+            locked: false,
             figs: false,
+            pending_buf: String::new(),
             line_buf: String::new(),
             context_buf: String::new(),
             idle_samples: 0,
@@ -926,9 +993,24 @@ impl RttyDecoder {
     }
 
     pub fn reset(&mut self) {
+        self.mark.reset();
+        self.space.reset();
+        for nr in &mut self.noise_refs {
+            nr.reset();
+        }
+        self.sig_env = 0.0;
+        self.noise_env = 1e-4;
+        self.squelch_open = false;
+        self.prev_is_mark = true;
         self.state = 0;
         self.timer = 0.0;
+        self.cur_byte = 0;
+        self.eye_sum = 0.0;
+        self.good_frames = 0;
+        self.bad_frames = 0;
+        self.locked = false;
         self.figs = false;
+        self.pending_buf.clear();
         self.line_buf.clear();
         self.context_buf.clear();
         self.idle_samples = 0;
@@ -951,71 +1033,156 @@ impl RttyDecoder {
             self.context_buf.drain(0..trim_at);
         }
         let src = extract_rtty_callsign(&self.context_buf);
-        out.push(DigitalMessage::with_meta("RTTY", src, None, txt, None));
+        let snr_db = if self.noise_env > 1e-12 && self.sig_env > 1e-12 {
+            Some(10.0 * (self.sig_env / self.noise_env).log10())
+        } else {
+            None
+        };
+        out.push(DigitalMessage::with_meta("RTTY", src, None, txt, snr_db));
+    }
+
+    fn drop_lock(&mut self, out: &mut Vec<DigitalMessage>) {
+        self.locked = false;
+        self.good_frames = 0;
+        self.bad_frames = 0;
+        self.pending_buf.clear();
+        self.figs = false;
+        if !self.line_buf.is_empty() {
+            self.flush_line(out);
+        }
+    }
+
+    fn emit_decoded_char(&mut self, ch: char, snr_ratio: f32, out: &mut Vec<DigitalMessage>) {
+        if !self.locked {
+            if ch != '\0' && ch != '\n' && ch != '\r' {
+                self.pending_buf.push(ch);
+            }
+            let needed = if snr_ratio >= 14.0 { 2 } else { 3 };
+            if self.good_frames >= needed {
+                self.locked = true;
+                let staged = std::mem::take(&mut self.pending_buf);
+                self.line_buf.push_str(&staged);
+                if ch == '\n' || ch == '\r' || self.line_buf.len() >= 48 {
+                    self.flush_line(out);
+                }
+            }
+            return;
+        }
+        if ch == '\n' || ch == '\r' || self.line_buf.len() >= 48 {
+            self.flush_line(out);
+        } else if ch != '\0' {
+            self.line_buf.push(ch);
+        }
     }
 
     pub fn process(&mut self, audio: &[f32], out: &mut Vec<DigitalMessage>) {
-        // Standard amateur RTTY audio tones: Mark 2125 Hz, Space 2295 Hz (170 Hz shift)
-        let m_step = TAU * 2125.0 / self.sample_rate;
-        let s_step = TAU * 2295.0 / self.sample_rate;
+        let alpha = self.lpf_alpha;
+        let sig_a = (1.0 / (self.sample_rate * 0.035)).min(0.05);
+        let noise_a = (1.0 / (self.sample_rate * 0.12)).min(0.02);
         let idle_flush_limit = (self.sample_rate * 1.2) as u32;
 
         for &x in audio {
-            let (ms, mc) = self.mark_phase.sin_cos();
-            let (ss, sc) = self.space_phase.sin_cos();
-            self.mark_phase = (self.mark_phase + m_step) % TAU;
-            self.space_phase = (self.space_phase + s_step) % TAU;
+            let mark_pwr = self.mark.process(x, alpha);
+            let space_pwr = self.space.process(x, alpha);
 
-            self.mark_i += 0.012 * (x * mc - self.mark_i);
-            self.mark_q += 0.012 * (x * ms - self.mark_q);
-            self.space_i += 0.012 * (x * sc - self.space_i);
-            self.space_q += 0.012 * (x * ss - self.space_q);
+            // Measure noise floor from the 2 quietest of 3 in-band reference bins (immune to single adjacent QRM)
+            let mut n0 = self.noise_refs[0].process(x, alpha);
+            let mut n1 = self.noise_refs[1].process(x, alpha);
+            let mut n2 = self.noise_refs[2].process(x, alpha);
+            if n0 > n1 { std::mem::swap(&mut n0, &mut n1); }
+            if n1 > n2 { std::mem::swap(&mut n1, &mut n2); }
+            if n0 > n1 { std::mem::swap(&mut n0, &mut n1); }
+            let cur_noise = 0.5 * (n0 + n1);
 
-            let mark_pwr = self.mark_i * self.mark_i + self.mark_q * self.mark_q;
-            let space_pwr = self.space_i * self.space_i + self.space_q * self.space_q;
+            let cur_sig = mark_pwr.max(space_pwr);
+            self.sig_env += sig_a * (cur_sig - self.sig_env);
+            self.noise_env += noise_a * (cur_noise - self.noise_env);
+
+            let snr_ratio = self.sig_env / (self.noise_env + 1e-9);
+            if self.squelch_open {
+                if snr_ratio < 3.8 || self.sig_env < 5e-6 {
+                    self.squelch_open = false;
+                    self.state = 0;
+                    self.drop_lock(out);
+                }
+            } else if snr_ratio >= 6.5 && self.sig_env >= 1.5e-5 {
+                self.squelch_open = true;
+            }
+
             let is_mark = mark_pwr >= space_pwr;
+            let falling_edge = self.prev_is_mark && !is_mark;
+            self.prev_is_mark = is_mark;
 
             if self.state == 0 {
-                if !is_mark && (mark_pwr + space_pwr) > 0.0004 {
-                    // Start bit detected -> sample middle of bit 0 after 1.5 bit times
+                if self.squelch_open && falling_edge {
+                    // Mark->Space transition: verify midpoint of start bit after 0.5 bit time
                     self.state = 1;
-                    self.timer = self.bit_samples * 1.5;
+                    self.timer = self.bit_samples * 0.5;
                     self.cur_byte = 0;
+                    self.eye_sum = 0.0;
                     self.idle_samples = 0;
-                } else if !self.line_buf.is_empty() {
-                    self.idle_samples += 1;
+                } else {
+                    self.idle_samples = self.idle_samples.saturating_add(1);
                     if self.idle_samples >= idle_flush_limit {
                         self.idle_samples = 0;
-                        self.flush_line(out);
+                        if !self.line_buf.is_empty() {
+                            self.flush_line(out);
+                        }
+                        if !self.squelch_open {
+                            self.drop_lock(out);
+                        }
                     }
                 }
             } else {
                 self.timer -= 1.0;
                 if self.timer <= 0.0 {
-                    if self.state <= 5 {
-                        if is_mark {
-                            self.cur_byte |= 1 << (self.state - 1);
+                    if self.state == 1 {
+                        // Start-bit midpoint confirmation: must still be clean Space with valid SNR!
+                        let contrast = (space_pwr - mark_pwr) / (mark_pwr + space_pwr + 1e-12);
+                        if !is_mark && self.squelch_open && contrast >= 0.30 {
+                            self.state = 2;
+                            self.timer = self.bit_samples;
+                        } else {
+                            self.state = 0;
                         }
+                    } else if self.state <= 6 {
+                        let bit_idx = self.state - 2;
+                        if is_mark {
+                            self.cur_byte |= 1 << bit_idx;
+                        }
+                        let contrast = (mark_pwr - space_pwr).abs() / (mark_pwr + space_pwr + 1e-12);
+                        self.eye_sum += contrast;
                         self.state += 1;
                         self.timer = self.bit_samples;
                     } else {
-                        // Stop bit
-                        if is_mark {
+                        // Stop bit (must be Mark with clean FSK eye contrast across the 5 data bits)
+                        let avg_eye = self.eye_sum * 0.2;
+                        if is_mark && self.squelch_open && avg_eye >= 0.45 {
+                            self.bad_frames = 0;
+                            self.good_frames = self.good_frames.saturating_add(1);
                             match self.cur_byte {
-                                0x1b => self.figs = true,
-                                0x1f => self.figs = false,
+                                0x1b => self.figs = true,  // FIGS
+                                0x1f => self.figs = false, // LTRS
+                                0x04 => {
+                                    // Unshift-On-Space (UOS): prevents stray FIGS noise from corrupting words
+                                    self.figs = false;
+                                    self.emit_decoded_char(' ', snr_ratio, out);
+                                }
+                                0x00 => {} // NUL
                                 code => {
                                     let ch = if self.figs {
                                         BAUDOT_FIGS[code as usize]
                                     } else {
                                         BAUDOT_LTRS[code as usize]
                                     };
-                                    if ch == '\n' || ch == '\r' || self.line_buf.len() >= 48 {
-                                        self.flush_line(out);
-                                    } else if ch != '\0' {
-                                        self.line_buf.push(ch);
-                                    }
+                                    self.emit_decoded_char(ch, snr_ratio, out);
                                 }
+                            }
+                        } else {
+                            // Framing error or poor FSK eye -> reject frame & reset unconfirmed noise burst
+                            self.bad_frames = self.bad_frames.saturating_add(1);
+                            if !self.locked || self.bad_frames >= 2 {
+                                self.drop_lock(out);
                             }
                         }
                         self.state = 0;
@@ -2048,5 +2215,114 @@ mod tests {
         dec3.process(&synth_afsk(2.8, 0.10, 0.10, 0.03), &mut msgs3);
         assert_eq!(msgs3.len(), 1, "Heavy (+9 dB twist) handheld APRS must decode cleanly!");
         assert_eq!(msgs3[0].source.as_deref(), Some("SP5XYZ-9"));
+    }
+
+    #[test]
+    fn test_rtty_rejects_noise_and_decodes_clean_signal() {
+        let sr = 48_000.0f32;
+        let mut rng: u64 = 0x1234_5678_9ABC_DEF0;
+        let mut next_noise = || -> f32 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u = ((rng >> 33) as f32) / ((1u64 << 31) as f32) - 1.0;
+            u
+        };
+
+        // 1. 15 seconds of loud AGC-normalized white noise (RMS ~0.35) MUST emit ZERO garbage!
+        let mut dec_noise = RttyDecoder::new(sr);
+        let mut noise_msgs = Vec::new();
+        let mut noise_buf = vec![0.0f32; 48_000 * 15];
+        for s in &mut noise_buf {
+            *s = next_noise() * 0.6;
+        }
+        dec_noise.process(&noise_buf, &mut noise_msgs);
+        assert!(
+            noise_msgs.is_empty(),
+            "RTTY decoder emitted noise garbage: {:?}",
+            noise_msgs
+        );
+
+        // 2. 6 seconds of steady unmodulated heterodyne carrier at 2125 Hz + noise MUST emit ZERO garbage!
+        let mut dec_het = RttyDecoder::new(sr);
+        let mut het_msgs = Vec::new();
+        let mut het_buf = Vec::with_capacity(48_000 * 6);
+        for n in 0..(48_000 * 6) {
+            let t = n as f32 / sr;
+            het_buf.push(0.35 * (TAU * 2125.0 * t).sin() + 0.12 * next_noise());
+        }
+        dec_het.process(&het_buf, &mut het_msgs);
+        assert!(
+            het_msgs.is_empty(),
+            "RTTY decoder emitted garbage on steady carrier: {:?}",
+            het_msgs
+        );
+
+        // 3. Synthetic 45.45 baud 170 Hz shift RTTY message in HF noise MUST decode cleanly!
+        let spb = (sr / 45.45).round() as usize;
+        let mut encode_rtty_text = |text: &str| -> Vec<f32> {
+            let mut bits: Vec<bool> = Vec::new(); // true = Mark (2125), false = Space (2295)
+            // Leading Mark idle (400 ms)
+            for _ in 0..18 {
+                bits.push(true);
+            }
+            let mut push_code = |code: u8| {
+                bits.push(false); // Start bit (Space)
+                for b in 0..5 {
+                    bits.push(((code >> b) & 1) != 0);
+                }
+                bits.push(true); // Stop bit 1 (Mark)
+                bits.push(true); // Stop bit 1.5/2 (Mark)
+            };
+            push_code(0x1f); // LTRS
+            let mut in_figs = false;
+            for ch in text.chars() {
+                if let Some(pos) = BAUDOT_LTRS.iter().position(|&c| c == ch) {
+                    if in_figs && ch != ' ' && ch != '\r' && ch != '\n' {
+                        push_code(0x1f);
+                        in_figs = false;
+                    }
+                    push_code(pos as u8);
+                    if ch == ' ' {
+                        in_figs = false;
+                    }
+                } else if let Some(pos) = BAUDOT_FIGS.iter().position(|&c| c == ch) {
+                    if !in_figs {
+                        push_code(0x1b);
+                        in_figs = true;
+                    }
+                    push_code(pos as u8);
+                }
+            }
+            // Trailing Mark idle
+            for _ in 0..30 {
+                bits.push(true);
+            }
+            let mut out = Vec::with_capacity(bits.len() * spb);
+            let mut ph = 0.0f32;
+            for b in bits {
+                let freq = if b { 2125.0 } else { 2295.0 };
+                let dph = TAU * freq / sr;
+                for _ in 0..spb {
+                    ph = (ph + dph) % TAU;
+                    out.push(0.28 * ph.sin() + 0.14 * next_noise());
+                }
+            }
+            out
+        };
+
+        let mut dec_sig = RttyDecoder::new(sr);
+        let mut sig_msgs = Vec::new();
+        let sig_audio = encode_rtty_text("CQ CQ DE SP9ABC JO90 K\r\n");
+        dec_sig.process(&sig_audio, &mut sig_msgs);
+        let joined: String = sig_msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(
+            joined.contains("CQ CQ DE SP9ABC JO90 K"),
+            "RTTY decoder failed to decode valid noisy signal, got: {:?}",
+            sig_msgs
+        );
+        assert_eq!(
+            sig_msgs.last().and_then(|m| m.source.as_deref()),
+            Some("SP9ABC"),
+            "Expected extracted callsign SP9ABC"
+        );
     }
 }

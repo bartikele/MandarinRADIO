@@ -57,6 +57,7 @@
     mapQth: { lat: null, lon: null, name: 'MandarinSDR QTH', grid: null },
     mapStations: [],
     mapFilter: 'all',
+    mapVerifiedOnly: false,
     mapShowRfLines: true,
     mapShowLabels: true,
     mapTileStyle: 'osm',
@@ -2410,10 +2411,42 @@
       .join(', ');
   }
 
+  function getStationVerifyInfo(s) {
+    const st = String((s && s.verify_status) || 'unverified').toLowerCase();
+    const src = (s && s.verify_source) ? String(s.verify_source) : '';
+    const detail = (s && s.verify_detail) ? String(s.verify_detail) : '';
+    if (st === 'verified') {
+      return {
+        status: 'verified',
+        cls: 'is-verified',
+        label: src ? `✓ Zweryfikowano (${src})` : '✓ Zweryfikowano',
+        shortLabel: '✓ Zweryfikowano',
+        detail,
+      };
+    }
+    if (st === 'rf_ok') {
+      return {
+        status: 'rf_ok',
+        cls: 'is-rf-ok',
+        label: src ? `RF OK (${src})` : 'RF OK',
+        shortLabel: 'RF OK',
+        detail,
+      };
+    }
+    return {
+      status: 'unverified',
+      cls: 'is-unverified',
+      label: 'Niepotwierdzone',
+      shortLabel: 'Niepotwierdzone',
+      detail,
+    };
+  }
+
   function buildAprsPopupHtml(s) {
     const firstStr = formatDateTimePl(s.first_seen_ms || s.last_seen_ms);
     const lastStr = formatDateTimePl(s.last_seen_ms);
     const telStr = formatAprsTelemetryLine(s.telemetry);
+    const vi = getStationVerifyInfo(s);
     const wxParts = [];
     if (s.weather) {
       if (s.weather.temp_c != null) wxParts.push(`${s.weather.temp_c.toFixed(1)} °C`);
@@ -2425,6 +2458,9 @@
       <div class="aprs-popup-head">
         <strong>${escapeHtml(s.callsign)}</strong>
         <span style="font-size:11px;opacity:0.75">${escapeHtml(s.symbol_name || s.protocol)} • ×${s.hits || 1}</span>
+      </div>
+      <div class="aprs-popup-verify ${vi.cls}">
+        <b>${escapeHtml(vi.label)}</b>${vi.detail ? `<br/>${escapeHtml(vi.detail)}` : ''}
       </div>
       <div style="font-size:11px;opacity:0.75">${escapeHtml(firstStr)} — ${escapeHtml(lastStr)}</div>
       <div>QTH: <b>${escapeHtml(s.qth_grid || '—')}</b> (${Number(s.lat).toFixed(4)}, ${Number(s.lon).toFixed(4)})</div>
@@ -2488,6 +2524,7 @@
     for (const s of positionedAll) byCall.set(String(s.callsign || '').toUpperCase(), s);
 
     const filtered = positionedAll.filter((s) => {
+      if (state.mapVerifiedOnly && String(s.verify_status || '') !== 'verified') return false;
       if (state.mapFilter === 'all') return true;
       if (state.mapFilter === 'FT8') return s.protocol === 'FT8' || s.protocol === 'FT4' || s.protocol === 'WSPR';
       if (state.mapFilter === 'RTTY') return s.protocol === 'RTTY';
@@ -2495,10 +2532,12 @@
       return s.protocol === state.mapFilter;
     });
 
-    $('map-count-pill').textContent = `Stacje: ${filtered.length}`;
+    const verifiedCount = positionedAll.filter((s) => String(s.verify_status || '') === 'verified').length;
+    $('map-count-pill').textContent = `Stacje: ${filtered.length} (✓ ${verifiedCount})`;
     const maxDx = filtered.reduce((acc, s) => (s.distance_km != null && (!acc || s.distance_km > acc.distance_km) ? s : acc), null);
     $('map-dx-pill').textContent = maxDx ? `Rekord DX: ${maxDx.distance_km.toFixed(1)} km (${maxDx.callsign})` : 'Rekord DX: —';
 
+    const isAdmin = !!(state.user && state.user.role === 'admin');
     // Render sidebar station list
     const listEl = $('map-stations-list');
     if (!filtered.length) {
@@ -2508,17 +2547,60 @@
         const distTxt = s.distance_km != null ? `${s.distance_km.toFixed(1)} km • ${Math.round(s.bearing_deg || 0)}° ${compassDir(s.bearing_deg)}` : s.qth_grid;
         const ago = formatTimeAgo(s.last_seen_ms);
         const hiCls = state.mapHighlightCall === String(s.callsign || '').toUpperCase() ? ' is-selected' : '';
+        const vi = getStationVerifyInfo(s);
+        const isVer = vi.status === 'verified';
+        const adminBtns = isAdmin
+          ? `<button type="button" class="map-st-act-btn" data-map-act="toggle-verify" data-call="${escapeHtml(s.callsign)}" data-next="${isVer ? '0' : '1'}" title="${isVer ? 'Cofnij weryfikację' : 'Oznacz ręcznie jako zweryfikowane'}">${isVer ? 'Cofnij ✓' : '✓ Zweryfikuj'}</button>`
+            + `<button type="button" class="map-st-act-btn is-danger" data-map-act="delete" data-call="${escapeHtml(s.callsign)}" title="Usuń stację z mapy">✕</button>`
+          : '';
         return `
           <div class="scan-row map-st-row${hiCls}" data-call="${escapeHtml(s.callsign)}" data-lat="${s.lat}" data-lon="${s.lon}" style="cursor:pointer">
             <div class="scan-info">
-              <div><span class="scan-freq">${escapeHtml(s.callsign)}</span> <span class="pill" style="color:${protoColor(s.protocol)}">${escapeHtml(s.symbol_name || s.protocol)}</span> <span class="mode-desc tnum">×${s.hits || 1}</span></div>
+              <div>
+                <span class="scan-freq">${escapeHtml(s.callsign)}</span>
+                <span class="pill" style="color:${protoColor(s.protocol)}">${escapeHtml(s.symbol_name || s.protocol)}</span>
+                <span class="verify-badge ${vi.cls}" title="${escapeHtml(vi.detail || vi.label)}">${escapeHtml(vi.label)}</span>
+                <span class="mode-desc tnum">×${s.hits || 1}</span>
+              </div>
               <div class="scan-sub">${escapeHtml(distTxt)} • ${escapeHtml(s.qth_grid)} • ${(s.freq_hz / 1e6).toFixed(3)} MHz</div>
+              ${vi.detail ? `<div class="tool-hint">${escapeHtml(vi.detail)}</div>` : ''}
               ${s.via_path ? `<div class="tool-hint">Trasa: ${escapeHtml(s.via_path)} • ${ago}</div>` : `<div class="tool-hint">${escapeHtml(s.comment || '')} • ${ago}</div>`}
+              <div class="map-st-actions">
+                <button type="button" class="map-st-act-btn" data-map-act="recheck" data-call="${escapeHtml(s.callsign)}" title="Sprawdź znak ponownie w bazach RadioID / HamDB / adsbdb">↻ Sprawdź</button>
+                ${adminBtns}
+              </div>
             </div>
           </div>`;
       }).join('');
       listEl.querySelectorAll('.map-st-row').forEach((row) => {
-        row.onclick = () => focusStationOnMap(row.dataset.call, false);
+        row.onclick = (e) => {
+          const btn = e.target && e.target.closest ? e.target.closest('[data-map-act]') : null;
+          if (btn) {
+            e.stopPropagation();
+            const act = btn.dataset.mapAct;
+            const call = btn.dataset.call;
+            if (act === 'recheck') {
+              btn.textContent = 'Sprawdzam…';
+              apiFetch('/api/map/stations/recheck', {
+                method: 'POST',
+                body: JSON.stringify({ callsign: call }),
+              }).catch(() => {});
+            } else if (act === 'toggle-verify') {
+              const verified = btn.dataset.next === '1';
+              apiFetch('/api/map/stations/verify', {
+                method: 'POST',
+                body: JSON.stringify({ callsign: call, verified }),
+              }).catch(() => {});
+            } else if (act === 'delete') {
+              apiFetch('/api/map/stations/delete', {
+                method: 'POST',
+                body: JSON.stringify({ callsign: call }),
+              }).catch(() => {});
+            }
+            return;
+          }
+          focusStationOnMap(row.dataset.call, false);
+        };
       });
     }
 
@@ -2605,10 +2687,13 @@
           }
         }
 
-        // 3. APRS.fi-style Symbol Marker + Permanent Callsign Tag
+        // 3. APRS.fi-style Symbol Marker + Permanent Callsign Tag (with ✓ if verified)
         const sym = aprsSymbolBadge(s.symbol, s.protocol);
+        const verMark = String(s.verify_status || '') === 'verified'
+          ? '<span class="aprs-pin-verified" title="Zweryfikowano">✓</span>'
+          : '';
         const labelHtml = state.mapShowLabels
-          ? `<span class="aprs-pin-label${isHi ? ' is-highlighted' : ''}">${escapeHtml(s.callsign)}</span>`
+          ? `<span class="aprs-pin-label${isHi ? ' is-highlighted' : ''}">${escapeHtml(s.callsign)}${verMark}</span>`
           : '';
         const pinIcon = L.divIcon({
           className: '',
@@ -5662,6 +5747,10 @@
   };
   if ($('ctl-map-labels')) $('ctl-map-labels').onchange = (e) => {
     state.mapShowLabels = !!e.target.checked;
+    renderMap();
+  };
+  if ($('ctl-map-verified-only')) $('ctl-map-verified-only').onchange = (e) => {
+    state.mapVerifiedOnly = !!e.target.checked;
     renderMap();
   };
   if ($('map-tile-style')) $('map-tile-style').onchange = (e) => {

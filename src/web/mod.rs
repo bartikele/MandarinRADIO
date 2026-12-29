@@ -363,6 +363,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/station/logo", get(api_station_logo))
         // RF & Amateur Radio Map (APRS 2m, FT8/FT4, RTTY, Maidenhead QTH, Distance/Bearing)
         .route("/api/map/stations", get(api_map_stations).delete(api_map_clear))
+        .route("/api/map/stations/verify", post(api_map_verify_station))
+        .route("/api/map/stations/recheck", post(api_map_recheck_station))
+        .route("/api/map/stations/delete", post(api_map_delete_station))
         .route("/api/map/qth", post(api_map_set_qth))
         // SSTV Decoded Image Gallery
         .route("/api/sstv/images", get(api_sstv_list).delete(api_sstv_clear))
@@ -1695,6 +1698,64 @@ async fn api_map_clear(State(state): State<AppState>, headers: HeaderMap) -> Res
     }
     state.map_store.clear(&state.broadcast_store.events_tx);
     Json(serde_json::json!({ "ok": true, "message": "Wyczyszczono historię stacji na mapie." })).into_response()
+}
+
+#[derive(Deserialize)]
+struct MapVerifyReq {
+    callsign: String,
+    #[serde(default)]
+    verified: Option<bool>,
+}
+
+async fn api_map_verify_station(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<MapVerifyReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
+    }
+    match state.map_store.set_manual_verification(&req.callsign, req.verified, &state.broadcast_store.events_tx) {
+        Some(fix) => Json(serde_json::json!({ "ok": true, "fix": fix })).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "message": "Nie znaleziono stacji na mapie." }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct MapCallsignReq {
+    callsign: String,
+}
+
+async fn api_map_recheck_station(
+    State(state): State<AppState>,
+    Json(req): Json<MapCallsignReq>,
+) -> Response {
+    if state.map_store.trigger_recheck(&req.callsign, &state.broadcast_store.events_tx) {
+        Json(serde_json::json!({ "ok": true, "message": "Uruchomiono ponowną weryfikację w bazach radiowych." })).into_response()
+    } else {
+        (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "message": "Nie znaleziono stacji na mapie." }))).into_response()
+    }
+}
+
+async fn api_map_delete_station(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<MapCallsignReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie administratora." }))).into_response();
+    };
+    if let Err(e) = state.auth.require_admin(&tok) {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "message": e.to_string() }))).into_response();
+    }
+    if state.map_store.delete_station(&req.callsign, &state.broadcast_store.events_tx) {
+        Json(serde_json::json!({ "ok": true })).into_response()
+    } else {
+        (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "message": "Nie znaleziono stacji na mapie." }))).into_response()
+    }
 }
 
 async fn api_sstv_list(State(state): State<AppState>) -> Json<serde_json::Value> {

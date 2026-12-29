@@ -6,11 +6,12 @@
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
-use tracing::info;
+use tracing::{debug, info};
 
 use crate::dsp::digital::DigitalMessage;
 
@@ -19,6 +20,22 @@ const MAX_STORED_STATIONS: usize = 250;
 
 fn default_true() -> bool {
     true
+}
+
+fn default_unverified() -> String {
+    "unverified".to_string()
+}
+
+#[derive(Debug, Clone)]
+struct CachedVerify {
+    found: bool,
+    source: String,
+    detail: String,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    grid: Option<String>,
+    checked_at_ms: u64,
+    ttl_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -101,6 +118,21 @@ pub struct StationFix {
     pub first_seen_ms: u64,
     pub last_seen_ms: u64,
     pub hits: u32,
+    /// Station verification level: `"verified"`, `"rf_ok"`, or `"unverified"`.
+    #[serde(default = "default_unverified")]
+    pub verify_status: String,
+    /// Verification authority / method (e.g. `"RadioID"`, `"HamDB"`, `"adsbdb"`, `"RF CRC"`, `"AIS/MMSI"`, `"Admin"`).
+    #[serde(default)]
+    pub verify_source: String,
+    /// Extra verified registry / RF summary (operator name, QTH, aircraft type, hit confirmation).
+    #[serde(default)]
+    pub verify_detail: String,
+    /// Timestamp (ms) when verification was last confirmed.
+    #[serde(default)]
+    pub verified_at_ms: u64,
+    /// Optional explicit Admin override (`Some(true)` = confirmed real, `Some(false)` = marked unverified/suspicious).
+    #[serde(default)]
+    pub manual_verified: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +146,8 @@ pub struct ServerQth {
 pub struct MapStore {
     stations: RwLock<HashMap<String, StationFix>>,
     qth: RwLock<ServerQth>,
+    verify_cache: RwLock<HashMap<String, CachedVerify>>,
+    verify_in_flight: RwLock<HashSet<String>>,
 }
 
 impl MapStore {
@@ -143,6 +177,14 @@ impl MapStore {
                     fix.distance_km = Some(round1(haversine_km(sla, slo, fix.lat, fix.lon)));
                     fix.bearing_deg = Some(round1(initial_bearing_deg(sla, slo, fix.lat, fix.lon)));
                 }
+                apply_rf_verification(fix);
+            }
+        } else {
+            for fix in map.values_mut() {
+                if fix.first_seen_ms == 0 {
+                    fix.first_seen_ms = fix.last_seen_ms;
+                }
+                apply_rf_verification(fix);
             }
         }
         if !map.is_empty() {
@@ -156,6 +198,8 @@ impl MapStore {
         Self {
             stations: RwLock::new(map),
             qth: RwLock::new(qth),
+            verify_cache: RwLock::new(HashMap::new()),
+            verify_in_flight: RwLock::new(HashSet::new()),
         }
     }
 
@@ -238,11 +282,103 @@ impl MapStore {
         }));
     }
 
+    /// Admin manual verification toggle (`Some(true)` = Verified, `Some(false)` = Unverified, `None` = Auto).
+    pub fn set_manual_verification(
+        &self,
+        callsign: &str,
+        verified: Option<bool>,
+        events_tx: &broadcast::Sender<serde_json::Value>,
+    ) -> Option<StationFix> {
+        let key = callsign.trim().to_ascii_uppercase();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let updated = {
+            let mut map = self.stations.write();
+            let entry = map.get_mut(&key)?;
+            entry.manual_verified = verified;
+            match verified {
+                Some(true) => {
+                    entry.verify_status = "verified".to_string();
+                    entry.verify_source = "Admin".to_string();
+                    if entry.verify_detail.is_empty() {
+                        entry.verify_detail = "Potwierdzone ręcznie przez administratora".to_string();
+                    }
+                    entry.verified_at_ms = now_ms;
+                }
+                Some(false) => {
+                    entry.verify_status = "unverified".to_string();
+                    entry.verify_source = "Admin".to_string();
+                    entry.verify_detail = "Oznaczone jako niezweryfikowane".to_string();
+                    entry.verified_at_ms = 0;
+                }
+                None => {
+                    entry.verify_status = "unverified".to_string();
+                    entry.verify_source.clear();
+                    entry.verify_detail.clear();
+                    apply_rf_verification(entry);
+                }
+            }
+            let cloned = entry.clone();
+            save_map(&map);
+            cloned
+        };
+        let _ = events_tx.send(serde_json::json!({
+            "type": "map_fix",
+            "fix": updated,
+        }));
+        Some(updated)
+    }
+
+    /// Remove a single station (e.g. suspected false decode) from the map.
+    pub fn delete_station(
+        &self,
+        callsign: &str,
+        events_tx: &broadcast::Sender<serde_json::Value>,
+    ) -> bool {
+        let key = callsign.trim().to_ascii_uppercase();
+        let removed = {
+            let mut map = self.stations.write();
+            let ex = map.remove(&key).is_some();
+            if ex {
+                save_map(&map);
+            }
+            ex
+        };
+        if removed {
+            let _ = events_tx.send(serde_json::json!({
+                "type": "map_state",
+                "qth": self.get_qth(),
+                "stations": self.list_stations(),
+            }));
+        }
+        removed
+    }
+
+    /// On-demand online re-verification for a station already on the map.
+    pub fn trigger_recheck(
+        self: &Arc<Self>,
+        callsign: &str,
+        events_tx: &broadcast::Sender<serde_json::Value>,
+    ) -> bool {
+        let key = callsign.trim().to_ascii_uppercase();
+        let proto = {
+            let map = self.stations.read();
+            map.get(&key).map(|s| s.protocol.clone())
+        };
+        let Some(protocol) = proto else {
+            return false;
+        };
+        self.maybe_spawn_online_verify(&key, &protocol, events_tx, true);
+        true
+    }
+
     /// Inspects any decoded `DigitalMessage` (APRS, FT8, WSPR, M17, PSK31, RTTY, CW, etc.)
     /// and updates or inserts the station record (position, APRS telemetry, weather, status, track)
     /// and broadcasts live `map_fix` updates over WebSocket!
     pub fn ingest_digital_message(
-        &self,
+        self: &Arc<Self>,
         msg: &DigitalMessage,
         freq_hz: u64,
         events_tx: &broadcast::Sender<serde_json::Value>,
@@ -299,7 +435,7 @@ impl MapStore {
                     brg,
                 )
             };
-            let entry = StationFix {
+            let mut entry = StationFix {
                 callsign: key.clone(),
                 protocol: msg.protocol.clone(),
                 freq_hz,
@@ -323,8 +459,14 @@ impl MapStore {
                 first_seen_ms: first_seen,
                 last_seen_ms: now_ms,
                 hits: prev_hits + 1,
+                verify_status: prev.as_ref().map(|p| p.verify_status.clone()).unwrap_or_else(default_unverified),
+                verify_source: prev.as_ref().map(|p| p.verify_source.clone()).unwrap_or_default(),
+                verify_detail: prev.as_ref().map(|p| p.verify_detail.clone()).unwrap_or_default(),
+                verified_at_ms: prev.as_ref().map(|p| p.verified_at_ms).unwrap_or(0),
+                manual_verified: prev.as_ref().and_then(|p| p.manual_verified),
             };
-            map.insert(key, entry.clone());
+            apply_rf_verification(&mut entry);
+            map.insert(key.clone(), entry.clone());
 
             // Evict oldest entries if above cap
             if map.len() > MAX_STORED_STATIONS {
@@ -344,11 +486,12 @@ impl MapStore {
             "type": "map_fix",
             "fix": fix,
         }));
+        self.maybe_spawn_online_verify(&key, &msg.protocol, events_tx, false);
         Some(fix)
     }
 
     fn ingest_aprs_message(
-        &self,
+        self: &Arc<Self>,
         msg: &DigitalMessage,
         freq_hz: u64,
         now_ms: u64,
@@ -405,6 +548,11 @@ impl MapStore {
                 first_seen_ms: now_ms,
                 last_seen_ms: now_ms,
                 hits: 0,
+                verify_status: default_unverified(),
+                verify_source: String::new(),
+                verify_detail: String::new(),
+                verified_at_ms: 0,
+                manual_verified: None,
             });
 
             entry.protocol = "APRS".to_string();
@@ -525,7 +673,8 @@ impl MapStore {
                 entry.telemetry = Some(build_aprs_telemetry(seq, &vals, &bits, defs, now_ms));
             }
 
-            map.insert(key, entry.clone());
+            apply_rf_verification(&mut entry);
+            map.insert(key.clone(), entry.clone());
             if map.len() > MAX_STORED_STATIONS {
                 if let Some(oldest_k) = map
                     .iter()
@@ -543,8 +692,478 @@ impl MapStore {
             "type": "map_fix",
             "fix": fix,
         }));
+        self.maybe_spawn_online_verify(&key, "APRS", events_tx, false);
         Some(fix)
     }
+
+    /// Spawns a non-blocking, cached online lookup (RadioID.net, HamDB, adsbdb) to verify
+    /// that a decoded callsign or aircraft ICAO24 actually exists in public radio registries.
+    fn maybe_spawn_online_verify(
+        self: &Arc<Self>,
+        callsign: &str,
+        protocol: &str,
+        events_tx: &broadcast::Sender<serde_json::Value>,
+        force: bool,
+    ) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return; // Skip network lookups in synchronous unit tests
+        };
+        let key = callsign.trim().to_ascii_uppercase();
+        if key.is_empty() {
+            return;
+        }
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        if !force {
+            // Skip if Admin explicitly overrode verification or cache is still fresh
+            if let Some(st) = self.stations.read().get(&key) {
+                if st.manual_verified.is_some() {
+                    return;
+                }
+            }
+            if let Some(cached) = self.verify_cache.read().get(&key).cloned() {
+                if now_ms.saturating_sub(cached.checked_at_ms) < cached.ttl_ms {
+                    if cached.found {
+                        self.apply_online_verify_result(&key, &cached, events_tx);
+                    }
+                    return;
+                }
+            }
+        }
+
+        {
+            let mut fl = self.verify_in_flight.write();
+            if !fl.insert(key.clone()) {
+                return; // Lookup already running
+            }
+        }
+
+        let store = Arc::clone(self);
+        let proto = protocol.to_string();
+        let tx = events_tx.clone();
+        handle.spawn(async move {
+            let res = perform_online_lookup(&key, &proto).await;
+            store.verify_in_flight.write().remove(&key);
+            if let Some(cached) = res {
+                store.verify_cache.write().insert(key.clone(), cached.clone());
+                store.apply_online_verify_result(&key, &cached, &tx);
+            }
+        });
+    }
+
+    fn apply_online_verify_result(
+        &self,
+        key: &str,
+        cached: &CachedVerify,
+        events_tx: &broadcast::Sender<serde_json::Value>,
+    ) {
+        let qth = self.qth.read().clone();
+        let updated = {
+            let mut map = self.stations.write();
+            let Some(entry) = map.get_mut(key) else {
+                return;
+            };
+            if entry.manual_verified.is_some() {
+                return;
+            }
+            if cached.found {
+                entry.verify_status = "verified".to_string();
+                let has_crc = is_crc_protocol(&entry.protocol);
+                entry.verify_source = if has_crc {
+                    format!("{} + CRC", cached.source)
+                } else {
+                    cached.source.clone()
+                };
+                entry.verify_detail = cached.detail.clone();
+                entry.verified_at_ms = cached.checked_at_ms;
+                // If station only had an approximate DXCC centroid and registry provides exact QTH, refine it!
+                if entry.comment.contains("[~DXCC") {
+                    if let (Some(la), Some(lo)) = (cached.lat, cached.lon) {
+                        if (-90.0..=90.0).contains(&la) && (-180.0..=180.0).contains(&lo) && (la.abs() > 0.01 || lo.abs() > 0.01) {
+                            entry.lat = (la * 10_000.0).round() / 10_000.0;
+                            entry.lon = (lo * 10_000.0).round() / 10_000.0;
+                            entry.has_position = true;
+                            if let Some(ref g) = cached.grid {
+                                if !g.is_empty() {
+                                    entry.qth_grid = g.clone();
+                                }
+                            } else {
+                                entry.qth_grid = lat_lon_to_maidenhead(la, lo);
+                            }
+                            if let (Some(sla), Some(slo)) = (qth.lat, qth.lon) {
+                                entry.distance_km = Some(round1(haversine_km(sla, slo, entry.lat, entry.lon)));
+                                entry.bearing_deg = Some(round1(initial_bearing_deg(sla, slo, entry.lat, entry.lon)));
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Registry returned clean NOT_FOUND; keep RF verification tier and note registry status
+                apply_rf_verification(entry);
+                if entry.verify_status != "verified" && entry.verify_detail.contains("sprawdzanie") {
+                    entry.verify_detail = "Brak wpisu w publicznej bazie (tylko odbiór RF)".to_string();
+                }
+            }
+            let cloned = entry.clone();
+            save_map(&map);
+            cloned
+        };
+        let _ = events_tx.send(serde_json::json!({
+            "type": "map_fix",
+            "fix": updated,
+        }));
+    }
+}
+
+fn is_crc_protocol(proto: &str) -> bool {
+    matches!(
+        proto.to_ascii_uppercase().as_str(),
+        "APRS" | "FT8" | "FT4" | "WSPR" | "AIS" | "ADS-B" | "ADSB" | "ACARS" | "M17"
+    )
+}
+
+/// Strip APRS SSID (`-2`, `-9`) and portable prefixes/suffixes (`SP9ABC/P`, `DL/SP9ABC`) to get base amateur callsign.
+pub fn extract_base_callsign(raw: &str) -> String {
+    let s = raw.trim().to_ascii_uppercase();
+    // Strip SSID `-0`..`-15`
+    let no_ssid = s.split('-').next().unwrap_or(&s);
+    // For slash calls like `SP9ABC/P` or `DL/SP9ABC`, pick the longest alphanumeric segment containing a digit
+    if no_ssid.contains('/') {
+        no_ssid
+            .split('/')
+            .filter(|p| p.len() >= 3 && p.chars().any(|c| c.is_ascii_digit()) && p.chars().any(|c| c.is_ascii_alphabetic()))
+            .max_by_key(|p| p.len())
+            .unwrap_or(no_ssid)
+            .to_string()
+    } else {
+        no_ssid.to_string()
+    }
+}
+
+/// Returns true if string is a valid 6-hex-digit ICAO24 aircraft address.
+fn extract_icao24_hex(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_uppercase();
+    let hex = s.strip_prefix("ICAO:").or_else(|| s.strip_prefix("ICAO ")).unwrap_or(&s);
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(hex.to_string())
+    } else {
+        None
+    }
+}
+
+/// Validates a 9-digit Maritime Mobile Service Identity (AIS MMSI) and maps its 3-digit MID to flag country.
+fn check_ais_mmsi(raw: &str) -> Option<(String, &'static str)> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() != 9 {
+        return None;
+    }
+    let mid: u16 = digits[0..3].parse().ok()?;
+    let country = match mid {
+        261 => "Polska",
+        211 | 218 => "Niemcy",
+        219 | 220 => "Dania",
+        265 | 266 => "Szwecja",
+        230 => "Finlandia",
+        257..=259 => "Norwegia",
+        232..=235 => "Wielka Brytania",
+        244..=246 => "Holandia",
+        226..=228 => "Francja",
+        247 => "Włochy",
+        224 | 225 => "Hiszpania",
+        273 => "Rosja",
+        276 => "Estonia",
+        275 => "Łotwa",
+        277 => "Litwa",
+        303 | 338 | 366..=369 => "USA",
+        201..=775 => "MMSI ITU",
+        _ => return None,
+    };
+    Some((digits, country))
+}
+
+/// Layer 1 offline RF verification (never downgrades an already online/admin verified station).
+pub fn apply_rf_verification(entry: &mut StationFix) {
+    if let Some(m) = entry.manual_verified {
+        entry.verify_status = if m { "verified" } else { "unverified" }.to_string();
+        if entry.verify_source.is_empty() {
+            entry.verify_source = "Admin".to_string();
+        }
+        return;
+    }
+    // Preserve existing online registry verification (RadioID / HamDB / adsbdb)
+    if entry.verify_status == "verified"
+        && (entry.verify_source.contains("RadioID")
+            || entry.verify_source.contains("HamDB")
+            || entry.verify_source.contains("adsbdb"))
+    {
+        return;
+    }
+
+    let proto = entry.protocol.to_ascii_uppercase();
+    let is_approx = entry.comment.contains("[~DXCC");
+    let has_crc = is_crc_protocol(&proto);
+
+    if proto == "AIS" {
+        if let Some((mmsi, flag)) = check_ais_mmsi(&entry.callsign) {
+            entry.verify_status = "verified".to_string();
+            entry.verify_source = "AIS/MMSI".to_string();
+            entry.verify_detail = format!("MMSI {} • Bandera: {} • HDLC CRC-16 OK", mmsi, flag);
+            entry.verified_at_ms = entry.last_seen_ms;
+            return;
+        }
+    }
+
+    if has_crc {
+        if entry.has_position && !is_approx && entry.hits >= 2 {
+            entry.verify_status = "verified".to_string();
+            entry.verify_source = "RF CRC".to_string();
+            entry.verify_detail = format!("Ramka {} CRC poprawna • potwierdzono {}×", proto, entry.hits);
+            entry.verified_at_ms = entry.last_seen_ms;
+        } else {
+            entry.verify_status = "rf_ok".to_string();
+            entry.verify_source = "CRC OK".to_string();
+            entry.verify_detail = format!("Poprawna ramka {} CRC — sprawdzanie w bazie…", proto);
+        }
+    } else if !is_approx && entry.has_position && entry.hits >= 2 {
+        entry.verify_status = "rf_ok".to_string();
+        entry.verify_source = format!("RF ×{}", entry.hits);
+        entry.verify_detail = format!("Potwierdzono w {} odbiorach (lokator {})", entry.hits, entry.qth_grid);
+    } else {
+        entry.verify_status = "unverified".to_string();
+        entry.verify_source = "RF".to_string();
+        entry.verify_detail = if is_approx {
+            "Przybliżona lokalizacja (~DXCC) — sprawdzanie w bazie…".to_string()
+        } else {
+            "Pojedynczy odbiór bez CRC — sprawdzanie w bazie…".to_string()
+        };
+    }
+}
+
+fn parse_radioid_json(json: &serde_json::Value) -> Option<(String, Option<f64>, Option<f64>, Option<String>)> {
+    let arr = json.get("results")?.as_array()?;
+    let first = arr.first()?;
+    let fname = first.get("fname").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let sname = first.get("surname").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let city = first.get("city").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let country = first.get("country").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let id = first.get("id").and_then(|v| v.as_u64());
+
+    let mut parts = Vec::new();
+    let full_name = format!("{} {}", fname, sname).trim().to_string();
+    if !full_name.is_empty() {
+        parts.push(full_name);
+    }
+    let loc = match (city.is_empty(), country.is_empty()) {
+        (false, false) => format!("{}, {}", city, country),
+        (false, true) => city.to_string(),
+        (true, false) => country.to_string(),
+        (true, true) => String::new(),
+    };
+    if !loc.is_empty() {
+        parts.push(loc);
+    }
+    if let Some(dmr_id) = id {
+        parts.push(format!("ID {}", dmr_id));
+    }
+    if parts.is_empty() {
+        parts.push("Zarejestrowany znak (RadioID)".to_string());
+    }
+    Some((parts.join(" • "), None, None, None))
+}
+
+fn parse_hamdb_json(json: &serde_json::Value) -> Option<(String, Option<f64>, Option<f64>, Option<String>)> {
+    let h = json.get("hamdb")?;
+    let status = h.get("messages")?.get("status")?.as_str()?;
+    if !status.eq_ignore_ascii_case("OK") {
+        return None;
+    }
+    let cs = h.get("callsign")?;
+    let fname = cs.get("fname").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let name = cs.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let city = cs.get("addr2").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let country = cs.get("country").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let grid = cs.get("grid").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let lat = cs.get("lat").and_then(|v| v.as_str()).and_then(|s| s.trim().parse::<f64>().ok());
+    let lon = cs.get("lon").and_then(|v| v.as_str()).and_then(|s| s.trim().parse::<f64>().ok());
+
+    let mut parts = Vec::new();
+    let full = format!("{} {}", fname, name).trim().to_string();
+    if !full.is_empty() {
+        parts.push(full);
+    }
+    let loc = match (city.is_empty(), country.is_empty()) {
+        (false, false) => format!("{}, {}", city, country),
+        (false, true) => city.to_string(),
+        (true, false) => country.to_string(),
+        (true, true) => String::new(),
+    };
+    if !loc.is_empty() {
+        parts.push(loc);
+    }
+    if let Some(ref g) = grid {
+        parts.push(format!("QTH {}", g));
+    }
+    if parts.is_empty() {
+        parts.push("Zarejestrowany znak (HamDB)".to_string());
+    }
+    Some((parts.join(" • "), lat, lon, grid))
+}
+
+fn parse_adsbdb_json(json: &serde_json::Value) -> Option<String> {
+    let ac = json.get("response")?.get("aircraft")?;
+    let reg = ac.get("registration").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let typ = ac.get("type").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let mfr = ac.get("manufacturer").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let owner = ac.get("registered_owner").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let mut parts = Vec::new();
+    if !reg.is_empty() {
+        parts.push(reg.to_string());
+    }
+    let model = format!("{} {}", mfr, typ).trim().to_string();
+    if !model.is_empty() {
+        parts.push(model);
+    }
+    if !owner.is_empty() {
+        parts.push(owner.to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" • "))
+    }
+}
+
+async fn perform_online_lookup(callsign: &str, protocol: &str) -> Option<CachedVerify> {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .user_agent("RadioServer-MandarinSDR/0.3")
+        .build()
+        .ok()?;
+
+    let proto = protocol.to_ascii_uppercase();
+
+    // 1. Aviation ADS-B / ACARS ICAO24 lookup via adsbdb.com (free, no key)
+    if proto == "ADS-B" || proto == "ADSB" || proto == "ACARS" {
+        if let Some(icao) = extract_icao24_hex(callsign) {
+            let url = format!("https://api.adsbdb.com/v0/aircraft/{}", icao);
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        if let Some(detail) = parse_adsbdb_json(&json) {
+                            return Some(CachedVerify {
+                                found: true,
+                                source: "adsbdb".to_string(),
+                                detail,
+                                lat: None,
+                                lon: None,
+                                grid: None,
+                                checked_at_ms: now_ms,
+                                ttl_ms: 86_400_000,
+                            });
+                        }
+                    }
+                    return Some(CachedVerify {
+                        found: false,
+                        source: "adsbdb".to_string(),
+                        detail: String::new(),
+                        lat: None,
+                        lon: None,
+                        grid: None,
+                        checked_at_ms: now_ms,
+                        ttl_ms: 3_600_000,
+                    });
+                }
+                Ok(_) | Err(_) => {
+                    return Some(CachedVerify {
+                        found: false,
+                        source: "adsbdb".to_string(),
+                        detail: String::new(),
+                        lat: None,
+                        lon: None,
+                        grid: None,
+                        checked_at_ms: now_ms,
+                        ttl_ms: 300_000,
+                    });
+                }
+            }
+        }
+        return None;
+    }
+
+    // AIS MMSI is verified offline via ITU MID table
+    if proto == "AIS" {
+        return None;
+    }
+
+    // 2. Amateur Radio Callsign lookup: RadioID.net (great EU/PL coverage) -> fallback HamDB.org
+    let base = extract_base_callsign(callsign);
+    if base.len() < 3 || base.len() > 10 || !base.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+
+    let mut had_network_ok = false;
+
+    let rid_url = format!("https://radioid.net/api/dmr/user/?callsign={}", base);
+    if let Ok(resp) = client.get(&rid_url).send().await {
+        if resp.status().is_success() {
+            had_network_ok = true;
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some((detail, lat, lon, grid)) = parse_radioid_json(&json) {
+                    debug!("Verified {} via RadioID: {}", base, detail);
+                    return Some(CachedVerify {
+                        found: true,
+                        source: "RadioID".to_string(),
+                        detail,
+                        lat,
+                        lon,
+                        grid,
+                        checked_at_ms: now_ms,
+                        ttl_ms: 86_400_000,
+                    });
+                }
+            }
+        }
+    }
+
+    let ham_url = format!("https://api.hamdb.org/v1/{}/json/mandarinsdr", base);
+    if let Ok(resp) = client.get(&ham_url).send().await {
+        if resp.status().is_success() {
+            had_network_ok = true;
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some((detail, lat, lon, grid)) = parse_hamdb_json(&json) {
+                    debug!("Verified {} via HamDB: {}", base, detail);
+                    return Some(CachedVerify {
+                        found: true,
+                        source: "HamDB".to_string(),
+                        detail,
+                        lat,
+                        lon,
+                        grid,
+                        checked_at_ms: now_ms,
+                        ttl_ms: 86_400_000,
+                    });
+                }
+            }
+        }
+    }
+
+    Some(CachedVerify {
+        found: false,
+        source: String::new(),
+        detail: String::new(),
+        lat: None,
+        lon: None,
+        grid: None,
+        checked_at_ms: now_ms,
+        ttl_ms: if had_network_ok { 86_400_000 } else { 300_000 },
+    })
 }
 
 fn save_map(map: &HashMap<String, StationFix>) {
@@ -1366,7 +1985,7 @@ mod tests {
 
         // Rich APRS telemetry + PARM/UNIT/EQNS + voltage + status merging for SP3KAU-2!
         let (tx, _rx) = broadcast::channel(16);
-        let store = MapStore {
+        let store = Arc::new(MapStore {
             stations: RwLock::new(HashMap::new()),
             qth: RwLock::new(ServerQth {
                 lat: Some(52.4064),
@@ -1374,7 +1993,9 @@ mod tests {
                 name: "Test QTH".into(),
                 grid: Some("JO82lj".into()),
             }),
-        };
+            verify_cache: RwLock::new(HashMap::new()),
+            verify_in_flight: RwLock::new(HashSet::new()),
+        });
         let m_pos = DigitalMessage::with_meta(
             "APRS",
             Some("SP3KAU-2".into()),
@@ -1386,6 +2007,7 @@ mod tests {
         assert!(f1.has_position);
         assert_eq!(f1.symbol_name, "Digipeater");
         assert_eq!(f1.voltage_v, Some(4.22));
+        assert_eq!(f1.verify_status, "rf_ok");
 
         let m_parm = DigitalMessage::with_meta("APRS", Some("SP3KAU-2".into()), None, ":SP3KAU-2 :PARM.TX,RX,Digi,V_Bat,V_Ext", None);
         let m_unit = DigitalMessage::with_meta("APRS", Some("SP3KAU-2".into()), None, ":SP3KAU-2 :UNIT.Count,Count,Count,VDC,VDC", None);
@@ -1397,6 +2019,8 @@ mod tests {
         let f2 = store.ingest_digital_message(&m_st, 144_800_000, &tx).unwrap();
         assert_eq!(f2.hits, 5);
         assert!(f2.has_position);
+        assert_eq!(f2.verify_status, "verified");
+        assert_eq!(f2.verify_source, "RF CRC");
         assert!(f2.status_text.contains("System booted"));
         let tel = f2.telemetry.expect("telemetry parsed");
         assert_eq!(tel.channels[0].label, "TX");
@@ -1404,5 +2028,39 @@ mod tests {
         assert_eq!(tel.channels[0].unit, "Count");
         assert_eq!(tel.channels[2].label, "Digi");
         assert_eq!(tel.channels[2].value, 126.0);
+
+        // Verify base callsign stripping, registry JSON parsers, AIS MMSI & Admin override
+        assert_eq!(extract_base_callsign("SP3KAU-2"), "SP3KAU");
+        assert_eq!(extract_base_callsign("DL/SP9ABC/P"), "SP9ABC");
+        assert_eq!(check_ais_mmsi("261001234"), Some(("261001234".into(), "Polska")));
+
+        let rid = serde_json::json!({
+            "count": 1,
+            "results": [{ "callsign": "SP9ABC", "fname": "Jan", "surname": "Kowalski", "city": "Krakow", "country": "Poland", "id": 2601234 }]
+        });
+        let (rid_det, _, _, _) = parse_radioid_json(&rid).expect("RadioID parsed");
+        assert!(rid_det.contains("Jan Kowalski") && rid_det.contains("Krakow") && rid_det.contains("2601234"));
+
+        let ham = serde_json::json!({
+            "hamdb": {
+                "messages": { "status": "OK" },
+                "callsign": { "fname": "Adam", "name": "Nowak", "addr2": "Warsaw", "country": "Poland", "grid": "KO02", "lat": "52.2297", "lon": "21.0122" }
+            }
+        });
+        let (ham_det, hlat, hlon, hgrid) = parse_hamdb_json(&ham).expect("HamDB parsed");
+        assert!(ham_det.contains("Adam Nowak") && ham_det.contains("KO02"));
+        assert_eq!(hgrid.as_deref(), Some("KO02"));
+        assert!((hlat.unwrap() - 52.2297).abs() < 1e-4 && (hlon.unwrap() - 21.0122).abs() < 1e-4);
+
+        let ac = serde_json::json!({
+            "response": { "aircraft": { "registration": "SP-LVA", "manufacturer": "Boeing", "type": "737 MAX 8", "registered_owner": "LOT Polish Airlines" } }
+        });
+        let ac_det = parse_adsbdb_json(&ac).expect("adsbdb parsed");
+        assert!(ac_det.contains("SP-LVA") && ac_det.contains("LOT Polish Airlines"));
+
+        let man = store.set_manual_verification("SP3KAU-2", Some(false), &tx).unwrap();
+        assert_eq!(man.verify_status, "unverified");
+        assert!(store.delete_station("SP3KAU-2", &tx));
+        assert!(store.list_stations().is_empty());
     }
 }
