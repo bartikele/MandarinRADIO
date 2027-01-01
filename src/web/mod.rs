@@ -361,6 +361,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/admin/update/status", get(api_admin_update_status))
         .route("/api/bookmarks", get(api_list_bookmarks).post(api_add_bookmark))
         .route("/api/bookmarks/{id}", delete(api_delete_bookmark))
+        .route("/api/user/whats-new-seen", post(api_user_whats_new_seen))
         // FM & DAB+ Scanners, Ensembles & Real Station Logos
         .route("/api/scan/fm", post(api_scan_fm).get(api_get_fm_stations))
         .route("/api/scan/dab", post(api_scan_dab).get(api_get_dab_state))
@@ -918,6 +919,36 @@ async fn api_auth_me(State(state): State<AppState>, headers: HeaderMap) -> Json<
         "setup_completed": setup_completed,
         "provisioning": provisioning,
     }))
+}
+
+#[derive(Deserialize)]
+struct WhatsNewSeenReq {
+    #[serde(default)]
+    version: Option<String>,
+}
+
+async fn api_user_whats_new_seen(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<WhatsNewSeenReq>,
+) -> Response {
+    let Some(user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false }))).into_response();
+    };
+    let ver = req
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    match state.auth.set_last_seen_version(&user.username, ver) {
+        Ok(saved) => Json(serde_json::json!({ "ok": true, "last_seen_version": saved })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 // ---- First-Boot Setup Wizard (OOBE) & Server Provisioning Pipeline ----
@@ -4705,6 +4736,10 @@ struct AddScheduleReq {
     end_ts: u64,
     #[serde(default)]
     squelch_db: Option<f32>,
+    #[serde(default)]
+    auto_squelch: Option<bool>,
+    #[serde(default)]
+    snr_threshold_db: Option<f32>,
 }
 
 async fn api_recordings_add_schedule(
@@ -4734,6 +4769,8 @@ async fn api_recordings_add_schedule(
         req.start_ts,
         req.end_ts,
         req.squelch_db,
+        req.auto_squelch,
+        req.snr_threshold_db,
     ) {
         Ok(sched) => Json(serde_json::json!({ "ok": true, "schedule": sched })).into_response(),
         Err(e) => (

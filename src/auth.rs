@@ -249,6 +249,8 @@ struct StoredUser {
     scan_lists: Vec<ScanList>,
     #[serde(default)]
     permissions: HashMap<String, PermOverride>,
+    #[serde(default)]
+    last_seen_version: Option<String>,
     created_at: u64,
 }
 
@@ -280,6 +282,7 @@ impl StoredUser {
             scan_lists: self.scan_lists.clone(),
             permissions: self.permissions.clone(),
             effective_permissions: compute_effective_permissions(self.role, &self.permissions),
+            last_seen_version: self.last_seen_version.clone(),
         }
     }
 }
@@ -305,6 +308,7 @@ pub struct SessionUser {
     pub scan_lists: Vec<ScanList>,
     pub permissions: HashMap<String, PermOverride>,
     pub effective_permissions: HashMap<String, bool>,
+    pub last_seen_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -349,6 +353,7 @@ impl AuthManager {
                 favorite_bands: vec![],
                 scan_lists: vec![],
                 permissions: HashMap::new(),
+                last_seen_version: None,
                 created_at: now_secs(),
             });
             let _ = save_db(&db);
@@ -442,6 +447,7 @@ impl AuthManager {
                 favorite_bands: vec![],
                 scan_lists: vec![],
                 permissions: HashMap::new(),
+                last_seen_version: None,
                 created_at: now,
             });
             save_db(&db)?;
@@ -473,6 +479,7 @@ impl AuthManager {
                 scan_lists: vec![],
                 permissions: HashMap::new(),
                 effective_permissions: compute_effective_permissions(UserRole::Admin, &HashMap::new()),
+                last_seen_version: None,
             },
         ))
     }
@@ -566,12 +573,30 @@ impl AuthManager {
             favorite_bands: vec![],
             scan_lists: vec![],
             permissions: HashMap::new(),
+            last_seen_version: None,
             created_at,
         };
         let pub_u = new_user.to_public();
         db.users.push(new_user);
         save_db(&db)?;
         Ok(pub_u)
+    }
+
+    /// Persist the latest RadioServer version whose "What's New" modal this user has dismissed.
+    pub fn set_last_seen_version(&self, username: &str, version: &str) -> Result<String> {
+        let ver = version.trim().trim_start_matches('v').trim_start_matches('V').to_string();
+        if ver.is_empty() || ver.len() > 48 {
+            bail!("Nieprawidłowy numer wersji.");
+        }
+        let mut db = self.db.write();
+        let u = db
+            .users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| anyhow::anyhow!("Użytkownik nie istnieje."))?;
+        u.last_seen_version = Some(ver.clone());
+        save_db(&db)?;
+        Ok(ver)
     }
 
     pub fn delete_user(&self, target_username: &str) -> Result<()> {

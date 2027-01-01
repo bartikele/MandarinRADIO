@@ -444,11 +444,11 @@
       </div>
     </div>
 
-    <!-- Bottom Darker Console Footer Bar (Left-aligned with Mandarin logo & superscript © 2026) -->
+    <!-- Bottom Darker Console Footer Bar (Left-aligned with Mandarin logo & dynamic © year) -->
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.26 - by Mandarin<sup>&copy;</sup> 2026</span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.27 - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
       </div>
     </footer>
   </div>
@@ -2204,7 +2204,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.26</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.27</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -2212,6 +2212,7 @@
                   <p id="upd-status-desc">Kliknij „Sprawdź aktualizacje”, aby porównać zainstalowaną wersję z najnowszym wydaniem RadioServer.</p>
                 </div>
                 <div class="driver-actions">
+                  <button id="btn-upd-whats-new" type="button" class="btn btn-sm"><svg class="ico"><use href="#i-list"/></svg> Co nowego</button>
                   <button id="btn-upd-check" type="button" class="btn btn-sm"><svg class="ico"><use href="#i-refresh"/></svg> Sprawdź aktualizacje</button>
                   <button id="btn-upd-apply" type="button" class="btn btn-sm btn-primary hidden"><svg class="ico"><use href="#i-download"/></svg> Aktualizuj teraz</button>
                 </div>
@@ -2475,8 +2476,70 @@
                     <option value="dmr">DMR (VOX)</option>
                   </select>
                 </div>
-                <div class="form-row"><label>Początek nagrywania</label><input id="rec-start" type="datetime-local" /></div>
-                <div class="form-row"><label>Koniec nagrywania (maks. +24 h)</label><input id="rec-end" type="datetime-local" /></div>
+                <div id="rec-sq-mode-row" class="form-row">
+                  <label>Czułość squelch (wykrywanie nośnej)</label>
+                  <select id="rec-sq-mode">
+                    <option value="auto:3.0">Auto SNR — bardzo czuły (+3 dB ponad szum, słabe stacje)</option>
+                    <option value="auto:4.5" selected>Auto SNR — zalecany (+4.5 dB ponad szum tła)</option>
+                    <option value="auto:7.0">Auto SNR — standardowy (+7 dB ponad szum)</option>
+                    <option value="auto:10.0">Auto SNR — tylko silne sygnały (+10 dB)</option>
+                    <option value="manual">Ręczny próg (dBFS)</option>
+                  </select>
+                </div>
+                <div id="rec-sq-manual-row" class="form-row hidden">
+                  <label>Ręczny próg squelch: <strong id="rec-sq-db-val" class="tnum">-88 dBFS</strong></label>
+                  <input id="rec-sq-db" type="range" min="-115" max="-35" step="1" value="-88" />
+                </div>
+                <div class="form-row" style="grid-column:1 / -1">
+                  <label>Harmonogram (godziny rozpoczęcia i zakończenia, maks. +24 h)</label>
+                  <div class="rec-time-picker" data-tp="rec">
+                    <div class="rec-time-grid">
+                      <div class="rec-time-card">
+                        <div class="rec-time-card-head">
+                          <span class="rec-time-badge is-start">START</span>
+                          <div class="rec-day-pills">
+                            <button type="button" class="rec-day-btn" data-tp="rec" data-side="start" data-day="0">Dziś</button>
+                            <button type="button" class="rec-day-btn" data-tp="rec" data-side="start" data-day="1">Jutro</button>
+                            <button id="btn-rec-start-now" type="button" class="rec-day-btn is-accent">Teraz</button>
+                          </div>
+                        </div>
+                        <div class="rec-time-inputs">
+                          <input id="rec-start-date" type="date" class="rec-dt-input tnum" aria-label="Data początku" />
+                          <input id="rec-start-time" type="time" class="rec-dt-input rec-tm-input tnum" aria-label="Godzina początku" />
+                        </div>
+                      </div>
+                      <div class="rec-time-card">
+                        <div class="rec-time-card-head">
+                          <span class="rec-time-badge is-end">KONIEC</span>
+                          <div class="rec-day-pills">
+                            <button type="button" class="rec-day-btn" data-tp="rec" data-side="end" data-day="0">Dziś</button>
+                            <button type="button" class="rec-day-btn" data-tp="rec" data-side="end" data-day="1">Jutro</button>
+                          </div>
+                        </div>
+                        <div class="rec-time-inputs">
+                          <input id="rec-end-date" type="date" class="rec-dt-input tnum" aria-label="Data końca" />
+                          <input id="rec-end-time" type="time" class="rec-dt-input rec-tm-input tnum" aria-label="Godzina końca" />
+                        </div>
+                      </div>
+                    </div>
+                    <div class="rec-dur-bar">
+                      <span class="rec-dur-label">Czas trwania:</span>
+                      <div class="rec-dur-chips">
+                        <button type="button" class="rec-dur-chip" data-tp="rec" data-mins="15">+15 min</button>
+                        <button type="button" class="rec-dur-chip" data-tp="rec" data-mins="30">+30 min</button>
+                        <button type="button" class="rec-dur-chip" data-tp="rec" data-mins="60">+1 godz.</button>
+                        <button type="button" class="rec-dur-chip" data-tp="rec" data-mins="120">+2 godz.</button>
+                        <button type="button" class="rec-dur-chip" data-tp="rec" data-mins="360">+6 godz.</button>
+                        <button type="button" class="rec-dur-chip" data-tp="rec" data-mins="720">+12 godz.</button>
+                        <button type="button" class="rec-dur-chip" data-tp="rec" data-mins="1440">+24 godz.</button>
+                        <button type="button" class="rec-dur-chip" data-tp="rec" data-preset="night">Noc 22–06</button>
+                      </div>
+                      <span id="rec-dur-pill" class="rec-dur-pill tnum">2 godz.</span>
+                    </div>
+                    <input id="rec-start" type="hidden" />
+                    <input id="rec-end" type="hidden" />
+                  </div>
+                </div>
               </div>
               <div class="settings-save-bar">
                 <button id="btn-rec-add-sched" type="button" class="rs-login-btn oobe-btn-inline"><svg class="ico"><use href="#i-disc"/></svg> <span class="rs-login-btn-label">Zaplanuj nagrywanie</span></button>
@@ -2621,7 +2684,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum">v0.3.0-beta.26</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum" role="button" tabindex="0" title="Kliknij, aby zobaczyć historię zmian (Co nowego)">v0.3.0-beta.27</div>
           </div>
         </aside>
       </div>
@@ -2648,8 +2711,67 @@
             <button id="btn-qrec-cancel-sched" type="button" class="btn btn-sm btn-danger"><svg class="ico"><use href="#i-trash"/></svg> Usuń nagrywanie</button>
           </div>
           <div class="unifi-form-grid">
-            <div class="form-row"><label>Początek nagrywania</label><input id="qrec-start" type="datetime-local" /></div>
-            <div class="form-row"><label>Koniec (maks. +24 h)</label><input id="qrec-end" type="datetime-local" /></div>
+            <div id="qrec-sq-row" class="form-row" style="grid-column:1 / -1">
+              <label>Czułość squelch (wykrywanie nośnej)</label>
+              <select id="qrec-sq-mode">
+                <option value="auto:3.0">Auto SNR — bardzo czuły (+3 dB, słabe stacje)</option>
+                <option value="auto:4.5" selected>Auto SNR — zalecany (+4.5 dB ponad szum tła)</option>
+                <option value="auto:7.0">Auto SNR — standardowy (+7 dB ponad szum)</option>
+                <option value="auto:10.0">Auto SNR — tylko silne sygnały (+10 dB)</option>
+                <option value="manual">Ręczny próg (dBFS)</option>
+              </select>
+            </div>
+            <div id="qrec-sq-manual-row" class="form-row hidden" style="grid-column:1 / -1">
+              <label>Ręczny próg squelch: <strong id="qrec-sq-db-val" class="tnum">-88 dBFS</strong></label>
+              <input id="qrec-sq-db" type="range" min="-115" max="-35" step="1" value="-88" />
+            </div>
+          </div>
+          <div class="rec-time-picker rec-time-picker-compact" data-tp="qrec">
+            <div class="rec-time-grid">
+              <div class="rec-time-card">
+                <div class="rec-time-card-head">
+                  <span class="rec-time-badge is-start">START</span>
+                  <div class="rec-day-pills">
+                    <button type="button" class="rec-day-btn" data-tp="qrec" data-side="start" data-day="0">Dziś</button>
+                    <button type="button" class="rec-day-btn" data-tp="qrec" data-side="start" data-day="1">Jutro</button>
+                    <button id="btn-qrec-start-now" type="button" class="rec-day-btn is-accent">Teraz</button>
+                  </div>
+                </div>
+                <div class="rec-time-inputs">
+                  <input id="qrec-start-date" type="date" class="rec-dt-input tnum" aria-label="Data początku" />
+                  <input id="qrec-start-time" type="time" class="rec-dt-input rec-tm-input tnum" aria-label="Godzina początku" />
+                </div>
+              </div>
+              <div class="rec-time-card">
+                <div class="rec-time-card-head">
+                  <span class="rec-time-badge is-end">KONIEC</span>
+                  <div class="rec-day-pills">
+                    <button type="button" class="rec-day-btn" data-tp="qrec" data-side="end" data-day="0">Dziś</button>
+                    <button type="button" class="rec-day-btn" data-tp="qrec" data-side="end" data-day="1">Jutro</button>
+                  </div>
+                </div>
+                <div class="rec-time-inputs">
+                  <input id="qrec-end-date" type="date" class="rec-dt-input tnum" aria-label="Data końca" />
+                  <input id="qrec-end-time" type="time" class="rec-dt-input rec-tm-input tnum" aria-label="Godzina końca" />
+                </div>
+              </div>
+            </div>
+            <div class="rec-dur-bar">
+              <span class="rec-dur-label">Czas:</span>
+              <div class="rec-dur-chips">
+                <button type="button" class="rec-dur-chip" data-tp="qrec" data-mins="15">+15m</button>
+                <button type="button" class="rec-dur-chip" data-tp="qrec" data-mins="30">+30m</button>
+                <button type="button" class="rec-dur-chip" data-tp="qrec" data-mins="60">+1h</button>
+                <button type="button" class="rec-dur-chip" data-tp="qrec" data-mins="120">+2h</button>
+                <button type="button" class="rec-dur-chip" data-tp="qrec" data-mins="360">+6h</button>
+                <button type="button" class="rec-dur-chip" data-tp="qrec" data-mins="720">+12h</button>
+                <button type="button" class="rec-dur-chip" data-tp="qrec" data-mins="1440">+24h</button>
+                <button type="button" class="rec-dur-chip" data-tp="qrec" data-preset="night">Noc 22–06</button>
+              </div>
+              <span id="qrec-dur-pill" class="rec-dur-pill tnum">2 godz.</span>
+            </div>
+            <input id="qrec-start" type="hidden" />
+            <input id="qrec-end" type="hidden" />
           </div>
           <div id="qrec-msg" class="auth-msg"></div>
         </div>
@@ -3133,6 +3255,45 @@
       </div>
     </div>
 
+    <!-- WHAT'S NEW / RELEASE NOTES MODAL (Shown once per version per user, blurred backdrop, fixed height + bottom fade) -->
+    <div id="whats-new-modal" class="wn-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="wn-title">
+      <div class="wn-dialog">
+        <div class="wn-head">
+          <div class="wn-head-left">
+            <div class="wn-icon-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/>
+                <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>
+              </svg>
+            </div>
+            <div class="wn-head-titles">
+              <div class="wn-title-row">
+                <h2 id="wn-title">Co nowego w RadioServer</h2>
+                <span id="wn-cur-ver" class="wn-ver-pill tnum">v0.3.0-beta.27</span>
+              </div>
+              <p id="wn-subtitle" class="wn-subtitle">Sprawdź najnowsze funkcje i poprawki w systemie.</p>
+            </div>
+          </div>
+          <button id="btn-wn-close" type="button" class="wn-close-btn" aria-label="Zamknij">&times;</button>
+        </div>
+
+        <div class="wn-body-wrap">
+          <div id="wn-scroll" class="wn-scroll">
+            <div id="wn-list" class="wn-list"></div>
+          </div>
+          <div class="wn-bottom-fade" aria-hidden="true"></div>
+        </div>
+
+        <div class="wn-foot">
+          <div class="wn-foot-meta">
+            <img src="/logo.png" alt="Mandarin" class="wn-foot-logo" decoding="async" />
+            <span>RadioServer <strong id="wn-foot-ver" class="tnum">V0.3.0-beta.27</strong> &bull; Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
+          </div>
+          <button id="btn-wn-ok" type="button" class="rs-login-btn wn-ok-btn"><span class="rs-login-btn-label">OK, rozumiem</span></button>
+        </div>
+      </div>
+    </div>
+
     <!-- FULL-SCREEN MINIMALIST BLURRED SYSTEM UPDATE OVERLAY -->
     <div id="sys-update-modal" class="sys-upd-screen hidden" role="dialog" aria-modal="true" aria-labelledby="sys-upd-stage-title">
       <div class="sys-upd-center">
@@ -3156,7 +3317,7 @@
       <footer class="rs-footer-bar sys-upd-footer">
         <div class="rs-footer-brand">
           <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.26 - by Mandarin<sup>&copy;</sup> 2026</span>
+          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.27 - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
         </div>
       </footer>
     </div>

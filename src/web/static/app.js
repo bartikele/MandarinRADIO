@@ -175,15 +175,33 @@
     pendingUser: null,
   };
 
+  function currentCopyrightYear() {
+    return new Date().getFullYear();
+  }
+
+  function syncCopyrightYearUi() {
+    const yr = String(currentCopyrightYear());
+    document.querySelectorAll('.rs-copy-year').forEach((el) => {
+      el.textContent = yr;
+    });
+  }
+  syncCopyrightYearUi();
+
   function setFooterVersion(version) {
     if (!version) return;
+    state.appVersion = String(version).trim().replace(/^[vV]/, '');
+    const yr = currentCopyrightYear();
     const el = $('rs-footer-ver');
     if (el) {
-      el.innerHTML = `RadioServer V${escapeHtml(version)} - by Mandarin<sup>&copy;</sup> 2026`;
+      el.innerHTML = `RadioServer V${escapeHtml(state.appVersion)} - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">${yr}</span>`;
     }
     const sideVer = $('set-sidebar-ver');
     if (sideVer) {
-      sideVer.textContent = `v${version}`;
+      sideVer.textContent = `v${state.appVersion}`;
+    }
+    const updVer = $('upd-cur-ver');
+    if (updVer) {
+      updVer.textContent = `v${state.appVersion}`;
     }
   }
 
@@ -508,6 +526,7 @@
         connectWs();
       }
       loadSavedBroadcastLists();
+      setTimeout(() => maybeShowWhatsNew(user), 360);
     };
     const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!gate.classList.contains('hidden') && !reducedMotion) {
@@ -7626,7 +7645,7 @@
       const verShow = sysUpdState.done && sysUpdState.targetVersion
         ? `V${sysUpdState.targetVersion}`
         : (sysUpdState.initialVersion ? `V${sysUpdState.initialVersion}` : 'V0.3.0');
-      $('sys-upd-footer-ver').innerHTML = `RadioServer ${escapeHtml(verShow)} - by Mandarin<sup>&copy;</sup> 2026`;
+      $('sys-upd-footer-ver').innerHTML = `RadioServer ${escapeHtml(verShow)} - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">${currentCopyrightYear()}</span>`;
     }
 
     const showActions = !!(sysUpdState.error || (sysUpdState.done && !sysUpdState.restarting));
@@ -8022,14 +8041,161 @@
     return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}T${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
   }
 
+  function toLocalDateStr(dateObj) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}`;
+  }
+
+  function toLocalTimeStr(dateObj) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
+  }
+
+  function formatRecDurationLabel(diffMs) {
+    if (!Number.isFinite(diffMs) || diffMs <= 0) return 'Nieprawidłowy zakres';
+    const totalMin = Math.round(diffMs / 60000);
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    if (h > 24 || (h === 24 && m > 0)) return `Za długi (${h}h ${m}m — maks. 24h)`;
+    if (h > 0 && m > 0) return `Czas: ${h} godz. ${m} min`;
+    if (h > 0) return `Czas: ${h} godz.`;
+    return `Czas: ${m} min`;
+  }
+
+  function setRecTimePickerDates(prefix, startDate, endDate) {
+    const sd = $(`${prefix}-start-date`);
+    const st = $(`${prefix}-start-time`);
+    const ed = $(`${prefix}-end-date`);
+    const et = $(`${prefix}-end-time`);
+    if (sd) sd.value = toLocalDateStr(startDate);
+    if (st) st.value = toLocalTimeStr(startDate);
+    if (ed) ed.value = toLocalDateStr(endDate);
+    if (et) et.value = toLocalTimeStr(endDate);
+    syncRecTimePicker(prefix);
+  }
+
+  function syncRecTimePicker(prefix) {
+    const sd = $(`${prefix}-start-date`);
+    const st = $(`${prefix}-start-time`);
+    const ed = $(`${prefix}-end-date`);
+    const et = $(`${prefix}-end-time`);
+    const hidS = $(`${prefix}-start`);
+    const hidE = $(`${prefix}-end`);
+    if (!sd || !st || !ed || !et || !hidS || !hidE) return;
+    hidS.value = (sd.value && st.value) ? `${sd.value}T${st.value}` : '';
+    hidE.value = (ed.value && et.value) ? `${ed.value}T${et.value}` : '';
+
+    const sMs = Date.parse(hidS.value);
+    const eMs = Date.parse(hidE.value);
+    const diffMs = (sMs && eMs) ? (eMs - sMs) : 0;
+    const durPill = $(`${prefix}-dur-pill`);
+    if (durPill) {
+      durPill.textContent = formatRecDurationLabel(diffMs);
+      const invalid = !diffMs || diffMs <= 0 || diffMs > 24 * 3600 * 1000;
+      durPill.style.color = invalid ? '#ff8a80' : '';
+    }
+
+    const todayStr = toLocalDateStr(new Date());
+    const tom = new Date();
+    tom.setDate(tom.getDate() + 1);
+    const tomStr = toLocalDateStr(tom);
+    document.querySelectorAll(`.rec-day-btn[data-tp="${prefix}"]`).forEach((b) => {
+      const targetStr = b.dataset.day === '1' ? tomStr : todayStr;
+      const curVal = b.dataset.side === 'start' ? sd.value : ed.value;
+      b.classList.toggle('active', curVal === targetStr);
+    });
+    const diffMin = Math.round(diffMs / 60000);
+    document.querySelectorAll(`.rec-dur-chip[data-tp="${prefix}"][data-mins]`).forEach((c) => {
+      c.classList.toggle('active', Number(c.dataset.mins) === diffMin);
+    });
+  }
+
+  function wireRecTimePicker(prefix) {
+    for (const id of [`${prefix}-start-date`, `${prefix}-start-time`, `${prefix}-end-date`, `${prefix}-end-time`]) {
+      if ($(id)) {
+        $(id).onchange = () => syncRecTimePicker(prefix);
+        $(id).oninput = () => syncRecTimePicker(prefix);
+      }
+    }
+    if ($(`btn-${prefix}-start-now`)) {
+      $(`btn-${prefix}-start-now`).onclick = () => {
+        const curS = Date.parse($(`${prefix}-start`).value);
+        const curE = Date.parse($(`${prefix}-end`).value);
+        const keepMs = (curS && curE && curE > curS && curE - curS <= 24 * 3600 * 1000)
+          ? (curE - curS)
+          : 2 * 3600 * 1000;
+        const now = new Date();
+        setRecTimePickerDates(prefix, now, new Date(now.getTime() + keepMs));
+      };
+    }
+    document.querySelectorAll(`.rec-day-btn[data-tp="${prefix}"]`).forEach((b) => {
+      b.onclick = () => {
+        const d = new Date();
+        if (b.dataset.day === '1') d.setDate(d.getDate() + 1);
+        const inp = $(`${prefix}-${b.dataset.side}-date`);
+        if (inp) inp.value = toLocalDateStr(d);
+        syncRecTimePicker(prefix);
+      };
+    });
+    document.querySelectorAll(`.rec-dur-chip[data-tp="${prefix}"]`).forEach((chip) => {
+      chip.onclick = () => {
+        if (chip.dataset.preset === 'night') {
+          const s = new Date();
+          s.setHours(22, 0, 0, 0);
+          if (s.getTime() < Date.now() - 60000) s.setDate(s.getDate() + 1);
+          const e = new Date(s.getTime() + 8 * 3600 * 1000);
+          setRecTimePickerDates(prefix, s, e);
+          return;
+        }
+        const mins = Number(chip.dataset.mins || 60);
+        const curS = Date.parse($(`${prefix}-start`).value);
+        const startD = (curS && curS >= Date.now() - 120000) ? new Date(curS) : new Date();
+        setRecTimePickerDates(prefix, startD, new Date(startD.getTime() + mins * 60 * 1000));
+      };
+    });
+  }
+
+  function readRecSquelchPayload(prefix) {
+    const modeSel = $(`${prefix}-sq-mode`);
+    const val = modeSel ? modeSel.value : 'auto:4.5';
+    if (val === 'manual') {
+      const db = Number($(`${prefix}-sq-db`) ? $(`${prefix}-sq-db`).value : -88);
+      return { auto_squelch: false, snr_threshold_db: 4.5, squelch_db: db };
+    }
+    const snr = Number(val.split(':')[1] || 4.5);
+    return { auto_squelch: true, snr_threshold_db: snr, squelch_db: -88.0 };
+  }
+
+  function updateRecSquelchUi(prefix, isWfm) {
+    const modeRow = $(`${prefix}-sq-mode-row`) || $(`${prefix}-sq-row`);
+    const manRow = $(`${prefix}-sq-manual-row`);
+    const modeSel = $(`${prefix}-sq-mode`);
+    if (modeRow) modeRow.classList.toggle('hidden', !!isWfm);
+    const isManual = !isWfm && modeSel && modeSel.value === 'manual';
+    if (manRow) manRow.classList.toggle('hidden', !isManual);
+    const rng = $(`${prefix}-sq-db`);
+    const lbl = $(`${prefix}-sq-db-val`);
+    if (rng && lbl) lbl.textContent = `${rng.value} dBFS`;
+  }
+
+  wireRecTimePicker('rec');
+  wireRecTimePicker('qrec');
+  if ($('rec-mode')) $('rec-mode').onchange = () => updateRecSquelchUi('rec', $('rec-mode').value === 'wfm');
+  if ($('rec-sq-mode')) $('rec-sq-mode').onchange = () => updateRecSquelchUi('rec', $('rec-mode') && $('rec-mode').value === 'wfm');
+  if ($('rec-sq-db')) $('rec-sq-db').oninput = () => updateRecSquelchUi('rec', $('rec-mode') && $('rec-mode').value === 'wfm');
+  if ($('qrec-sq-mode')) $('qrec-sq-mode').onchange = () => updateRecSquelchUi('qrec', !!(quickRecChannel && quickRecChannel.mode === 'wfm'));
+  if ($('qrec-sq-db')) $('qrec-sq-db').oninput = () => updateRecSquelchUi('qrec', !!(quickRecChannel && quickRecChannel.mode === 'wfm'));
+
   function initDefaultRecordingWindow() {
     if (!$('rec-start') || !$('rec-end')) return;
     if (!$('rec-start').value) {
       const now = new Date();
       const end = new Date(now.getTime() + 2 * 3600 * 1000);
-      $('rec-start').value = toLocalDatetimeValue(now);
-      $('rec-end').value = toLocalDatetimeValue(end);
+      setRecTimePickerDates('rec', now, end);
+    } else {
+      syncRecTimePicker('rec');
     }
+    updateRecSquelchUi('rec', $('rec-mode') && $('rec-mode').value === 'wfm');
     populateRecChannelPicker();
   }
 
@@ -8049,6 +8215,7 @@
       $('rec-ch-name').value = ch.name;
       $('rec-freq').value = formatFreqEditExact(ch.freq_hz);
       if ($('rec-mode').querySelector(`option[value="${ch.mode}"]`)) $('rec-mode').value = ch.mode;
+      updateRecSquelchUi('rec', $('rec-mode').value === 'wfm');
     };
   }
 
@@ -8111,8 +8278,8 @@
 
     const now = new Date();
     const end = new Date(now.getTime() + 2 * 3600 * 1000);
-    $('qrec-start').value = toLocalDatetimeValue(now);
-    $('qrec-end').value = toLocalDatetimeValue(end);
+    setRecTimePickerDates('qrec', now, end);
+    updateRecSquelchUi('qrec', isFm);
 
     if (hasContinuousOther) {
       $('qrec-msg').textContent = 'Masz już aktywne nagrywanie ciągłe (Broadcast FM) — usuń je, aby zaplanować kolejne nagrywanie.';
@@ -8151,9 +8318,11 @@
   if ($('btn-qrec-save')) {
     $('btn-qrec-save').onclick = async () => {
       if (!quickRecChannel) return;
+      syncRecTimePicker('qrec');
       const sMs = Date.parse($('qrec-start').value);
       const eMs = Date.parse($('qrec-end').value);
       if (!sMs || !eMs) { $('qrec-msg').textContent = 'Wybierz początek i koniec nagrywania.'; return; }
+      const sq = readRecSquelchPayload('qrec');
       const res = await apiFetch('/api/recordings/schedules', {
         method: 'POST',
         body: JSON.stringify({
@@ -8162,6 +8331,7 @@
           mode: quickRecChannel.mode,
           start_ts: Math.floor(sMs / 1000),
           end_ts: Math.floor(eMs / 1000),
+          ...sq,
         }),
       }).then((r) => r.json());
       if (res && res.ok) {
@@ -8236,9 +8406,14 @@
     el.innerHTML = scheds.map((s) => {
       const t0 = new Date(s.start_ts * 1000).toLocaleString('pl-PL', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
       const t1 = new Date(s.end_ts * 1000).toLocaleString('pl-PL', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+      const sqLabel = s.continuous_fm
+        ? 'FM Ciągłe'
+        : (s.auto_squelch !== false
+          ? `Auto SNR +${Number(s.snr_threshold_db || 4.5).toFixed(1)} dB`
+          : `Squelch ${Math.round(s.squelch_db || -88)} dBFS`);
       return `<div class="drv-item">
         <div>
-          <strong>${escapeHtml(s.channel_name)}</strong> <span class="pill">${s.continuous_fm ? 'FM Ciągłe' : 'VOX / Nośna'}</span>
+          <strong>${escapeHtml(s.channel_name)}</strong> <span class="pill">${escapeHtml(sqLabel)}</span>
           <div class="tool-hint tnum">${formatFreqDisplayExact(s.freq_hz)} • ${escapeHtml(s.mode).toUpperCase()} • ${t0} → ${t1}</div>
         </div>
         <button type="button" class="btn btn-sm btn-danger rec-del-sched" data-id="${escapeHtml(s.id)}">${ico('i-trash')}</button>
@@ -8254,11 +8429,13 @@
 
   if ($('btn-rec-add-sched')) {
     $('btn-rec-add-sched').onclick = async () => {
+      syncRecTimePicker('rec');
       const freq = parseFreqInput($('rec-freq').value);
       if (!freq) { $('rec-sched-msg').textContent = 'Podaj częstotliwość RX (np. 145.650M).'; return; }
       const sMs = Date.parse($('rec-start').value);
       const eMs = Date.parse($('rec-end').value);
       if (!sMs || !eMs) { $('rec-sched-msg').textContent = 'Wybierz początek i koniec nagrywania.'; return; }
+      const sq = readRecSquelchPayload('rec');
       const res = await apiFetch('/api/recordings/schedules', {
         method: 'POST',
         body: JSON.stringify({
@@ -8267,6 +8444,7 @@
           mode: $('rec-mode').value,
           start_ts: Math.floor(sMs / 1000),
           end_ts: Math.floor(eMs / 1000),
+          ...sq,
         }),
       }).then((r) => r.json());
       if (res.ok) {
@@ -11288,6 +11466,293 @@
   // Sync expected-output checkboxes when selecting modulation in Settings forms
   if ($('pre-mode')) $('pre-mode').addEventListener('change', (e) => applyOutputsCheckboxes('pre-out-voice', 'pre-out-data', 'pre-out-image', defaultOutputsForMode(e.target.value)));
   if ($('usr-cust-mode')) $('usr-cust-mode').addEventListener('change', (e) => applyOutputsCheckboxes('usr-cust-out-voice', 'usr-cust-out-data', 'usr-cust-out-image', defaultOutputsForMode(e.target.value)));
+
+  // =========================================================================
+  // WHAT'S NEW / RELEASE NOTES MODAL (Per-user, shows missed updates newest-first)
+  // =========================================================================
+  const RELEASE_CHANGELOG = [
+    {
+      version: '0.3.0-beta.27',
+      title: 'Adaptacyjny squelch nagrywania, nowy wybór godzin i „Co nowego”',
+      items: [
+        { type: 'fix', text: 'Adaptacyjny squelch (Auto SNR) w nagrywaniu kanałów — na bieżąco mierzy szum tła i łapie nawet słabsze transmisje widoczne na wodospadzie, bez fałszywego blokowania.' },
+        { type: 'new', text: 'Nowy, przejrzysty wybór daty i godzin rozpoczęcia/zakończenia nagrywania z przyciskami Dziś / Jutro / Teraz, szybkim czasem trwania (+15m do +24h, Noc 22–06) i regulacją czułości squelch.' },
+        { type: 'new', text: 'Okno „Co nowego” po aktualizacji systemu — zapamiętuje ostatnią widzianą wersję użytkownika i wyświetla również przegapione aktualizacje na przewijanej liście.' },
+        { type: 'imp', text: 'Automatyczny bieżący rok w stopkach aplikacji (Mandarin © 2027+).' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.26',
+      title: 'Wielu administratorów i szczegółowe uprawnienia (styl Discord)',
+      items: [
+        { type: 'new', text: 'Możliwość nadawania i odbierania uprawnień Administratora istniejącym kontom (obsługa wielu administratorów z ochroną ostatniego admina).' },
+        { type: 'new', text: 'Szczegółowy edytor permisji użytkownika (Zezwól / Domyślnie / Odmów) osobno dla każdej zakładki Ustawień i każdej funkcji aplikacji.' },
+        { type: 'fix', text: 'Poprawiono licznik zapisanych kanałów na liście użytkowników (sumuje teraz wszystkie kanały z grup oraz zakładek).' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.25',
+      title: 'Czysty dekoder RTTY i weryfikacja stacji na mapie RF',
+      items: [
+        { type: 'fix', text: 'Nowy wielostopniowy squelch SNR i walidacja ramek Baudot w RTTY — koniec z losowymi śmieciami znakowymi generowanymi z szumu tła.' },
+        { type: 'new', text: 'Trójwarstwowa weryfikacja stacji na Mapie RF (walidacja RF/CRC + sprawdzanie online w bazach RadioID, HamDB i adsbdb) z filtrem „Tylko zweryfikowane” i ręczną weryfikacją admina.' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.24',
+      title: 'Telemetria DMR/TETRA/P25, presety RTTY/PSK31 i poprawki SSTV/DIG',
+      items: [
+        { type: 'new', text: 'Na żywo Color Code / NAC, Time Slot (TS1–TS4) i dane sieci dla DMR, TETRA oraz P25 na pasku dekodera mowy.' },
+        { type: 'new', text: 'Predefiniowane częstotliwości USB dla trybów RTTY oraz PSK31 (pasma 160m–2m).' },
+        { type: 'fix', text: 'Naprawiono przycisk „Wyczyść” w galerii SSTV / NOAA APT / METEOR-M2 oraz izolację plików tymczasowych jt9/wsprd.' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.23',
+      title: 'Stabilizacja dekodera FT8 / FT4 / JT9 (DIG)',
+      items: [
+        { type: 'fix', text: 'Usunięto błąd „EOF on input file” w dekoderze jt9 dzięki dokładnym 15-sekundowym plikom WAV i osobnym nazwom dla każdego okna czasowego.' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.22',
+      title: 'Predefiniowane pasma WSPR',
+      items: [
+        { type: 'new', text: 'Dodano pasek szybkiego wyboru oficjalnych częstotliwości USB dla trybu WSPR (od 2200m do 23cm).' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.21',
+      title: 'Stabilność Raspberry Pi 4B oraz poprawka dekodera WSPR',
+      items: [
+        { type: 'fix', text: 'Rozwiązano przyczynę restartów procesu (SIGILL) na Raspberry Pi 4B poprzez bezpieczną konfigurację instrukcji ARM64.' },
+        { type: 'fix', text: 'Poprawiono generowanie plików WAV dla dekodera wsprd (eliminacja błędu rozszerzenia pliku).' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.20',
+      title: 'Niezawodne przejmowanie odbiornika RTL-SDR USB',
+      items: [
+        { type: 'fix', text: 'Automatyczne blokowanie konfliktujących usług (dump1090/rtl_tcp) w pakiecie instalacyjnym oraz dokładniejsza diagnostyka USB.' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.19',
+      title: 'Błyskawiczny Tryb Dekodera IPTV i skaner martwych kanałów',
+      items: [
+        { type: 'imp', text: 'Preload sąsiednich kanałów w Trybie Dekodera IPTV — błyskawiczne przełączanie bez długiego buforowania.' },
+        { type: 'new', text: 'Edytor listy kanałów IPTV dla administratora oraz automatyczny skaner usuwający niedziałające strumienie po 30 s.' },
+        { type: 'fix', text: 'Uczciwe EPG — brak wymyślonych opisów, gdy przewodnik programu nie jest dostępny.' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.18',
+      title: 'Tryb Dekodera IPTV, kafelek IPTV i watchdog DAB+',
+      items: [
+        { type: 'new', text: 'Pełnoekranowy Tryb Dekodera z EPG oraz kafelek IPTV dostępny bezpośrednio w zwykłym trybie (bez wpływu na innych użytkowników radia).' },
+        { type: 'fix', text: 'Automatyczna szerokość WFM/DAB w pasmach broadcastowych oraz zabezpieczenie przed zawieszaniem interfejsu na DAB+.' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.17',
+      title: 'Nowy ekran aktualizacji i automatyczne kodeki',
+      items: [
+        { type: 'imp', text: 'Minimalistyczny, przyciemniony ekran postępu aktualizacji widoczny u wszystkich zalogowanych użytkowników.' },
+        { type: 'imp', text: 'Automatyczna instalacja wymaganych dekoderów SDR podczas instalacji i aktualizacji pakietu.' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.16',
+      title: 'ACARS, AIS, NOAA APT, METEOR-M2, IPTV oraz Skaner Kanałów',
+      items: [
+        { type: 'new', text: 'Dekodery lotnicze ACARS (AM-MSK), morskie AIS (GMSK/FM) oraz satelity pogodowe NOAA APT i METEOR-M2.' },
+        { type: 'new', text: 'Inteligentny skaner list kanałów w pętli z wykrywaniem rzeczywistej transmisji ponad szum tła.' },
+        { type: 'new', text: 'Odtwarzacz IPTV z polskimi kanałami i możliwością dodawania źródeł M3U8 przez administratora.' },
+      ],
+    },
+  ];
+
+  function parseSemverParts(v) {
+    const clean = String(v || '').trim().replace(/^[vV]/, '');
+    const m = clean.match(/^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z]+)\.?(\d+))?/);
+    if (!m) return null;
+    return {
+      major: Number(m[1]),
+      minor: Number(m[2]),
+      patch: Number(m[3]),
+      preTag: m[4] ? m[4].toLowerCase() : '',
+      preNum: m[5] !== undefined ? Number(m[5]) : -1,
+    };
+  }
+
+  function compareSemver(a, b) {
+    const pa = parseSemverParts(a);
+    const pb = parseSemverParts(b);
+    if (!pa || !pb) return String(a || '').localeCompare(String(b || ''));
+    if (pa.major !== pb.major) return pa.major - pb.major;
+    if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+    if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+    // Stable release > prerelease
+    if (!pa.preTag && pb.preTag) return 1;
+    if (pa.preTag && !pb.preTag) return -1;
+    if (pa.preTag !== pb.preTag) return pa.preTag.localeCompare(pb.preTag);
+    return pa.preNum - pb.preNum;
+  }
+
+  function wnStorageKey(username) {
+    return `rs_wn_seen_v1:${String(username || '_anon').toLowerCase()}`;
+  }
+
+  function getLastSeenVersionForUser(user) {
+    const uname = user && user.username ? user.username : (state.user && state.user.username);
+    const fromServer = (user && user.last_seen_version) ? String(user.last_seen_version).trim().replace(/^[vV]/, '') : '';
+    let fromLocal = '';
+    try {
+      fromLocal = String(localStorage.getItem(wnStorageKey(uname)) || '').trim().replace(/^[vV]/, '');
+    } catch (_) { }
+    if (fromServer && fromLocal) {
+      return compareSemver(fromServer, fromLocal) >= 0 ? fromServer : fromLocal;
+    }
+    return fromServer || fromLocal || '';
+  }
+
+  function getEffectiveAppVersion() {
+    if (state.appVersion) return state.appVersion;
+    const first = RELEASE_CHANGELOG[0];
+    return first ? first.version : '0.3.0-beta.27';
+  }
+
+  function renderWhatsNewModal(lastSeenVersion) {
+    const curVer = getEffectiveAppVersion();
+    const listEl = $('wn-list');
+    if (!listEl) return;
+    if ($('wn-cur-ver')) $('wn-cur-ver').textContent = `v${curVer}`;
+    if ($('wn-foot-ver')) $('wn-foot-ver').textContent = `V${curVer}`;
+    syncCopyrightYearUi();
+
+    // Ensure current running version is always at the very top even if a future build wasn't added yet
+    const entries = RELEASE_CHANGELOG.slice();
+    if (!entries.some((e) => compareSemver(e.version, curVer) === 0)) {
+      entries.unshift({
+        version: curVer,
+        title: 'Najnowsza aktualizacja systemu RadioServer',
+        items: [{ type: 'imp', text: 'Zainstalowano najnowszą wersję oprogramowania RadioServer.' }],
+      });
+    }
+    // Sort strictly newest first
+    entries.sort((a, b) => compareSemver(b.version, a.version));
+
+    const unseenEntries = lastSeenVersion
+      ? entries.filter((e) => compareSemver(e.version, lastSeenVersion) > 0 && compareSemver(e.version, curVer) <= 0)
+      : [entries[0]];
+
+    const subEl = $('wn-subtitle');
+    if (subEl) {
+      if (lastSeenVersion && unseenEntries.length > 1) {
+        subEl.textContent = `Pojawiły się ${unseenEntries.length} nowe aktualizacje od v${lastSeenVersion} — wszystkie zmiany znajdziesz poniżej.`;
+      } else if (lastSeenVersion && unseenEntries.length === 1) {
+        subEl.textContent = `Zaktualizowano z v${lastSeenVersion} do v${curVer} — zobacz co się zmieniło.`;
+      } else {
+        subEl.textContent = `Zainstalowana wersja v${curVer} — poniżej historia najnowszych zmian.`;
+      }
+    }
+
+    const unseenSet = new Set(unseenEntries.map((e) => e.version));
+    const tagLabel = { new: 'Nowość', fix: 'Poprawka', imp: 'Zmiana' };
+
+    listEl.innerHTML = entries.map((rel, idx) => {
+      const isUnseen = unseenSet.has(rel.version);
+      const isCur = idx === 0 || compareSemver(rel.version, curVer) === 0;
+      const badgeHtml = isUnseen
+        ? `<span class="wn-rel-badge is-new">${isCur ? 'NOWA' : 'PRZEGAPIONA'}</span>`
+        : (isCur ? '<span class="wn-rel-badge is-cur">AKTUALNA</span>' : '');
+      const itemsHtml = (rel.items || []).map((it) => {
+        const cls = it.type === 'fix' ? 'is-fix' : (it.type === 'imp' ? 'is-imp' : 'is-new');
+        const lbl = tagLabel[it.type] || 'Zmiana';
+        return `<li class="wn-rel-item"><span class="wn-tag ${cls}">${lbl}</span><span>${escapeHtml(it.text)}</span></li>`;
+      }).join('');
+      return `
+        <article class="wn-release${isUnseen ? ' is-unseen' : ''}">
+          <div class="wn-rel-head">
+            <div class="wn-rel-head-left">
+              <span class="wn-rel-ver tnum">v${escapeHtml(rel.version)}</span>
+              ${badgeHtml}
+            </div>
+            <span class="wn-rel-title">${escapeHtml(rel.title || '')}</span>
+          </div>
+          <ul class="wn-rel-items">${itemsHtml}</ul>
+        </article>`;
+    }).join('');
+
+    if ($('wn-scroll')) $('wn-scroll').scrollTop = 0;
+  }
+
+  function openWhatsNewModal(lastSeenOverride) {
+    const modal = $('whats-new-modal');
+    if (!modal) return;
+    const seen = lastSeenOverride !== undefined ? lastSeenOverride : getLastSeenVersionForUser(state.user);
+    renderWhatsNewModal(seen);
+    modal.classList.remove('hidden');
+  }
+
+  function markWhatsNewSeen() {
+    const curVer = getEffectiveAppVersion();
+    const uname = state.user && state.user.username;
+    try {
+      localStorage.setItem(wnStorageKey(uname), curVer);
+    } catch (_) { }
+    if (state.user) {
+      state.user.last_seen_version = curVer;
+    }
+    if (uname) {
+      apiFetch('/api/user/whats-new-seen', {
+        method: 'POST',
+        body: JSON.stringify({ version: curVer }),
+      }).catch(() => { });
+    }
+  }
+
+  function closeWhatsNewModal() {
+    const modal = $('whats-new-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      modal.classList.add('hidden');
+      markWhatsNewSeen();
+    }
+  }
+
+  function maybeShowWhatsNew(user) {
+    if (!user) return;
+    // Never interrupt active full-screen system update overlay
+    if ($('sys-update-modal') && !$('sys-update-modal').classList.contains('hidden')) return;
+    const curVer = getEffectiveAppVersion();
+    const lastSeen = getLastSeenVersionForUser(user);
+    if (!lastSeen || compareSemver(curVer, lastSeen) > 0) {
+      openWhatsNewModal(lastSeen);
+    }
+  }
+
+  if ($('btn-wn-ok')) $('btn-wn-ok').onclick = closeWhatsNewModal;
+  if ($('btn-wn-close')) $('btn-wn-close').onclick = closeWhatsNewModal;
+  if ($('whats-new-modal')) {
+    $('whats-new-modal').addEventListener('click', (e) => {
+      if (e.target === $('whats-new-modal')) closeWhatsNewModal();
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('whats-new-modal') && !$('whats-new-modal').classList.contains('hidden')) {
+      closeWhatsNewModal();
+    }
+  });
+  if ($('btn-upd-whats-new')) $('btn-upd-whats-new').onclick = () => openWhatsNewModal(getLastSeenVersionForUser(state.user));
+  if ($('set-sidebar-ver')) {
+    $('set-sidebar-ver').onclick = () => openWhatsNewModal(getLastSeenVersionForUser(state.user));
+    $('set-sidebar-ver').onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openWhatsNewModal(getLastSeenVersionForUser(state.user));
+      }
+    };
+  }
 
   renderFreqDigits();
   checkSession();

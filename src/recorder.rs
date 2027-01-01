@@ -19,6 +19,7 @@ use mp3lame_encoder::{Bitrate, Builder as LameBuilder, Encoder as LameEncoder, F
 use parking_lot::RwLock;
 use rustfft::num_complex::Complex32;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::num::NonZeroU32;
@@ -58,6 +59,15 @@ pub struct RecordingSchedule {
     pub mode: DemodMode,
     /// Continuous recording for FM radio (`WFM`), VOX/carrier-squelch for all other modes
     pub continuous_fm: bool,
+    /// When true (default), dynamically tracks the channel's RF noise floor and triggers
+    /// on SNR jumps (`snr_threshold_db` above floor) so weak signals visible on waterfall
+    /// are ALWAYS captured without false-triggering on elevated band noise!
+    #[serde(default = "default_auto_squelch")]
+    pub auto_squelch: bool,
+    /// Trigger SNR above adaptive noise floor (dB) when `auto_squelch` is true (default 4.5 dB).
+    #[serde(default = "default_snr_threshold_db")]
+    pub snr_threshold_db: f32,
+    /// Manual absolute carrier threshold (dBFS) used when `auto_squelch` is false.
     #[serde(default = "default_squelch")]
     pub squelch_db: f32,
     pub start_ts: u64, // Unix epoch seconds
@@ -65,8 +75,16 @@ pub struct RecordingSchedule {
     pub created_at: u64,
 }
 
+fn default_auto_squelch() -> bool {
+    true
+}
+
+fn default_snr_threshold_db() -> f32 {
+    4.5
+}
+
 fn default_squelch() -> f32 {
-    -68.0
+    -88.0
 }
 
 /// A single recorded transmission burst (or continuous FM stream) inside a unified `RecordingEntry`.
@@ -204,6 +222,8 @@ impl RecorderManager {
         start_ts: u64,
         end_ts: u64,
         squelch_db: Option<f32>,
+        auto_squelch: Option<bool>,
+        snr_threshold_db: Option<f32>,
     ) -> Result<RecordingSchedule> {
         let now = now_secs();
         let clean_name = channel_name.trim().to_string();
@@ -262,7 +282,9 @@ impl RecorderManager {
             freq_hz,
             mode,
             continuous_fm: want_continuous,
-            squelch_db: squelch_db.unwrap_or(-68.0).clamp(-115.0, -10.0),
+            auto_squelch: auto_squelch.unwrap_or(true),
+            snr_threshold_db: snr_threshold_db.unwrap_or(4.5).clamp(2.0, 24.0),
+            squelch_db: squelch_db.unwrap_or(-88.0).clamp(-115.0, -10.0),
             start_ts,
             end_ts,
             created_at: now,
@@ -575,12 +597,14 @@ struct ActiveRecSession {
     bytes_written: u64,
     last_signal_ts: tokio::time::Instant,
     last_flush_ts: tokio::time::Instant,
+    /// Locked adaptive RF noise floor (dBFS) measured before this transmission started
+    noise_floor_db: f32,
     ddc: DigitalDownConverter,
     demod: Demodulator,
 }
 
 impl ActiveRecSession {
-    fn open(sched: RecordingSchedule) -> Result<Self> {
+    fn open(sched: RecordingSchedule, noise_floor_db: f32) -> Result<Self> {
         let now = now_secs();
         let clip_id = format!("clip_{}", now_millis());
         let file_rel = format!("{}.mp3", clip_id);
@@ -607,6 +631,7 @@ impl ActiveRecSession {
             bytes_written: 0,
             last_signal_ts: tokio::time::Instant::now(),
             last_flush_ts: tokio::time::Instant::now(),
+            noise_floor_db,
             ddc: DigitalDownConverter::new(ddc_rate, spec.default_low_cut, spec.default_high_cut),
             demod: Demodulator::new(),
         })
@@ -635,8 +660,8 @@ impl ActiveRecSession {
 
     fn finalize(mut self, mgr: &RecorderManager) {
         let duration_secs = self.samples_written as f64 / REC_SAMPLE_RATE as f64;
-        if duration_secs < 0.8 {
-            // Discard ultra-short squelch blips (< 0.8 s)
+        if duration_secs < 0.4 {
+            // Discard ultra-short squelch glitches (< 0.4 s) while preserving brief tactical PTT calls
             drop(self.file);
             let _ = fs::remove_file(Path::new(RECORDINGS_DIR).join(&self.file_rel));
             return;
@@ -676,6 +701,87 @@ impl ActiveRecSession {
     }
 }
 
+/// Per-channel adaptive RF noise floor tracker & sudden-carrier detector.
+/// Tracks each armed channel's true noise floor asymmetrically (fast downward, slow upward
+/// only when quiet) so sudden transmissions visible on the waterfall trigger immediately
+/// even at -85..-95 dBFS, while high-gain static noise never locks the recorder open!
+struct AdaptiveChannelProbe {
+    ddc: DigitalDownConverter,
+    noise_floor_db: f32,
+    prev_db: f32,
+    initialized: bool,
+    warmup_blocks: u8,
+}
+
+impl AdaptiveChannelProbe {
+    fn new(mode: DemodMode) -> Self {
+        let spec = mode.spec();
+        Self {
+            ddc: DigitalDownConverter::new(
+                DEMOD_OUT_RATE as u32,
+                spec.default_low_cut,
+                spec.default_high_cut,
+            ),
+            noise_floor_db: -95.0,
+            prev_db: -95.0,
+            initialized: false,
+            warmup_blocks: 0,
+        }
+    }
+
+    /// Feed measured channel power (`db` in dBFS) and return `(triggered, noise_floor_db)`.
+    fn eval_power(&mut self, db: f32, auto_squelch: bool, snr_threshold_db: f32, manual_sq_db: f32) -> (bool, f32) {
+        if !self.initialized {
+            self.noise_floor_db = db;
+            self.prev_db = db;
+            self.initialized = true;
+            self.warmup_blocks = 1;
+            return (false, self.noise_floor_db);
+        }
+
+        let jump_db = db - self.prev_db;
+        self.prev_db = db;
+
+        if !auto_squelch {
+            // Manual absolute dBFS threshold mode
+            if db < self.noise_floor_db {
+                self.noise_floor_db += 0.25 * (db - self.noise_floor_db);
+            }
+            return (db >= manual_sq_db, self.noise_floor_db);
+        }
+
+        let snr = db - self.noise_floor_db;
+
+        // Warmup first 4 blocks (~130 ms) to settle noise floor, EXCEPT if a strong sudden carrier jumps in!
+        if self.warmup_blocks < 4 {
+            self.warmup_blocks += 1;
+            if db < self.noise_floor_db {
+                self.noise_floor_db += 0.45 * (db - self.noise_floor_db);
+            } else if snr < snr_threshold_db {
+                self.noise_floor_db += 0.15 * (db - self.noise_floor_db);
+            }
+            if jump_db >= (snr_threshold_db + 1.5).max(5.5) && snr >= snr_threshold_db {
+                return (true, self.noise_floor_db);
+            }
+            return (false, self.noise_floor_db);
+        }
+
+        // Trigger immediately on steady SNR above floor OR sudden waterfall carrier jump
+        let triggered = snr >= snr_threshold_db
+            || (jump_db >= 4.0 && snr >= (snr_threshold_db - 1.0).max(2.5));
+
+        if !triggered {
+            // Asymmetric noise-floor adaptation: fast down, gentle up only while clearly idle
+            if db < self.noise_floor_db {
+                self.noise_floor_db += 0.25 * (db - self.noise_floor_db);
+            } else if snr < snr_threshold_db * 0.7 {
+                self.noise_floor_db += 0.025 * (db - self.noise_floor_db);
+            }
+        }
+        (triggered, self.noise_floor_db)
+    }
+}
+
 /// Background multi-channel scheduled recorder task.
 /// Monitors armed schedules in the live IQ stream:
 /// - First channel to break squelch locks recording until transmission finishes (never interrupted by channels 2/3!).
@@ -692,7 +798,7 @@ pub async fn run_background_recorder(
     let mut active: Option<ActiveRecSession> = None;
     let mut last_purge = tokio::time::Instant::now();
     let mut bb_buf: Vec<Complex32> = Vec::with_capacity(8192);
-    let mut probe_ddc = DigitalDownConverter::new(DEMOD_OUT_RATE as u32, -6_250.0, 6_250.0);
+    let mut probes: HashMap<String, AdaptiveChannelProbe> = HashMap::new();
 
     loop {
         if last_purge.elapsed() >= Duration::from_secs(300) {
@@ -772,14 +878,36 @@ pub async fn run_background_recorder(
                     &mut bb_buf,
                 );
                 let spec = rec.schedule.mode.spec();
+                let cur_db = if !bb_buf.is_empty() {
+                    let pwr: f32 = bb_buf.iter().map(|c| c.norm_sqr()).sum::<f32>()
+                        / bb_buf.len() as f32;
+                    10.0 * (pwr + 1e-12).log10()
+                } else {
+                    -120.0
+                };
+                // Hold threshold has 2 dB hysteresis below trigger so weak/fading speech stays open cleanly
+                let hold_thresh_db = if rec.schedule.continuous_fm {
+                    -120.0
+                } else if rec.schedule.auto_squelch {
+                    (rec.noise_floor_db + (rec.schedule.snr_threshold_db - 2.0).max(2.0))
+                        .clamp(-115.0, -15.0)
+                } else {
+                    (rec.schedule.squelch_db - 2.5).clamp(-115.0, -15.0)
+                };
+                // Slowly track downward if true noise floor drops during idle tail
+                if cur_db < rec.noise_floor_db {
+                    rec.noise_floor_db += 0.15 * (cur_db - rec.noise_floor_db);
+                }
+
                 let mut params = ChannelParams::default();
                 params.mode = rec.schedule.mode;
                 params.low_cut_hz = spec.default_low_cut;
                 params.high_cut_hz = spec.default_high_cut;
+                // Give demodulator 4 dB extra margin below hold threshold so audio is NEVER prematurely muted!
                 params.squelch_db = if rec.schedule.continuous_fm {
                     -120.0
                 } else {
-                    rec.schedule.squelch_db
+                    (hold_thresh_db - 4.0).clamp(-118.0, -15.0)
                 };
                 params.volume = 1.0;
                 // Crystal-clear loud levels: FM enhancer for WFM, clean +6 dB voice boost + compressor for NFM/AM/SSB
@@ -790,22 +918,30 @@ pub async fn run_background_recorder(
                 params.fm_dehiss = rec.schedule.continuous_fm;
 
                 let res = rec.demod.demodulate(&bb_buf, &params);
+                let carrier_present = rec.schedule.continuous_fm || cur_db >= hold_thresh_db;
 
-                if rec.schedule.continuous_fm || res.squelch_open {
+                if carrier_present {
                     rec.last_signal_ts = tokio::time::Instant::now();
                     rec.write_audio_pcm(&res.audio_pcm);
                     active = Some(rec);
-                } else if rec.last_signal_ts.elapsed() < Duration::from_millis(1600) {
-                    // Brief carrier hang time so brief fades don't fragment a single conversation
+                } else if rec.last_signal_ts.elapsed() < Duration::from_millis(2000) {
+                    // 2.0 s carrier hang time so brief fades & pauses between words never chop clips
                     rec.write_audio_pcm(&res.audio_pcm);
                     active = Some(rec);
                 } else {
+                    // Seed probe noise floor with the latest quiet floor before closing
+                    if let Some(p) = probes.get_mut(&rec.schedule.id) {
+                        p.noise_floor_db = rec.noise_floor_db;
+                    }
                     rec.finalize(&mgr);
                     *mgr.active_channel.write() = None;
                 }
             }
             continue;
         }
+
+        // Prune stale probes for removed/expired schedules
+        probes.retain(|id, _| armed.iter().any(|s| &s.id == id));
 
         // No active recording yet — monitor armed schedules inside current RF passband!
         for sched in armed {
@@ -817,7 +953,7 @@ pub async fn run_background_recorder(
                 continue;
             }
             if sched.continuous_fm {
-                match ActiveRecSession::open(sched.clone()) {
+                match ActiveRecSession::open(sched.clone(), -120.0) {
                     Ok(rec) => {
                         *mgr.active_channel.write() = Some(sched.channel_name.clone());
                         active = Some(rec);
@@ -826,9 +962,12 @@ pub async fn run_background_recorder(
                     Err(e) => warn!("Failed to start FM MP3 recording: {}", e),
                 }
             } else {
-                // Quick carrier power check via DDC
+                // Dedicated per-channel DDC + adaptive SNR squelch probe
+                let probe = probes
+                    .entry(sched.id.clone())
+                    .or_insert_with(|| AdaptiveChannelProbe::new(sched.mode));
                 bb_buf.clear();
-                probe_ddc.process_block(
+                probe.ddc.process_block(
                     &block.samples,
                     block.sample_rate,
                     offset as f64,
@@ -838,8 +977,14 @@ pub async fn run_background_recorder(
                     let pwr: f32 = bb_buf.iter().map(|c| c.norm_sqr()).sum::<f32>()
                         / bb_buf.len() as f32;
                     let db = 10.0 * (pwr + 1e-12).log10();
-                    if db >= sched.squelch_db {
-                        match ActiveRecSession::open(sched.clone()) {
+                    let (triggered, floor_db) = probe.eval_power(
+                        db,
+                        sched.auto_squelch,
+                        sched.snr_threshold_db,
+                        sched.squelch_db,
+                    );
+                    if triggered {
+                        match ActiveRecSession::open(sched.clone(), floor_db) {
                             Ok(rec) => {
                                 *mgr.active_channel.write() = Some(sched.channel_name.clone());
                                 active = Some(rec);
@@ -954,5 +1099,27 @@ mod tests {
         assert_eq!(sliced[0], 0xFF);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_adaptive_recorder_squelch_catches_weak_waterfall_signals_and_ignores_high_noise() {
+        // Case 1: Quiet band at -92 dBFS -> sudden weak signal at -85 dBFS (+7 dB SNR, well below old -68 dBFS!)
+        let mut p1 = AdaptiveChannelProbe::new(DemodMode::Fm);
+        for _ in 0..10 {
+            let (trig, _) = p1.eval_power(-92.0, true, 4.5, -88.0);
+            assert!(!trig, "Steady -92 dBFS noise floor must not trigger");
+        }
+        let (trig_weak, floor1) = p1.eval_power(-85.0, true, 4.5, -88.0);
+        assert!(trig_weak, "Weak +7 dB signal at -85 dBFS must trigger immediately!");
+        assert!((floor1 - (-92.0)).abs() < 1.0);
+
+        // Case 2: Noisy high-gain band at -60 dBFS -> must NOT false-trigger on static, triggers cleanly at -53 dBFS
+        let mut p2 = AdaptiveChannelProbe::new(DemodMode::Fm);
+        for _ in 0..10 {
+            let (trig, _) = p2.eval_power(-60.0, true, 4.5, -88.0);
+            assert!(!trig, "Elevated -60 dBFS static noise floor must not false-trigger");
+        }
+        let (trig_hi, _) = p2.eval_power(-53.0, true, 4.5, -88.0);
+        assert!(trig_hi, "Signal +7 dB above elevated -60 dBFS floor must trigger!");
     }
 }
