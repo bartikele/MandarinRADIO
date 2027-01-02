@@ -9,8 +9,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="RadioServer" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="icon" type="image/png" href="/logo.png" />
-  <link rel="apple-touch-icon" href="/logo.png" />
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="alternate icon" type="image/png" href="/icon.png" />
+  <link rel="apple-touch-icon" href="/icon.png" />
   <title>RadioServer</title>
   <link rel="preload" href="/style.css" as="style" />
   <link rel="preload" href="/app.js" as="script" />
@@ -197,7 +198,7 @@
             <circle class="unifi-arc-spin" cx="60" cy="60" r="54" stroke="url(#unifiMandarinGrad)" />
           </svg>
           <div class="unifi-medallion">
-            <img src="/logo.png" alt="RadioServer" class="splash-logo" decoding="async" fetchpriority="high" />
+            <img src="/logo.svg" onerror="this.onerror=null;this.src='/logo.png'" alt="RadioServer" class="splash-logo" decoding="async" fetchpriority="high" />
           </div>
         </div>
         <div class="splash-brand">
@@ -242,7 +243,7 @@
       <section id="oobe-card" class="oobe-card" aria-hidden="true">
         <div class="oobe-head">
           <div class="oobe-brand-row">
-            <img src="/logo.png" alt="RadioServer" class="oobe-mini-logo" />
+            <img src="/logo.svg" onerror="this.onerror=null;this.src='/logo.png'" alt="RadioServer" class="oobe-mini-logo" />
             <span class="oobe-head-title">Konfiguracja RadioServer</span>
           </div>
           <div class="oobe-stepper" aria-label="Etapy konfiguracji">
@@ -406,7 +407,7 @@
             <circle class="unifi-arc-spin" cx="60" cy="60" r="54" stroke="url(#unifiMandarinGrad)" />
           </svg>
           <div class="unifi-medallion">
-            <img src="/logo.png" alt="RadioServer" class="splash-logo" />
+            <img src="/logo.svg" onerror="this.onerror=null;this.src='/logo.png'" alt="RadioServer" class="splash-logo" />
           </div>
         </div>
         <h2 class="prov-title">Konfigurowanie serwera</h2>
@@ -448,8 +449,8 @@
     <!-- Bottom Darker Console Footer Bar (Left-aligned with Mandarin logo & dynamic © year) -->
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
-        <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.29 - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
+        <img src="/logo.svg" onerror="this.onerror=null;this.src='/logo.png'" alt="Mandarin" class="rs-footer-logo" decoding="async" />
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.30 - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
       </div>
     </footer>
   </div>
@@ -483,7 +484,7 @@
     <header class="topbar">
       <div class="topbar-row">
         <div class="brand">
-          <img src="/logo.png" alt="RadioServer" class="brand-logo" />
+          <img src="/logo.svg" onerror="this.onerror=null;this.src='/logo.png'" alt="RadioServer" class="brand-logo" />
           <span class="brand-name">RadioServer</span>
         </div>
 
@@ -1051,8 +1052,11 @@
                           <input id="iptv-adm-url" type="url" placeholder="https://.../index.m3u8 lub https://.../lista.m3u" required />
                         </div>
                         <div class="form-row">
-                          <label>Logo URL (opcjonalnie)</label>
-                          <input id="iptv-adm-logo" type="url" placeholder="https://.../logo.png" />
+                          <label>Logo URL lub plik (opcjonalnie)</label>
+                          <div class="inline-field">
+                            <input id="iptv-adm-logo" type="text" placeholder="https://.../logo.png lub plik" style="flex:1" />
+                            <label class="btn btn-sm" style="cursor:pointer" title="Wgraj i zoptymalizuj logo"><svg class="ico"><use href="#i-image"/></svg> Plik<input id="iptv-adm-logo-file" type="file" accept="image/*" style="display:none" /></label>
+                          </div>
                         </div>
                         <div class="form-row" style="justify-content:flex-end">
                           <label>&nbsp;</label>
@@ -1483,8 +1487,8 @@
               <label class="chk map-chk" title="Pokaż etykiety znaków w stylu aprs.fi"><input id="ctl-map-labels" type="checkbox" checked /> Etykiety</label>
               <label class="chk map-chk" title="Pokaż tylko stacje zweryfikowane (baza RadioID/HamDB/adsbdb, CRC lub Admin)"><input id="ctl-map-verified-only" type="checkbox" /> Tylko zweryfikowane</label>
               <select id="map-tile-style" class="compact-sel" title="Styl podkładu mapy">
-                <option value="osm" selected>APRS.fi (OSM)</option>
-                <option value="dark">Ciemna RF</option>
+                <option value="dark" selected>Ciemna (Dark Mode)</option>
+                <option value="osm">APRS.fi (OSM)</option>
                 <option value="topo">Topograficzna</option>
               </select>
               <button id="btn-map-tune-aprs" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-radio"/></svg> 2m APRS</button>
@@ -1515,12 +1519,12 @@
               <label>Nazwa QTH</label>
               <input id="qth-name-input" type="text" placeholder="np. Poznań — Antena X300" />
             </div>
-            <div class="inline-field">
-              <div class="form-row" style="flex:1">
+            <div class="qth-coords-row">
+              <div class="form-row">
                 <label>Szerokość (Lat)</label>
                 <input id="qth-lat-input" type="number" step="0.0001" placeholder="52.4064" />
               </div>
-              <div class="form-row" style="flex:1">
+              <div class="form-row">
                 <label>Długość (Lon)</label>
                 <input id="qth-lon-input" type="number" step="0.0001" placeholder="16.9252" />
               </div>
@@ -1558,9 +1562,19 @@
 
     <!-- VIEW 4: UNIFI DARK MODE ROLE-SEPARATED SETTINGS (Right-hand Icon Menu!) -->
     <main id="view-settings" class="main-stage hidden">
-      <!-- Mobile section selector -->
+      <!-- Mobile section selector (custom OLED dropdown with PC SVG icons) -->
       <div class="mobile-only unifi-set-mob-wrap">
-        <select id="unifi-set-mob-select" class="oobe-select" aria-label="Sekcja ustawień"></select>
+        <div id="unifi-set-mob-dd" class="unifi-mob-dd">
+          <button id="btn-unifi-mob-dd" type="button" class="unifi-mob-dd-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Wybierz sekcję ustawień">
+            <span class="unifi-mob-dd-cur">
+              <svg id="unifi-mob-dd-ico" class="ico"><use href="#i-star"/></svg>
+              <span id="unifi-mob-dd-label">Moje grupy i kanały</span>
+            </span>
+            <span id="unifi-mob-dd-badge" class="fb-nav-badge tnum hidden">0</span>
+            <svg class="ico unifi-mob-dd-chev"><use href="#i-chev-d"/></svg>
+          </button>
+          <div id="unifi-set-mob-menu" class="unifi-mob-dd-menu hidden" role="listbox" aria-label="Sekcje ustawień"></div>
+        </div>
       </div>
 
       <div class="unifi-settings-layout">
@@ -1684,7 +1698,8 @@
                 <div class="inline-field" style="flex-wrap:wrap">
                   <input id="pre-dab-sub-name" type="text" placeholder="Nazwa stacji DAB+" style="flex:1;min-width:140px" />
                   <input id="pre-dab-sub-sid" type="text" placeholder="SID np. 0x3211" style="width:110px" />
-                  <input id="pre-dab-sub-logo" type="text" placeholder="Logo URL (opcjonalnie)" style="flex:1;min-width:140px" />
+                  <input id="pre-dab-sub-logo" type="text" placeholder="Logo URL lub plik (opcjonalnie)" style="flex:1;min-width:140px" />
+                  <label class="btn btn-sm" style="cursor:pointer" title="Wgraj i zoptymalizuj logo stacji DAB+"><svg class="ico"><use href="#i-image"/></svg> Plik<input id="pre-dab-sub-logo-file" type="file" accept="image/*" style="display:none" /></label>
                   <button id="btn-pre-add-dab-sub" type="button" class="btn btn-sm btn-primary"><svg class="ico"><use href="#i-plus"/></svg> Dodaj stację</button>
                 </div>
                 <div id="pre-dab-subs-list" class="drv-table" style="margin-top:8px"></div>
@@ -1919,8 +1934,11 @@
                     <input id="adm-iptv-f-url" type="url" placeholder="https://.../index.m3u8" required />
                   </div>
                   <div class="form-row">
-                    <label>Logo URL (opcjonalnie)</label>
-                    <input id="adm-iptv-f-logo" type="url" placeholder="https://.../logo.png" />
+                    <label>Logo URL lub plik (opcjonalnie)</label>
+                    <div class="inline-field">
+                      <input id="adm-iptv-f-logo" type="text" placeholder="https://.../logo.png lub plik" style="flex:1" />
+                      <label class="btn btn-sm" style="cursor:pointer" title="Wgraj i zoptymalizuj logo"><svg class="ico"><use href="#i-image"/></svg> Plik<input id="adm-iptv-f-logo-file" type="file" accept="image/*" style="display:none" /></label>
+                    </div>
                   </div>
                   <div class="form-row">
                     <label>EPG tvg-id (opcjonalnie)</label>
@@ -2211,7 +2229,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.29</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.30</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -2490,8 +2508,13 @@
                     <option value="auto:4.5" selected>Auto SNR — zalecany (+4.5 dB ponad szum tła)</option>
                     <option value="auto:7.0">Auto SNR — standardowy (+7 dB ponad szum)</option>
                     <option value="auto:10.0">Auto SNR — tylko silne sygnały (+10 dB)</option>
+                    <option value="beta_autocut">Smart Auto-Cut [BETA] — nagrywa ciągiem, wycina szum i skleja mowę</option>
                     <option value="manual">Ręczny próg (dBFS)</option>
                   </select>
+                  <div id="rec-autocut-note" class="rec-autocut-note hidden">
+                    <span class="rec-beta-tag">BETA</span>
+                    <span>Słucha kanału ciągiem z otwartym squelchem, sam uczy się tła szumu i zostawia w nagraniu wyłącznie momenty z transmisją (płynnie sklejone).</span>
+                  </div>
                 </div>
                 <div id="rec-sq-snr-mob-row" class="form-row mob-only-sq-row has-mob-sq-stepper" data-sq-for="rec-sq-snr">
                   <label>Czułość Auto SNR: <strong id="rec-sq-snr-val" class="tnum">+4.5 dB</strong></label>
@@ -2695,7 +2718,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum" role="button" tabindex="0" title="Kliknij, aby zobaczyć historię zmian (Co nowego)">v0.3.0-beta.29</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum" role="button" tabindex="0" title="Kliknij, aby zobaczyć historię zmian (Co nowego)">v0.3.0-beta.30</div>
           </div>
         </aside>
       </div>
@@ -2729,8 +2752,13 @@
                 <option value="auto:4.5" selected>Auto SNR — zalecany (+4.5 dB ponad szum tła)</option>
                 <option value="auto:7.0">Auto SNR — standardowy (+7 dB ponad szum)</option>
                 <option value="auto:10.0">Auto SNR — tylko silne sygnały (+10 dB)</option>
+                <option value="beta_autocut">Smart Auto-Cut [BETA] — nagrywa ciągiem, wycina szum i skleja mowę</option>
                 <option value="manual">Ręczny próg (dBFS)</option>
               </select>
+              <div id="qrec-autocut-note" class="rec-autocut-note hidden">
+                <span class="rec-beta-tag">BETA</span>
+                <span>Słucha kanału ciągiem z otwartym squelchem, sam uczy się tła szumu i zostawia w nagraniu wyłącznie momenty z transmisją (płynnie sklejone).</span>
+              </div>
             </div>
             <div id="qrec-sq-snr-mob-row" class="form-row mob-only-sq-row has-mob-sq-stepper" style="grid-column:1 / -1" data-sq-for="qrec-sq-snr">
               <label>Czułość Auto SNR: <strong id="qrec-sq-snr-val" class="tnum">+4.5 dB</strong></label>
@@ -3187,7 +3215,7 @@
       <div class="dec-osd-top" id="dec-osd-top">
         <div class="dec-osd-top-left">
           <div class="dec-osd-brand">
-            <img src="/logo.png" alt="" class="dec-osd-brand-logo" />
+            <img src="/logo.svg" onerror="this.onerror=null;this.src='/logo.png'" alt="" class="dec-osd-brand-logo" />
             <span><strong>Mandarin</strong> TV</span>
             <span id="dec-osd-res-badge" class="dec-res-badge hidden">HD</span>
           </div>
@@ -3275,11 +3303,11 @@
       <div class="wn-dialog">
         <div class="wn-head">
           <div class="wn-head-left">
-            <img src="/logo.png" alt="Mandarin" class="wn-head-logo" decoding="async" />
+            <img src="/logo.svg" onerror="this.onerror=null;this.src='/logo.png'" alt="Mandarin" class="wn-head-logo" decoding="async" />
             <div class="wn-head-titles">
               <div class="wn-title-row">
                 <h2 id="wn-title">Co nowego</h2>
-                <span id="wn-cur-ver" class="wn-ver-pill tnum">v0.3.0-beta.29</span>
+                <span id="wn-cur-ver" class="wn-ver-pill tnum">v0.3.0-beta.30</span>
               </div>
               <p id="wn-subtitle" class="wn-subtitle">Historia zmian systemu RadioServer.</p>
             </div>
@@ -3296,7 +3324,7 @@
 
         <div class="wn-foot">
           <div class="wn-foot-meta">
-            <span>RadioServer <strong id="wn-foot-ver" class="tnum">V0.3.0-beta.29</strong> &bull; Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
+            <span>RadioServer <strong id="wn-foot-ver" class="tnum">V0.3.0-beta.30</strong> &bull; Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
           </div>
           <button id="btn-wn-ok" type="button" class="rs-login-btn wn-ok-btn"><span class="rs-login-btn-label">OK</span></button>
         </div>
@@ -3325,8 +3353,8 @@
 
       <footer class="rs-footer-bar sys-upd-footer">
         <div class="rs-footer-brand">
-          <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.29 - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
+          <img src="/logo.svg" onerror="this.onerror=null;this.src='/logo.png'" alt="Mandarin" class="rs-footer-logo" decoding="async" />
+          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.30 - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
         </div>
       </footer>
     </div>

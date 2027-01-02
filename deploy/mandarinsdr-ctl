@@ -66,7 +66,7 @@ get_lan_ip() {
     hostname -I 2>/dev/null | awk '{print $1}' || echo "127.0.0.1"
 }
 
-SDR_DECODER_PKGS=(rtl-433 multimon-ng codec2 direwolf wsjtx fldigi dump1090-mutability welle.io ffmpeg sox qsstv)
+SDR_DECODER_PKGS=(rtl-433 multimon-ng codec2 direwolf wsjtx fldigi dump1090-mutability welle.io ffmpeg sox qsstv libjxl-tools webp)
 
 disable_conflicting_sdr_daemons() {
     # Prevent background SDR packages (especially dump1090-mutability!) from hijacking RTL-SDR USB interface 0
@@ -264,28 +264,145 @@ case "$CMD" in
         shift || true
         export DEBIAN_FRONTEND=noninteractive
         dpkg --configure -a || true
-        ALLOWED_PKGS=(rtl-433 multimon-ng codec2 direwolf wsjtx fldigi dump1090-mutability welle.io ffmpeg sox qsstv)
-        REQ_PKGS=()
+        ALLOWED_APT=(rtl-433 multimon-ng codec2 freedv direwolf wsjtx fldigi dump1090-mutability welle.io ffmpeg sox qsstv libjxl-tools webp dream nrsc5)
+        ALLOWED_TOOLS=(freedv_rx rade_rx m17-demod tetra-rx dsd-fme dream nrsc5 jt9 wsprd dump1090)
+
+        ensure_build_deps() {
+            apt-get install -y --no-install-recommends \
+                git cmake build-essential pkg-config autoconf automake libtool \
+                libsndfile1-dev libfftw3-dev libcodec2-dev libboost-dev libitpp-dev \
+                libao-dev libpulse-dev libncurses-dev librtl-sdr-dev libusb-1.0-0-dev \
+                python3 python3-pip python3-numpy 2>/dev/null || true
+        }
+
+        install_named_tool() {
+            local t="$1"
+            local bdir="/tmp/mandarinsdr_build_${t}_$$"
+            case "$t" in
+                dump1090)
+                    apt-get install -y --no-install-recommends dump1090-mutability || apt-get install -y --no-install-recommends readsb || true
+                    if command -v dump1090-mutability >/dev/null 2>&1 && ! command -v dump1090 >/dev/null 2>&1; then
+                        ln -sf "$(command -v dump1090-mutability)" /usr/local/bin/dump1090
+                    fi
+                    ;;
+                jt9|wsprd)
+                    apt-get install -y --no-install-recommends wsjtx || true
+                    ;;
+                freedv_rx)
+                    apt-get install -y --no-install-recommends codec2 freedv || true
+                    if ! command -v freedv_rx >/dev/null 2>&1; then
+                        ensure_build_deps
+                        rm -rf "$bdir" && git clone --depth=1 https://github.com/drowe67/codec2.git "$bdir" \
+                            && cmake -S "$bdir" -B "$bdir/build" -DUNITTEST=OFF \
+                            && cmake --build "$bdir/build" --target freedv_rx -j"$(nproc)" \
+                            && install -m 0755 "$bdir/build/src/freedv_rx" /usr/local/bin/freedv_rx || true
+                        rm -rf "$bdir"
+                    fi
+                    ;;
+                m17-demod)
+                    if ! command -v m17-demod >/dev/null 2>&1; then
+                        ensure_build_deps
+                        rm -rf "$bdir" && git clone --depth=1 https://github.com/mobilinkd/m17-cxx-demod.git "$bdir" \
+                            && cmake -S "$bdir" -B "$bdir/build" \
+                            && cmake --build "$bdir/build" --target m17-demod -j"$(nproc)" \
+                            && install -m 0755 "$bdir/build/apps/m17-demod" /usr/local/bin/m17-demod || true
+                        rm -rf "$bdir"
+                    fi
+                    ;;
+                dsd-fme)
+                    apt-get install -y --no-install-recommends dsd-fme 2>/dev/null || true
+                    if ! command -v dsd-fme >/dev/null 2>&1; then
+                        ensure_build_deps
+                        if ! ldconfig -p 2>/dev/null | grep -q libmbe; then
+                            rm -rf "${bdir}_mbe" && git clone --depth=1 https://github.com/lwvmobile/mbelib.git "${bdir}_mbe" \
+                                && cmake -S "${bdir}_mbe" -B "${bdir}_mbe/build" \
+                                && cmake --build "${bdir}_mbe/build" -j"$(nproc)" \
+                                && cmake --install "${bdir}_mbe/build" && ldconfig || true
+                            rm -rf "${bdir}_mbe"
+                        fi
+                        rm -rf "$bdir" && git clone --depth=1 https://github.com/lwvmobile/dsd-fme.git "$bdir" \
+                            && cmake -S "$bdir" -B "$bdir/build" \
+                            && cmake --build "$bdir/build" -j"$(nproc)" \
+                            && cmake --install "$bdir/build" && ldconfig || true
+                        rm -rf "$bdir"
+                    fi
+                    ;;
+                nrsc5)
+                    apt-get install -y --no-install-recommends nrsc5 2>/dev/null || true
+                    if ! command -v nrsc5 >/dev/null 2>&1; then
+                        ensure_build_deps
+                        rm -rf "$bdir" && git clone --depth=1 https://github.com/theori-io/nrsc5.git "$bdir" \
+                            && cmake -S "$bdir" -B "$bdir/build" -DUSE_NEON=ON \
+                            && cmake --build "$bdir/build" -j"$(nproc)" \
+                            && cmake --install "$bdir/build" && ldconfig || true
+                        rm -rf "$bdir"
+                    fi
+                    ;;
+                tetra-rx)
+                    if ! command -v tetra-rx >/dev/null 2>&1; then
+                        ensure_build_deps
+                        apt-get install -y --no-install-recommends libosmocore-dev 2>/dev/null || true
+                        rm -rf "$bdir" && git clone --depth=1 https://gitea.osmocom.org/tetra/osmo-tetra.git "$bdir" \
+                            && make -C "$bdir/src" -j"$(nproc)" tetra-rx \
+                            && install -m 0755 "$bdir/src/tetra-rx" /usr/local/bin/tetra-rx || true
+                        rm -rf "$bdir"
+                    fi
+                    ;;
+                dream)
+                    apt-get install -y --no-install-recommends dream 2>/dev/null || true
+                    ;;
+                rade_rx)
+                    if ! command -v rade_rx >/dev/null 2>&1; then
+                        ensure_build_deps
+                        rm -rf /opt/mandarinsdr-radae && git clone --depth=1 https://github.com/drowe67/radae.git /opt/mandarinsdr-radae \
+                            && cmake -S /opt/mandarinsdr-radae -B /opt/mandarinsdr-radae/build \
+                            && cmake --build /opt/mandarinsdr-radae/build -j"$(nproc)" || true
+                        if [[ -x /opt/mandarinsdr-radae/build/src/rade_rx ]]; then
+                            install -m 0755 /opt/mandarinsdr-radae/build/src/rade_rx /usr/local/bin/rade_rx
+                        elif [[ -f /opt/mandarinsdr-radae/rade_rx.py ]]; then
+                            printf '#!/usr/bin/env bash\nexec python3 /opt/mandarinsdr-radae/rade_rx.py "$@"\n' > /usr/local/bin/rade_rx
+                            chmod 0755 /usr/local/bin/rade_rx
+                        fi
+                    fi
+                    ;;
+            esac
+        }
+
+        apt-get update -qq || true
         if [[ "$#" -eq 0 || "${1:-}" == "all" ]]; then
-            REQ_PKGS=("${ALLOWED_PKGS[@]}")
+            echo "==> Instalacja wszystkich koderów i dekoderów SDR..."
+            ensure_sdr_decoders_installed || true
+            for t in "${ALLOWED_TOOLS[@]}"; do
+                install_named_tool "$t" || echo "Pominięto opcjonalny dekoder: $t"
+            done
         else
+            matched=0
             for arg in "$@"; do
-                for ok in "${ALLOWED_PKGS[@]}"; do
-                    if [[ "$arg" == "$ok" ]]; then
-                        REQ_PKGS+=("$arg")
+                handled=0
+                for t in "${ALLOWED_TOOLS[@]}"; do
+                    if [[ "$arg" == "$t" ]]; then
+                        echo "==> Instalowanie dekodera: $t"
+                        install_named_tool "$t" || echo "Pominięto niedostępny dekoder: $t"
+                        handled=1; matched=1
+                        break
                     fi
                 done
+                if [[ "$handled" -eq 0 ]]; then
+                    for ok in "${ALLOWED_APT[@]}"; do
+                        if [[ "$arg" == "$ok" ]]; then
+                            echo "==> Instalowanie pakietu APT: $ok"
+                            apt-get install -y --no-install-recommends "$ok" || echo "Pominięto niedostępny pakiet: $ok"
+                            matched=1
+                            break
+                        fi
+                    done
+                fi
             done
+            if [[ "$matched" -eq 0 ]]; then
+                echo "Brak obsługiwanych dekoderów/pakietów do instalacji." >&2
+                exit 1
+            fi
         fi
-        if [[ "${#REQ_PKGS[@]}" -eq 0 ]]; then
-            echo "Brak obsługiwanych pakietów APT do instalacji." >&2
-            exit 1
-        fi
-        echo "==> Instalacja koderów/dekoderów SDR: ${REQ_PKGS[*]}"
-        apt-get update || true
-        for pkg in "${REQ_PKGS[@]}"; do
-            apt-get install -y "$pkg" || echo "Pominięto niedostępny pakiet: $pkg"
-        done
         disable_conflicting_sdr_daemons || true
         echo "==> Instalacja koderów zakończona."
         ;;

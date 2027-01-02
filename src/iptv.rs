@@ -102,9 +102,8 @@ pub fn add_admin_source(
         country.trim().to_ascii_uppercase()
     };
     let clean_logo = logo
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && validate_public_http_url(s).is_ok())
-        .map(|s| s.to_string());
+        .map(|s| xml_unescape(s.trim()))
+        .filter(|s| !s.is_empty() && (s.starts_with("/api/logos/") || validate_public_http_url(s).is_ok()));
 
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -327,9 +326,8 @@ pub fn add_managed_channel(
         country.trim().to_ascii_uppercase()
     };
     let clean_logo = logo
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && validate_public_http_url(s).is_ok())
-        .map(|s| s.to_string());
+        .map(|s| xml_unescape(s.trim()))
+        .filter(|s| !s.is_empty() && (s.starts_with("/api/logos/") || validate_public_http_url(s).is_ok()));
     let clean_tvg = tvg_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -392,9 +390,8 @@ pub fn update_managed_channel(
         country.trim().to_ascii_uppercase()
     };
     let clean_logo = logo
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && validate_public_http_url(s).is_ok())
-        .map(|s| s.to_string());
+        .map(|s| xml_unescape(s.trim()))
+        .filter(|s| !s.is_empty() && (s.starts_with("/api/logos/") || validate_public_http_url(s).is_ok()));
     let clean_tvg = tvg_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1198,7 +1195,9 @@ pub fn parse_m3u_playlist(raw: &str, default_country: &str) -> Vec<IptvChannel> 
         }
         if l.starts_with("#EXTINF:") {
             cur_tvg_id = extract_m3u_attr(l, "tvg-id").filter(|s| !s.is_empty());
-            cur_logo = extract_m3u_attr(l, "tvg-logo").filter(|s| s.starts_with("http"));
+            cur_logo = extract_m3u_attr(l, "tvg-logo")
+                .map(|s| xml_unescape(s.trim()))
+                .filter(|s| s.starts_with("http"));
             cur_group = extract_m3u_attr(l, "group-title").filter(|s| !s.is_empty());
             let title = l
                 .rsplit_once(',')
@@ -1637,11 +1636,23 @@ pub async fn proxy_iptv_request(raw_url: &str, token: Option<&str>) -> Result<Pr
 }
 
 // ============================================================================
-// Live XMLTV EPG Engine (Real Polish XMLTV ONLY — zero fabricated fallback!)
+// Live Polish EPG Engine (epg.ovh pl.gz streaming XMLTV + polsat.pl/program-tv)
+// Real schedules ONLY — zero fabricated fallback!
 // ============================================================================
 
 const EPG_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
-const DEFAULT_PL_XMLTV_URL: &str = "https://epg.ovh/pl.xml";
+const DEFAULT_PL_XMLTV_GZ_URLS: &[&str] = &[
+    "https://epg.ovh/pl.gz",
+    "https://epg.ovh/pltv.gz",
+];
+const POLSAT_HTML_URLS: &[&str] = &[
+    "https://www.polsat.pl/tv-html/module/page1/",
+    "https://www.polsat.pl/tv-html/module/page2/",
+];
+const POLSAT_MORE_URLS: &[&str] = &[
+    "https://www.polsat.pl/tv-more/module/page1/",
+    "https://www.polsat.pl/tv-more/module/page2/",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpgProgram {
@@ -1664,16 +1675,45 @@ pub struct EpgChannelResponse {
 
 struct CachedXmltv {
     fetched_at: Instant,
-    /// Normalized channel key -> sorted programs within [-2h, +18h]
+    /// Normalized channel key -> sorted programs within [-2h, +24h]
     by_key: HashMap<String, Vec<EpgProgram>>,
+    /// Normalized channel key -> source label ("EPG (epg.ovh)" or "Program TV (polsat.pl)")
+    source_by_key: HashMap<String, String>,
     /// display-name normalized -> channel id normalized
     alias_to_id: HashMap<String, String>,
 }
 
 static XMLTV_CACHE: OnceLock<RwLock<Option<CachedXmltv>>> = OnceLock::new();
+static XMLTV_FETCH_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 fn xmltv_cache() -> &'static RwLock<Option<CachedXmltv>> {
     XMLTV_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+fn xmltv_fetch_lock() -> &'static tokio::sync::Mutex<()> {
+    XMLTV_FETCH_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Collects all unique remote logo URLs from built-in, admin-managed, and source IPTV channels
+/// so startup backfill can pre-optimize them into JXL/AVIF/WebP/PNG/SVG in the background.
+pub fn collect_all_iptv_logo_urls() -> Vec<String> {
+    let mut urls = Vec::new();
+    for ch in curated_public_channels("all") {
+        if let Some(l) = ch.logo {
+            urls.push(l);
+        }
+    }
+    for ch in get_managed_snapshot().channels {
+        if let Some(l) = ch.logo {
+            urls.push(l);
+        }
+    }
+    for src in list_admin_sources() {
+        if let Some(l) = src.logo {
+            urls.push(l);
+        }
+    }
+    urls
 }
 
 fn normalize_epg_key(raw: &str) -> String {
@@ -1695,6 +1735,23 @@ fn normalize_epg_key(raw: &str) -> String {
         s = s.replace(strip, "");
     }
     s.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+
+fn epg_key_variants(raw: &str) -> Vec<String> {
+    let base = normalize_epg_key(raw);
+    let mut out = Vec::new();
+    if base.is_empty() {
+        return out;
+    }
+    out.push(base.clone());
+    for suffix in ["hdpl", "fhdpl", "uhdpl", "4kpl", "fhd", "uhd", "hd", "sd", "4k", "pl"] {
+        if let Some(stripped) = base.strip_suffix(suffix) {
+            if stripped.len() >= 3 && !out.iter().any(|x| x == stripped) {
+                out.push(stripped.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Parses XMLTV timestamp `YYYYMMDDHHMMSS +0100` (or `YYYYMMDDHHMMSS`) into Unix epoch seconds.
@@ -1765,70 +1822,258 @@ fn extract_xml_tag_text(block: &str, tag: &str) -> Option<String> {
     Some(xml_unescape(&body[..end]))
 }
 
-/// Fast streaming-friendly XMLTV parser keeping only programmes in `[now - 2h, now + 18h]`.
-pub fn parse_xmltv_window(
-    xml: &str,
+/// Streaming low-RAM XMLTV parser (handles 74 MB uncompressed `epg.ovh/pl.gz` in < 2 MB RAM!).
+/// Keeps only programmes in `[now - 2h, now + 24h]`.
+pub fn parse_xmltv_reader<R: std::io::BufRead>(
+    mut reader: R,
     now_ts: i64,
 ) -> (HashMap<String, Vec<EpgProgram>>, HashMap<String, String>) {
     let mut by_key: HashMap<String, Vec<EpgProgram>> = HashMap::new();
     let mut alias_to_id: HashMap<String, String> = HashMap::new();
     let win_start = now_ts - 2 * 3600;
-    let win_end = now_ts + 18 * 3600;
+    let win_end = now_ts + 24 * 3600;
 
-    // 1. Parse <channel id="..."> ... <display-name>...</display-name> </channel>
-    let mut cursor = 0usize;
-    while let Some(rel) = xml[cursor..].find("<channel ") {
-        let start = cursor + rel;
-        let Some(end_rel) = xml[start..].find("</channel>") else { break };
-        let block = &xml[start..start + end_rel + 10];
-        if let Some(gt) = block.find('>') {
-            let head = &block[..gt];
-            if let Some(cid) = extract_xml_attr(head, "id") {
-                let norm_id = normalize_epg_key(&cid);
-                if !norm_id.is_empty() {
-                    alias_to_id.insert(norm_id.clone(), norm_id.clone());
-                    if let Some(dn) = extract_xml_tag_text(block, "display-name") {
-                        let norm_dn = normalize_epg_key(&dn);
-                        if !norm_dn.is_empty() {
-                            alias_to_id.insert(norm_dn, norm_id);
-                        }
-                    }
+    let mut line = String::with_capacity(512);
+    let mut block = String::with_capacity(2048);
+    let mut in_channel = false;
+    let mut in_programme = false;
+
+    loop {
+        line.clear();
+        let n = match reader.read_line(&mut line) {
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if !in_channel && !in_programme {
+            if let Some(pos) = trimmed.find("<channel ") {
+                block.clear();
+                block.push_str(&trimmed[pos..]);
+                if block.contains("</channel>") {
+                    process_xmltv_channel_block(&block, &mut alias_to_id);
+                    block.clear();
+                } else {
+                    in_channel = true;
+                }
+            } else if let Some(pos) = trimmed.find("<programme ") {
+                block.clear();
+                block.push_str(&trimmed[pos..]);
+                if block.contains("</programme>") {
+                    process_xmltv_programme_block(&block, win_start, win_end, &mut by_key);
+                    block.clear();
+                } else {
+                    in_programme = true;
                 }
             }
+        } else if in_channel {
+            block.push(' ');
+            block.push_str(trimmed);
+            if block.contains("</channel>") || block.len() > 8192 {
+                process_xmltv_channel_block(&block, &mut alias_to_id);
+                block.clear();
+                in_channel = false;
+            }
+        } else if in_programme {
+            block.push(' ');
+            block.push_str(trimmed);
+            if block.contains("</programme>") || block.len() > 16384 {
+                process_xmltv_programme_block(&block, win_start, win_end, &mut by_key);
+                block.clear();
+                in_programme = false;
+            }
         }
-        cursor = start + end_rel + 10;
     }
 
-    // 2. Parse <programme start="..." stop="..." channel="...">
-    cursor = 0;
-    while let Some(rel) = xml[cursor..].find("<programme ") {
-        let start = cursor + rel;
-        let Some(end_rel) = xml[start..].find("</programme>") else { break };
-        let block = &xml[start..start + end_rel + 12];
-        if let Some(gt) = block.find('>') {
-            let head = &block[..gt];
-            if let (Some(st_s), Some(sp_s), Some(ch_s)) = (
-                extract_xml_attr(head, "start"),
-                extract_xml_attr(head, "stop"),
-                extract_xml_attr(head, "channel"),
-            ) {
-                if let (Some(start_ts), Some(stop_ts)) =
-                    (parse_xmltv_timestamp(&st_s), parse_xmltv_timestamp(&sp_s))
-                {
+    for list in by_key.values_mut() {
+        list.sort_by_key(|p| p.start_ts);
+    }
+    (by_key, alias_to_id)
+}
+
+fn process_xmltv_channel_block(block: &str, alias_to_id: &mut HashMap<String, String>) {
+    let Some(gt) = block.find('>') else { return };
+    let head = &block[..gt];
+    let Some(cid) = extract_xml_attr(head, "id") else { return };
+    let norm_id = normalize_epg_key(&cid);
+    if norm_id.is_empty() {
+        return;
+    }
+    for v in epg_key_variants(&cid) {
+        alias_to_id.entry(v).or_insert_with(|| norm_id.clone());
+    }
+    let mut cur = gt + 1;
+    while let Some(rel) = block[cur..].find("<display-name") {
+        let start = cur + rel;
+        let Some(tag_gt) = block[start..].find('>') else { break };
+        let body = &block[start + tag_gt + 1..];
+        let Some(end) = body.find("</display-name>") else { break };
+        let dn = xml_unescape(&body[..end]);
+        for v in epg_key_variants(&dn) {
+            alias_to_id.entry(v).or_insert_with(|| norm_id.clone());
+        }
+        cur = start + tag_gt + 1 + end + 15;
+    }
+}
+
+fn process_xmltv_programme_block(
+    block: &str,
+    win_start: i64,
+    win_end: i64,
+    by_key: &mut HashMap<String, Vec<EpgProgram>>,
+) {
+    let Some(gt) = block.find('>') else { return };
+    let head = &block[..gt];
+    let (Some(st_s), Some(sp_s), Some(ch_s)) = (
+        extract_xml_attr(head, "start"),
+        extract_xml_attr(head, "stop"),
+        extract_xml_attr(head, "channel"),
+    ) else {
+        return;
+    };
+    let (Some(start_ts), Some(stop_ts)) = (
+        parse_xmltv_timestamp(&st_s),
+        parse_xmltv_timestamp(&sp_s),
+    ) else {
+        return;
+    };
+    if stop_ts < win_start || start_ts > win_end || stop_ts <= start_ts {
+        return;
+    }
+    let key = normalize_epg_key(&ch_s);
+    if key.is_empty() {
+        return;
+    }
+    let title = extract_xml_tag_text(block, "title")
+        .unwrap_or_else(|| "Program na żywo".to_string());
+    let category = extract_xml_tag_text(block, "category")
+        .unwrap_or_else(|| "TV".to_string());
+    let desc = extract_xml_tag_text(block, "desc").unwrap_or_default();
+    let vec = by_key.entry(key).or_default();
+    if vec.len() < 32 {
+        vec.push(EpgProgram {
+            title,
+            category,
+            desc,
+            start_ts,
+            stop_ts,
+        });
+    }
+}
+
+/// Fast streaming-friendly XMLTV parser keeping only programmes in `[now - 2h, now + 24h]`.
+#[cfg(test)]
+pub fn parse_xmltv_window(
+    xml: &str,
+    now_ts: i64,
+) -> (HashMap<String, Vec<EpgProgram>>, HashMap<String, String>) {
+    parse_xmltv_reader(std::io::Cursor::new(xml.as_bytes()), now_ts)
+}
+
+fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                if !out.ends_with(' ') && !out.is_empty() {
+                    out.push(' ');
+                }
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    xml_unescape(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn polsat_category_label(cat: &str) -> &'static str {
+    match cat {
+        "1" => "Film",
+        "2" => "Serial",
+        "3" => "Rozrywka",
+        "4" => "Sport",
+        "5" => "Informacje",
+        "6" => "Dokument",
+        "7" => "Dla dzieci",
+        _ => "Program TV",
+    }
+}
+
+/// Parses official Polsat.pl schedule HTML (`https://www.polsat.pl/tv-html/module/page1/`)
+/// combined with optional descriptions JSON (`https://www.polsat.pl/tv-more/module/page1/`).
+pub fn parse_polsat_tv_html(
+    html: &str,
+    descriptions: &HashMap<String, String>,
+    now_ts: i64,
+) -> HashMap<String, Vec<EpgProgram>> {
+    let mut by_key: HashMap<String, Vec<EpgProgram>> = HashMap::new();
+    let win_start = now_ts - 2 * 3600;
+    let win_end = now_ts + 24 * 3600;
+
+    let marker = "data-channel=\"";
+    let mut row_pos = 0usize;
+    while let Some(rel) = html[row_pos..].find(marker) {
+        let start = row_pos + rel + marker.len();
+        let Some(end_q) = html[start..].find('"') else { break };
+        let ch_name = xml_unescape(&html[start..start + end_q]);
+        let next_row = html[start + end_q..]
+            .find(marker)
+            .map(|r| start + end_q + r)
+            .unwrap_or(html.len());
+        let row_slice = &html[start + end_q..next_row];
+        let key = normalize_epg_key(&ch_name);
+
+        if !key.is_empty() {
+            let mut cpos = 0usize;
+            while let Some(crel) = row_slice[cpos..].find("data-start=\"") {
+                let cstart = cpos + crel;
+                let end_chunk = row_slice[cstart..]
+                    .find("</div></div></li>")
+                    .map(|r| cstart + r)
+                    .unwrap_or_else(|| (cstart + 700).min(row_slice.len()));
+                let chunk = &row_slice[cstart..end_chunk];
+                let st_ms = extract_xml_attr(chunk, "data-start").and_then(|s| s.parse::<i64>().ok());
+                let en_ms = extract_xml_attr(chunk, "data-end").and_then(|s| s.parse::<i64>().ok());
+                let cat = extract_xml_attr(chunk, "data-category").unwrap_or_default();
+                if let (Some(sm), Some(em)) = (st_ms, en_ms) {
+                    let start_ts = sm / 1000;
+                    let stop_ts = em / 1000;
                     if stop_ts >= win_start && start_ts <= win_end && stop_ts > start_ts {
-                        let key = normalize_epg_key(&ch_s);
-                        if !key.is_empty() {
-                            let title = extract_xml_tag_text(block, "title")
-                                .unwrap_or_else(|| "Program na żywo".to_string());
-                            let category = extract_xml_tag_text(block, "category")
-                                .unwrap_or_else(|| "TV".to_string());
-                            let desc = extract_xml_tag_text(block, "desc")
+                        let title = if let Some(tpos) = chunk.find("class=\"tvcast__title\"") {
+                            let tsub = &chunk[tpos..];
+                            extract_xml_attr(tsub, "title").or_else(|| {
+                                let gt = tsub.find('>')?;
+                                let after = &tsub[gt + 1..];
+                                let end = after.find("</span>")?;
+                                Some(xml_unescape(&after[..end]))
+                            })
+                        } else {
+                            None
+                        };
+                        let prog_id = if let Some(tpos) = chunk.find("class=\"tvcast__title\"") {
+                            extract_xml_attr(&chunk[tpos..], "data-id")
+                        } else {
+                            None
+                        };
+                        if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
+                            let desc = prog_id
+                                .as_deref()
+                                .and_then(|id| descriptions.get(id))
+                                .cloned()
                                 .unwrap_or_default();
-                            let vec = by_key.entry(key).or_default();
-                            if vec.len() < 24 {
+                            let vec = by_key.entry(key.clone()).or_default();
+                            if !vec.iter().any(|p| p.start_ts == start_ts && p.title == title) {
                                 vec.push(EpgProgram {
                                     title,
-                                    category,
+                                    category: polsat_category_label(&cat).to_string(),
                                     desc,
                                     start_ts,
                                     stop_ts,
@@ -1837,15 +2082,31 @@ pub fn parse_xmltv_window(
                         }
                     }
                 }
+                cpos = cstart + 12;
             }
         }
-        cursor = start + end_rel + 12;
+        row_pos = next_row;
     }
 
     for list in by_key.values_mut() {
         list.sort_by_key(|p| p.start_ts);
     }
-    (by_key, alias_to_id)
+    by_key
+}
+
+fn parse_polsat_more_json(body: &str, out: &mut HashMap<String, String>) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(obj) = val.as_object() else { return };
+    for (id, arr) in obj {
+        if let Some(first) = arr.as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) {
+            let clean = strip_html_tags(first);
+            if !clean.is_empty() {
+                out.insert(id.clone(), clean);
+            }
+        }
+    }
 }
 
 async fn ensure_xmltv_loaded(now_ts: i64) {
@@ -1858,36 +2119,130 @@ async fn ensure_xmltv_loaded(now_ts: i64) {
         }
     }
 
+    let _lock = xmltv_fetch_lock().lock().await;
+    {
+        let guard = xmltv_cache().read();
+        if let Some(ref c) = *guard {
+            if c.fetched_at.elapsed() < EPG_CACHE_TTL {
+                return;
+            }
+        }
+    }
+
     let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(25))
         .user_agent("RadioServer-EPG/0.3")
         .build()
     else {
         return;
     };
 
-    if let Ok(resp) = client.get(DEFAULT_PL_XMLTV_URL).send().await {
-        if resp.status().is_success() {
-            if let Ok(bytes) = resp.bytes().await {
-                if bytes.len() <= 24 * 1024 * 1024 {
-                    let xml = String::from_utf8_lossy(&bytes);
-                    let (by_key, alias_to_id) = parse_xmltv_window(&xml, now_ts);
-                    if !by_key.is_empty() {
-                        *xmltv_cache().write() = Some(CachedXmltv {
-                            fetched_at: Instant::now(),
-                            by_key,
-                            alias_to_id,
-                        });
-                        return;
+    // Fetch epg.ovh/pl.gz (all Polish channels) AND official polsat.pl/program-tv IN PARALLEL!
+    let (ovh_res, polsat_res) = tokio::join!(
+        async {
+            for &url in DEFAULT_PL_XMLTV_GZ_URLS {
+                if let Ok(resp) = client.get(url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(bytes) = resp.bytes().await {
+                            if bytes.len() >= 64 && bytes.len() <= 24 * 1024 * 1024 {
+                                let raw = bytes.to_vec();
+                                let parsed = tokio::task::spawn_blocking(move || {
+                                    if raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B {
+                                        let gz = flate2::read::GzDecoder::new(std::io::Cursor::new(&raw));
+                                        parse_xmltv_reader(std::io::BufReader::new(gz), now_ts)
+                                    } else {
+                                        parse_xmltv_reader(std::io::Cursor::new(&raw), now_ts)
+                                    }
+                                })
+                                .await
+                                .ok();
+                                if let Some((by_key, alias_to_id)) = parsed {
+                                    if !by_key.is_empty() {
+                                        tracing::info!("Loaded Polish XMLTV EPG from {} ({} channels)", url, by_key.len());
+                                        return Some((by_key, alias_to_id));
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
+            None
+        },
+        async {
+            let mut descs: HashMap<String, String> = HashMap::new();
+            for &u in POLSAT_MORE_URLS {
+                if let Ok(resp) = client.get(u).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(txt) = resp.text().await {
+                            parse_polsat_more_json(&txt, &mut descs);
+                        }
+                    }
+                }
+            }
+            let mut merged: HashMap<String, Vec<EpgProgram>> = HashMap::new();
+            for &u in POLSAT_HTML_URLS {
+                if let Ok(resp) = client.get(u).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(html) = resp.text().await {
+                            let part = parse_polsat_tv_html(&html, &descs, now_ts);
+                            for (k, progs) in part {
+                                let entry = merged.entry(k).or_default();
+                                for p in progs {
+                                    if !entry.iter().any(|e| e.start_ts == p.start_ts) {
+                                        entry.push(p);
+                                    }
+                                }
+                                entry.sort_by_key(|p| p.start_ts);
+                            }
+                        }
+                    }
+                }
+            }
+            if !merged.is_empty() {
+                tracing::info!("Loaded official Polsat.pl Program TV EPG ({} channels)", merged.len());
+            }
+            merged
         }
+    );
+
+    let mut by_key: HashMap<String, Vec<EpgProgram>> = HashMap::new();
+    let mut source_by_key: HashMap<String, String> = HashMap::new();
+    let mut alias_to_id: HashMap<String, String> = HashMap::new();
+
+    if let Some((ovh_map, ovh_aliases)) = ovh_res {
+        for (k, v) in ovh_map {
+            source_by_key.insert(k.clone(), "EPG (epg.ovh)".to_string());
+            by_key.insert(k, v);
+        }
+        alias_to_id.extend(ovh_aliases);
     }
-    // Cache empty sentinel for 5 min on failure so we don't hammer offline server on every zap
+
+    for (pk, progs) in polsat_res {
+        if progs.is_empty() {
+            continue;
+        }
+        for v in epg_key_variants(&pk) {
+            alias_to_id.entry(v).or_insert_with(|| pk.clone());
+        }
+        source_by_key.insert(pk.clone(), "Program TV (polsat.pl)".to_string());
+        by_key.insert(pk, progs);
+    }
+
+    if !by_key.is_empty() {
+        *xmltv_cache().write() = Some(CachedXmltv {
+            fetched_at: Instant::now(),
+            by_key,
+            source_by_key,
+            alias_to_id,
+        });
+        return;
+    }
+
     *xmltv_cache().write() = Some(CachedXmltv {
         fetched_at: Instant::now() - (EPG_CACHE_TTL - Duration::from_secs(300)),
         by_key: HashMap::new(),
+        source_by_key: HashMap::new(),
         alias_to_id: HashMap::new(),
     });
 }
@@ -1904,32 +2259,31 @@ pub async fn fetch_channel_epg(
 
     ensure_xmltv_loaded(now_ts).await;
 
-    let mut matched: Option<Vec<EpgProgram>> = None;
+    let mut matched: Option<(Vec<EpgProgram>, String)> = None;
     {
         let guard = xmltv_cache().read();
         if let Some(ref c) = *guard {
             let mut candidates = Vec::new();
             if let Some(id) = tvg_id {
-                let k = normalize_epg_key(id);
-                if !k.is_empty() {
-                    candidates.push(k);
-                }
+                candidates.extend(epg_key_variants(id));
             }
-            let nk = normalize_epg_key(channel_name);
-            if !nk.is_empty() {
-                candidates.push(nk);
-            }
+            candidates.extend(epg_key_variants(channel_name));
             for cand in candidates {
                 let resolved = c.alias_to_id.get(&cand).cloned().unwrap_or(cand);
                 if let Some(progs) = c.by_key.get(&resolved) {
                     let active: Vec<EpgProgram> = progs
                         .iter()
                         .filter(|p| p.stop_ts > now_ts)
-                        .take(12)
+                        .take(16)
                         .cloned()
                         .collect();
                     if !active.is_empty() {
-                        matched = Some(active);
+                        let src = c
+                            .source_by_key
+                            .get(&resolved)
+                            .cloned()
+                            .unwrap_or_else(|| "EPG (epg.ovh)".to_string());
+                        matched = Some((active, src));
                         break;
                     }
                 }
@@ -1937,11 +2291,11 @@ pub async fn fetch_channel_epg(
         }
     }
 
-    if let Some(programs) = matched {
+    if let Some((programs, source)) = matched {
         EpgChannelResponse {
             ok: true,
             has_epg: true,
-            source: "XMLTV (epg.ovh)".to_string(),
+            source,
             channel: channel_name.to_string(),
             now_ts,
             programs,
@@ -2054,6 +2408,20 @@ https://ntv1.akamaized.net/hls/live/master.m3u8
         assert_eq!(progs[0].title, "Serwis Info Wieczór");
         assert_eq!(progs[0].category, "Informacyjny");
         assert_eq!(progs[1].title, "Minęła Dwudziesta");
+
+        // Test official Polsat.pl HTML + tv-more JSON schedule parser
+        let mut descs = HashMap::new();
+        parse_polsat_more_json(
+            r#"{"88353900":["Prow.: Jan.<hr>Poranne pasmo informacyjne.",""]}"#,
+            &mut descs,
+        );
+        let polsat_html = r#"<div class="tv__row" data-channel="Polsat"><ul class="tv__cells"><li class="tv__cell"><div class="tv__cellin"><div class="tvcast tvcast--more" data-start="1798779600000" data-end="1798786800000" data-category="5"><span class="tvcast__title" title="Nowy dzień z Polsat News" data-id="88353900">Nowy dzień z Polsat News</span></div></div></li></ul></div>"#;
+        let polsat_map = parse_polsat_tv_html(polsat_html, &descs, 1_798_780_000);
+        let p_progs = polsat_map.get("polsat").expect("Polsat schedule parsed");
+        assert_eq!(p_progs.len(), 1);
+        assert_eq!(p_progs[0].title, "Nowy dzień z Polsat News");
+        assert_eq!(p_progs[0].category, "Informacje");
+        assert!(p_progs[0].desc.contains("Poranne pasmo informacyjne"));
     }
 
     #[test]

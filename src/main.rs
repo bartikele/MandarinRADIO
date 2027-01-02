@@ -490,6 +490,35 @@ async fn main() -> Result<()> {
         });
     }
 
+    // Background logo optimizer & backfill:
+    // 1) Generate multi-format raster fallbacks (JXL/AVIF/WebP/PNG) for app logo
+    // 2) Migrate existing inline `data:image/...` logos in presets & user channels to `/api/logos/<id>`
+    // 3) Generate missing sibling formats (.jxl/.avif/.webp/.png) for all existing logos in logo_cache/
+    {
+        let bf_logos = logos.clone();
+        let bf_presets = preset_store.clone();
+        let bf_auth = auth.clone();
+        tokio::task::spawn_blocking(move || {
+            bf_logos.ensure_app_logo_variants(web::LOGO_PNG);
+            let mut migrated = 0usize;
+            migrated += bf_presets.migrate_inline_logos(&bf_logos);
+            migrated += bf_auth.migrate_inline_logos(&bf_logos);
+            let rep = bf_logos.backfill_existing_disk_logos();
+            if migrated > 0 || rep.generated_variants > 0 || rep.optimized_svgs > 0 {
+                info!(
+                    "Logo optimizer backfill complete: migrated {} inline logos, generated {} missing format variants (JXL/AVIF/WebP/PNG), optimized {} SVGs (scanned {} logos).",
+                    migrated, rep.generated_variants, rep.optimized_svgs, rep.scanned_stems
+                );
+            }
+        });
+        let warm_logos = logos.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let urls = crate::iptv::collect_all_iptv_logo_urls();
+            warm_logos.warm_iptv_logos(urls).await;
+        });
+    }
+
     let app_state = AppState {
         app_cfg,
         hw_state,

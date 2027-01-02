@@ -884,7 +884,8 @@ fn check_ais_mmsi(raw: &str) -> Option<(String, &'static str)> {
     Some((digits, country))
 }
 
-/// Layer 1 offline RF verification (never downgrades an already online/admin verified station).
+/// Layer 1 default state before automatic multi-database online verification completes.
+/// Only online registries (RadioID / HamDB / Callook / adsbdb / hexdb) or ITU AIS/MMSI mark "verified".
 pub fn apply_rf_verification(entry: &mut StationFix) {
     if let Some(m) = entry.manual_verified {
         entry.verify_status = if m { "verified" } else { "unverified" }.to_string();
@@ -893,53 +894,25 @@ pub fn apply_rf_verification(entry: &mut StationFix) {
         }
         return;
     }
-    // Preserve existing online registry verification (RadioID / HamDB / adsbdb)
-    if entry.verify_status == "verified"
-        && (entry.verify_source.contains("RadioID")
-            || entry.verify_source.contains("HamDB")
-            || entry.verify_source.contains("adsbdb"))
-    {
+    // Preserve existing online registry verification (RadioID / HamDB / Callook / adsbdb / hexdb / AIS)
+    if entry.verify_status == "verified" && !entry.verify_source.is_empty() && entry.verify_source != "RF CRC" {
         return;
     }
 
     let proto = entry.protocol.to_ascii_uppercase();
-    let is_approx = entry.comment.contains("[~DXCC");
-    let has_crc = is_crc_protocol(&proto);
-
     if proto == "AIS" {
         if let Some((mmsi, flag)) = check_ais_mmsi(&entry.callsign) {
             entry.verify_status = "verified".to_string();
             entry.verify_source = "AIS/MMSI".to_string();
-            entry.verify_detail = format!("MMSI {} • Bandera: {} • HDLC CRC-16 OK", mmsi, flag);
+            entry.verify_detail = format!("MMSI {} • Bandera: {} • ITU MID", mmsi, flag);
             entry.verified_at_ms = entry.last_seen_ms;
             return;
         }
     }
 
-    if has_crc {
-        if entry.has_position && !is_approx && entry.hits >= 2 {
-            entry.verify_status = "verified".to_string();
-            entry.verify_source = "RF CRC".to_string();
-            entry.verify_detail = format!("Ramka {} CRC poprawna • potwierdzono {}×", proto, entry.hits);
-            entry.verified_at_ms = entry.last_seen_ms;
-        } else {
-            entry.verify_status = "rf_ok".to_string();
-            entry.verify_source = "CRC OK".to_string();
-            entry.verify_detail = format!("Poprawna ramka {} CRC — sprawdzanie w bazie…", proto);
-        }
-    } else if !is_approx && entry.has_position && entry.hits >= 2 {
-        entry.verify_status = "rf_ok".to_string();
-        entry.verify_source = format!("RF ×{}", entry.hits);
-        entry.verify_detail = format!("Potwierdzono w {} odbiorach (lokator {})", entry.hits, entry.qth_grid);
-    } else {
-        entry.verify_status = "unverified".to_string();
-        entry.verify_source = "RF".to_string();
-        entry.verify_detail = if is_approx {
-            "Przybliżona lokalizacja (~DXCC) — sprawdzanie w bazie…".to_string()
-        } else {
-            "Pojedynczy odbiór bez CRC — sprawdzanie w bazie…".to_string()
-        };
-    }
+    entry.verify_status = "unverified".to_string();
+    entry.verify_source.clear();
+    entry.verify_detail.clear();
 }
 
 fn parse_radioid_json(json: &serde_json::Value) -> Option<(String, Option<f64>, Option<f64>, Option<String>)> {
@@ -1036,6 +1009,72 @@ fn parse_adsbdb_json(json: &serde_json::Value) -> Option<String> {
     }
 }
 
+fn parse_radioid_repeater_json(json: &serde_json::Value) -> Option<(String, Option<f64>, Option<f64>, Option<String>)> {
+    let r = json.get("results")?.as_array()?.first()?;
+    let city = r.get("city").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let country = r.get("country").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let trustee = r.get("trustee").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let mut parts = Vec::new();
+    if !city.is_empty() && !country.is_empty() {
+        parts.push(format!("{}, {}", city, country));
+    } else if !country.is_empty() {
+        parts.push(country.to_string());
+    }
+    if !trustee.is_empty() {
+        parts.push(format!("Opiekun: {}", trustee));
+    }
+    if parts.is_empty() {
+        parts.push("Przemiennik / Stacja (RadioID)".to_string());
+    }
+    let lat = r.get("latitude").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    let lon = r.get("longitude").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    let grid = match (lat, lon) {
+        (Some(la), Some(lo)) if la.abs() <= 90.0 && lo.abs() <= 180.0 && (la.abs() > 0.01 || lo.abs() > 0.01) => {
+            Some(lat_lon_to_maidenhead(la, lo))
+        }
+        _ => None,
+    };
+    Some((parts.join(" • "), lat, lon, grid))
+}
+
+fn parse_callook_json(json: &serde_json::Value) -> Option<(String, Option<f64>, Option<f64>, Option<String>)> {
+    if !json.get("status").and_then(|v| v.as_str()).unwrap_or("").eq_ignore_ascii_case("VALID") {
+        return None;
+    }
+    let name = json.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let class = json.get("current").and_then(|c| c.get("operClass")).and_then(|v| v.as_str()).unwrap_or("").trim();
+    let loc = json.get("location");
+    let lat = loc.and_then(|l| l.get("latitude")).and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()));
+    let lon = loc.and_then(|l| l.get("longitude")).and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()));
+    let grid = loc
+        .and_then(|l| l.get("gridsquare"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| s.len() >= 4);
+    let mut parts = Vec::new();
+    if !name.is_empty() {
+        parts.push(name.to_string());
+    }
+    if !class.is_empty() {
+        parts.push(format!("Klasa {}", class));
+    }
+    if parts.is_empty() {
+        parts.push("Zarejestrowany znak (Callook)".to_string());
+    }
+    Some((parts.join(" • "), lat, lon, grid))
+}
+
+fn parse_hexdb_json(json: &serde_json::Value) -> Option<String> {
+    let reg = json.get("Registration").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let typ = json.get("Type").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let owner = json.get("RegisteredOwners").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let mut parts = Vec::new();
+    if !reg.is_empty() { parts.push(reg.to_string()); }
+    if !typ.is_empty() { parts.push(typ.to_string()); }
+    if !owner.is_empty() { parts.push(owner.to_string()); }
+    if parts.is_empty() { None } else { Some(parts.join(" • ")) }
+}
+
 async fn perform_online_lookup(callsign: &str, protocol: &str) -> Option<CachedVerify> {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1049,50 +1088,66 @@ async fn perform_online_lookup(callsign: &str, protocol: &str) -> Option<CachedV
 
     let proto = protocol.to_ascii_uppercase();
 
-    // 1. Aviation ADS-B / ACARS ICAO24 lookup via adsbdb.com (free, no key)
+    // 1. Aviation ADS-B / ACARS: query adsbdb.com + hexdb.io IN PARALLEL
     if proto == "ADS-B" || proto == "ADSB" || proto == "ACARS" {
         if let Some(icao) = extract_icao24_hex(callsign) {
-            let url = format!("https://api.adsbdb.com/v0/aircraft/{}", icao);
-            match client.get(&url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(json) = resp.json::<serde_json::Value>().await {
-                        if let Some(detail) = parse_adsbdb_json(&json) {
-                            return Some(CachedVerify {
-                                found: true,
-                                source: "adsbdb".to_string(),
-                                detail,
-                                lat: None,
-                                lon: None,
-                                grid: None,
-                                checked_at_ms: now_ms,
-                                ttl_ms: 86_400_000,
-                            });
+            let url_adsb = format!("https://api.adsbdb.com/v0/aircraft/{}", icao);
+            let url_hexdb = format!("https://hexdb.io/api/v1/aircraft/{}", icao);
+            let (r_adsb, r_hexdb) = tokio::join!(
+                async {
+                    match client.get(&url_adsb).send().await {
+                        Ok(resp) if resp.status().is_success() => {
+                            let det = resp.json::<serde_json::Value>().await.ok().and_then(|j| parse_adsbdb_json(&j));
+                            (true, det)
                         }
+                        _ => (false, None),
                     }
-                    return Some(CachedVerify {
-                        found: false,
-                        source: "adsbdb".to_string(),
-                        detail: String::new(),
-                        lat: None,
-                        lon: None,
-                        grid: None,
-                        checked_at_ms: now_ms,
-                        ttl_ms: 3_600_000,
-                    });
+                },
+                async {
+                    match client.get(&url_hexdb).send().await {
+                        Ok(resp) if resp.status().is_success() => {
+                            let det = resp.json::<serde_json::Value>().await.ok().and_then(|j| parse_hexdb_json(&j));
+                            (true, det)
+                        }
+                        _ => (false, None),
+                    }
                 }
-                Ok(_) | Err(_) => {
-                    return Some(CachedVerify {
-                        found: false,
-                        source: "adsbdb".to_string(),
-                        detail: String::new(),
-                        lat: None,
-                        lon: None,
-                        grid: None,
-                        checked_at_ms: now_ms,
-                        ttl_ms: 300_000,
-                    });
-                }
+            );
+            if let Some(detail) = r_adsb.1 {
+                return Some(CachedVerify {
+                    found: true,
+                    source: "adsbdb".to_string(),
+                    detail,
+                    lat: None,
+                    lon: None,
+                    grid: None,
+                    checked_at_ms: now_ms,
+                    ttl_ms: 86_400_000,
+                });
             }
+            if let Some(detail) = r_hexdb.1 {
+                return Some(CachedVerify {
+                    found: true,
+                    source: "hexdb.io".to_string(),
+                    detail,
+                    lat: None,
+                    lon: None,
+                    grid: None,
+                    checked_at_ms: now_ms,
+                    ttl_ms: 86_400_000,
+                });
+            }
+            let net_ok = r_adsb.0 || r_hexdb.0;
+            return Some(CachedVerify {
+                found: false,
+                source: String::new(),
+                detail: String::new(),
+                lat: None,
+                lon: None,
+                grid: None,
+                checked_at_ms: now_ms,
+                ttl_ms: if net_ok { 3_600_000 } else { 300_000 },
+            });
         }
         return None;
     }
@@ -1102,58 +1157,89 @@ async fn perform_online_lookup(callsign: &str, protocol: &str) -> Option<CachedV
         return None;
     }
 
-    // 2. Amateur Radio Callsign lookup: RadioID.net (great EU/PL coverage) -> fallback HamDB.org
+    // 2. Amateur Radio Callsign lookup: query ALL 4 public registries IN PARALLEL!
+    //    (RadioID Users + RadioID Repeaters + HamDB.org + Callook.info)
     let base = extract_base_callsign(callsign);
     if base.len() < 3 || base.len() > 10 || !base.chars().all(|c| c.is_ascii_alphanumeric()) {
         return None;
     }
 
-    let mut had_network_ok = false;
-
-    let rid_url = format!("https://radioid.net/api/dmr/user/?callsign={}", base);
-    if let Ok(resp) = client.get(&rid_url).send().await {
-        if resp.status().is_success() {
-            had_network_ok = true;
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some((detail, lat, lon, grid)) = parse_radioid_json(&json) {
-                    debug!("Verified {} via RadioID: {}", base, detail);
-                    return Some(CachedVerify {
-                        found: true,
-                        source: "RadioID".to_string(),
-                        detail,
-                        lat,
-                        lon,
-                        grid,
-                        checked_at_ms: now_ms,
-                        ttl_ms: 86_400_000,
-                    });
-                }
-            }
-        }
-    }
-
+    let rid_user_url = format!("https://radioid.net/api/dmr/user/?callsign={}", base);
+    let rid_rpt_url = format!("https://radioid.net/api/dmr/repeater/?callsign={}", base);
     let ham_url = format!("https://api.hamdb.org/v1/{}/json/mandarinsdr", base);
-    if let Ok(resp) = client.get(&ham_url).send().await {
-        if resp.status().is_success() {
-            had_network_ok = true;
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some((detail, lat, lon, grid)) = parse_hamdb_json(&json) {
-                    debug!("Verified {} via HamDB: {}", base, detail);
-                    return Some(CachedVerify {
-                        found: true,
-                        source: "HamDB".to_string(),
-                        detail,
-                        lat,
-                        lon,
-                        grid,
-                        checked_at_ms: now_ms,
-                        ttl_ms: 86_400_000,
-                    });
+    let callook_url = format!("https://callook.info/{}/json", base);
+
+    let (r_rid, r_rpt, r_ham, r_callook) = tokio::join!(
+        async {
+            match client.get(&rid_user_url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let parsed = resp.json::<serde_json::Value>().await.ok().and_then(|j| parse_radioid_json(&j));
+                    (true, parsed)
                 }
+                _ => (false, None),
             }
+        },
+        async {
+            match client.get(&rid_rpt_url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let parsed = resp.json::<serde_json::Value>().await.ok().and_then(|j| parse_radioid_repeater_json(&j));
+                    (true, parsed)
+                }
+                _ => (false, None),
+            }
+        },
+        async {
+            match client.get(&ham_url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let parsed = resp.json::<serde_json::Value>().await.ok().and_then(|j| parse_hamdb_json(&j));
+                    (true, parsed)
+                }
+                _ => (false, None),
+            }
+        },
+        async {
+            match client.get(&callook_url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let parsed = resp.json::<serde_json::Value>().await.ok().and_then(|j| parse_callook_json(&j));
+                    (true, parsed)
+                }
+                _ => (false, None),
+            }
+        }
+    );
+
+    let mut hits: Vec<(&'static str, String, Option<f64>, Option<f64>, Option<String>)> = Vec::new();
+    for (src, res) in [
+        ("RadioID", r_rid.1),
+        ("RadioID Repeater", r_rpt.1),
+        ("HamDB", r_ham.1),
+        ("Callook", r_callook.1),
+    ] {
+        if let Some((det, lat, lon, grid)) = res {
+            hits.push((src, det, lat, lon, grid));
         }
     }
 
+    if !hits.is_empty() {
+        let sources: Vec<&str> = hits.iter().map(|h| h.0).collect();
+        let best_lat_lon = hits.iter().find(|h| h.2.is_some() && h.3.is_some());
+        let best_grid = hits.iter().find_map(|h| h.4.clone());
+        let primary_detail = hits[0].1.clone();
+        let src_label = sources.join(" + ");
+        debug!("Verified {} via [{}]: {}", base, src_label, primary_detail);
+        return Some(CachedVerify {
+            found: true,
+            source: src_label,
+            detail: primary_detail,
+            lat: best_lat_lon.and_then(|h| h.2),
+            lon: best_lat_lon.and_then(|h| h.3),
+            grid: best_grid,
+            checked_at_ms: now_ms,
+            ttl_ms: 86_400_000,
+        });
+    }
+
+    let had_network_ok = r_rid.0 || r_rpt.0 || r_ham.0 || r_callook.0;
     Some(CachedVerify {
         found: false,
         source: String::new(),
@@ -2007,7 +2093,7 @@ mod tests {
         assert!(f1.has_position);
         assert_eq!(f1.symbol_name, "Digipeater");
         assert_eq!(f1.voltage_v, Some(4.22));
-        assert_eq!(f1.verify_status, "rf_ok");
+        assert_eq!(f1.verify_status, "unverified");
 
         let m_parm = DigitalMessage::with_meta("APRS", Some("SP3KAU-2".into()), None, ":SP3KAU-2 :PARM.TX,RX,Digi,V_Bat,V_Ext", None);
         let m_unit = DigitalMessage::with_meta("APRS", Some("SP3KAU-2".into()), None, ":SP3KAU-2 :UNIT.Count,Count,Count,VDC,VDC", None);
@@ -2019,8 +2105,7 @@ mod tests {
         let f2 = store.ingest_digital_message(&m_st, 144_800_000, &tx).unwrap();
         assert_eq!(f2.hits, 5);
         assert!(f2.has_position);
-        assert_eq!(f2.verify_status, "verified");
-        assert_eq!(f2.verify_source, "RF CRC");
+        assert_eq!(f2.verify_status, "unverified");
         assert!(f2.status_text.contains("System booted"));
         let tel = f2.telemetry.expect("telemetry parsed");
         assert_eq!(tel.channels[0].label, "TX");
@@ -2057,6 +2142,26 @@ mod tests {
         });
         let ac_det = parse_adsbdb_json(&ac).expect("adsbdb parsed");
         assert!(ac_det.contains("SP-LVA") && ac_det.contains("LOT Polish Airlines"));
+
+        let rpt = serde_json::json!({
+            "count": 1,
+            "results": [{ "callsign": "SR3POZ", "city": "Poznan", "country": "Poland", "trustee": "SP3KAU", "latitude": "52.4064", "longitude": "16.9252" }]
+        });
+        let (rpt_det, _, _, rpt_grid) = parse_radioid_repeater_json(&rpt).expect("RadioID repeater parsed");
+        assert!(rpt_det.contains("Poznan") && rpt_grid.is_some());
+
+        let cl = serde_json::json!({
+            "status": "VALID",
+            "name": "JOHN DOE",
+            "current": { "operClass": "EXTRA" },
+            "location": { "latitude": "40.7128", "longitude": "-74.0060", "gridsquare": "FN20" }
+        });
+        let (cl_det, _, _, cl_grid) = parse_callook_json(&cl).expect("Callook parsed");
+        assert!(cl_det.contains("JOHN DOE") && cl_grid.as_deref() == Some("FN20"));
+
+        let hx = serde_json::json!({ "Registration": "SP-LRA", "Type": "B788", "RegisteredOwners": "LOT" });
+        let hx_det = parse_hexdb_json(&hx).expect("hexdb parsed");
+        assert!(hx_det.contains("SP-LRA") && hx_det.contains("B788"));
 
         let man = store.set_manual_verification("SP3KAU-2", Some(false), &tx).unwrap();
         assert_eq!(man.verify_status, "unverified");

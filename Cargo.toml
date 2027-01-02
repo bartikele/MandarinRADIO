@@ -1,6 +1,6 @@
 [package]
 name = "mandarinsdr"
-version = "0.3.0-beta.29"
+version = "0.3.0-beta.30"
 edition = "2024"
 description = "RadioServer by Mandarin — Turbo-optimized WebSDR server in Rust for RTL-SDR Blog V3 & V4 (Windows & Raspberry Pi 4)"
 
@@ -12,7 +12,9 @@ blip25-vocoder = "1.3"
 clap = { version = "4.5", features = ["derive"] }
 codec2 = "0.3"
 dabradio = { version = "0.6.0", default-features = false }
+flate2 = "1.1"
 futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "avif", "rayon"] }
 m17core = "0.1"
 mfsk-core = "0.18"
 mp3lame-encoder = "0.2"
@@ -28,11 +30,14 @@ sysinfo = "0.33"
 tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zune-core = "0.5"
+zune-jpegxl = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 wdi-rs = "0.1.1"
 
 [build-dependencies]
+brotli = "9"
 flate2 = "1.1"
 
 [profile.release]

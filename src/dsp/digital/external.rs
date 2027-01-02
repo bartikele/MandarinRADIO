@@ -12,14 +12,22 @@
 //! - FT8 / WSPR (`jt9` / `wsprd`)
 //! - ADS-B (`dump1090`)
 
+use parking_lot::RwLock;
 use rustfft::num_complex::Complex32;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static BATCH_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+static DECODER_INSTALL_STATE: OnceLock<RwLock<HashMap<String, (bool, Option<String>)>>> = OnceLock::new();
+
+fn install_state_map() -> &'static RwLock<HashMap<String, (bool, Option<String>)>> {
+    DECODER_INSTALL_STATE.get_or_init(|| RwLock::new(HashMap::new()))
+}
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -35,27 +43,43 @@ pub struct DecoderStatus {
     pub available: bool,
     pub resolved_path: Option<String>,
     pub install_hint: &'static str,
+    pub installing: bool,
+    pub last_message: Option<String>,
 }
 
 const KNOWN_TOOLS: &[(&str, &str, &str)] = &[
-    ("freedv_rx", "FreeDV (700D/700E/1600/2020)", "Build codec2 (apt install codec2 / freedv)"),
-    ("rade_rx", "RADE-L / RADE-U (FreeDV Radio Autoencoder)", "Install drowe67/radae (Python/C RADE v1)"),
-    ("m17-demod", "M17 Digital Voice (Codec2 audio)", "Install m17-cxx-demod (github.com/mobilinkd/m17-cxx-demod)"),
-    ("tetra-rx", "TETRA Trunked Radio Voice", "Install osmo-tetra / tetra-kit"),
-    ("dsd-fme", "YSF / D-Star / P25 / NXDN", "Install lwvmobile/dsd-fme (Windows & Pi 4 builds)"),
-    ("dream", "DRM (Digital Radio Mondiale)", "Install dream DRM receiver CLI"),
-    ("nrsc5", "HDR / HD Radio (NRSC-5 IBOC)", "Install theori-io/nrsc5 (Windows & Pi 4)"),
-    ("jt9", "FT8 / FT4 / JS8 / DIG", "Install WSJT-X (includes jt9 & wsprd)"),
-    ("wsprd", "WSPR Weak-Signal", "Install WSJT-X (includes wsprd)"),
-    ("dump1090", "ADS-B 1090 MHz Aircraft", "apt install dump1090-fa / readsb"),
+    ("freedv_rx", "FreeDV (700D/700E/1600/2020)", "codec2 / freedv_rx"),
+    ("rade_rx", "RADE-L / RADE-U (FreeDV Radio Autoencoder)", "drowe67/radae (RADE v1)"),
+    ("m17-demod", "M17 Digital Voice (Codec2 audio)", "mobilinkd/m17-cxx-demod"),
+    ("tetra-rx", "TETRA Trunked Radio Voice", "osmo-tetra / tetra-kit"),
+    ("dsd-fme", "YSF / D-Star / P25 / NXDN", "lwvmobile/dsd-fme"),
+    ("dream", "DRM (Digital Radio Mondiale)", "dream DRM CLI"),
+    ("nrsc5", "HDR / HD Radio (NRSC-5 IBOC)", "theori-io/nrsc5"),
+    ("jt9", "FT8 / FT4 / JS8 / DIG", "WSJT-X (jt9)"),
+    ("wsprd", "WSPR Weak-Signal", "WSJT-X (wsprd)"),
+    ("dump1090", "ADS-B 1090 MHz Aircraft", "dump1090-mutability / readsb"),
 ];
 
+fn binary_aliases(name: &str) -> Vec<&str> {
+    match name {
+        "dump1090" => vec!["dump1090", "dump1090-mutability", "dump1090-fa", "readsb"],
+        "freedv_rx" => vec!["freedv_rx", "freedv"],
+        "m17-demod" => vec!["m17-demod", "m17-cxx-demod"],
+        "tetra-rx" => vec!["tetra-rx", "tetra_rx"],
+        "dsd-fme" => vec!["dsd-fme", "dsd"],
+        "rade_rx" => vec!["rade_rx", "rade-rx"],
+        other => vec![other],
+    }
+}
+
 pub fn find_binary(name: &str) -> Option<PathBuf> {
-    let candidates: Vec<String> = if cfg!(windows) {
-        vec![format!("{}.exe", name), name.to_string()]
-    } else {
-        vec![name.to_string()]
-    };
+    let mut candidates: Vec<String> = Vec::new();
+    for alias in binary_aliases(name) {
+        if cfg!(windows) {
+            candidates.push(format!("{}.exe", alias));
+        }
+        candidates.push(alias.to_string());
+    }
 
     // 1. Check local ./decoders/ directory first
     for cand in &candidates {
@@ -65,7 +89,18 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
         }
     }
 
-    // 2. Check system PATH
+    // 2. Check standard Linux install locations explicitly (in case systemd PATH omits /usr/local/bin)
+    #[cfg(not(windows))]
+    for dir in ["/usr/local/bin", "/usr/bin", "/opt/mandarinsdr/bin"] {
+        for cand in &candidates {
+            let p = PathBuf::from(dir).join(cand);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+
+    // 3. Check system PATH
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             for cand in &candidates {
@@ -80,19 +115,150 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
 }
 
 pub fn probe_all_decoders() -> Vec<DecoderStatus> {
+    let st = install_state_map().read();
     KNOWN_TOOLS
         .iter()
         .map(|&(tool, modes, hint)| {
             let found = find_binary(tool);
+            let (installing, last_message) = st
+                .get(tool)
+                .cloned()
+                .unwrap_or((false, None));
             DecoderStatus {
                 tool,
                 modes,
                 available: found.is_some(),
                 resolved_path: found.map(|p| p.to_string_lossy().to_string()),
                 install_hint: hint,
+                installing,
+                last_message,
             }
         })
         .collect()
+}
+
+pub fn is_known_decoder_tool(tool: &str) -> bool {
+    tool == "all" || KNOWN_TOOLS.iter().any(|&(t, _, _)| t == tool)
+}
+
+/// Installs one external decoder (`freedv_rx`, `dsd-fme`, `dump1090`, etc.) or `"all"`
+/// using `sudo -n /usr/bin/mandarinsdr-ctl install-decoders <tool>` on Linux / Raspberry Pi.
+pub async fn install_external_decoder(tool: &str) -> Result<String, String> {
+    if !is_known_decoder_tool(tool) {
+        return Err(format!("Nieznany dekoder: {}", tool));
+    }
+    let targets: Vec<&'static str> = if tool == "all" {
+        KNOWN_TOOLS
+            .iter()
+            .filter(|&&(t, _, _)| find_binary(t).is_none())
+            .map(|&(t, _, _)| t)
+            .collect()
+    } else {
+        if find_binary(tool).is_some() {
+            return Ok(format!("Dekoder '{}' jest już zainstalowany i gotowy.", tool));
+        }
+        KNOWN_TOOLS
+            .iter()
+            .filter(|&&(t, _, _)| t == tool)
+            .map(|&(t, _, _)| t)
+            .collect()
+    };
+
+    if targets.is_empty() {
+        return Ok("Wszystkie zewnętrzne dekodery są już zainstalowane i gotowe!".to_string());
+    }
+
+    if cfg!(windows) {
+        let msg = format!(
+            "Wbudowany silnik Rust DSP działa natywnie na Windows; opcjonalne narzędzia ({}) można umieścić w katalogu ./decoders/.",
+            targets.join(", ")
+        );
+        let mut st = install_state_map().write();
+        for &t in &targets {
+            st.insert(t.to_string(), (false, Some(msg.clone())));
+        }
+        return Ok(msg);
+    }
+
+    {
+        let mut st = install_state_map().write();
+        for &t in &targets {
+            st.insert(
+                t.to_string(),
+                (true, Some("Instalowanie dekodera w systemie (APT / budowanie)...".to_string())),
+            );
+        }
+    }
+
+    let mut cmd = Command::new("sudo");
+    cmd.arg("-n")
+        .arg("/usr/bin/mandarinsdr-ctl")
+        .arg("install-decoders");
+    if tool == "all" {
+        cmd.arg("all");
+    } else {
+        for &t in &targets {
+            cmd.arg(t);
+        }
+    }
+
+    let res = cmd.output().await;
+    let summary = match res {
+        Ok(out) if out.status.success() => {
+            let installed_now: Vec<&str> = targets
+                .iter()
+                .copied()
+                .filter(|t| find_binary(t).is_some())
+                .collect();
+            if installed_now.len() == targets.len() {
+                format!("Zainstalowano i gotowe: {}.", installed_now.join(", "))
+            } else if !installed_now.is_empty() {
+                format!(
+                    "Gotowe: {} (pozostałe korzystają z wbudowanego silnika Rust DSP).",
+                    installed_now.join(", ")
+                )
+            } else {
+                let tail = String::from_utf8_lossy(&out.stdout);
+                let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                if last_line.is_empty() {
+                    "Instalacja zakończona — sprawdź logi systemu (wbudowany silnik Rust DSP działa natywnie).".to_string()
+                } else {
+                    format!("Zakończono: {}", last_line)
+                }
+            }
+        }
+        Ok(out) => {
+            let err_s = String::from_utf8_lossy(&out.stderr);
+            let out_s = String::from_utf8_lossy(&out.stdout);
+            let detail = err_s.trim().lines().last().or_else(|| out_s.trim().lines().last()).unwrap_or("błąd instalacji");
+            format!("Instalacja nie powiodła się ({}): {}", out.status.code().unwrap_or(-1), detail)
+        }
+        Err(e) => format!(
+            "Brak uprawnień sudo/mandarinsdr-ctl ({}) — uruchom ręcznie: sudo mandarinsdr-ctl install-decoders {}",
+            e,
+            tool
+        ),
+    };
+
+    {
+        let mut st = install_state_map().write();
+        for &t in &targets {
+            let ok = find_binary(t).is_some();
+            st.insert(
+                t.to_string(),
+                (
+                    false,
+                    if ok {
+                        None
+                    } else {
+                        Some(summary.clone())
+                    },
+                ),
+            );
+        }
+    }
+
+    Ok(summary)
 }
 
 struct WavBatchCapture {

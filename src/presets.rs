@@ -229,6 +229,29 @@ impl PresetStore {
             })
             .map(|c| c.logo_url.clone())
     }
+
+    /// Backfill: converts any legacy inline `data:image/...` logos in saved presets (and DAB sub-stations)
+    /// into optimized multi-format `/api/logos/<id>` URLs and persists `radioserver_presets.json`.
+    pub fn migrate_inline_logos(&self, logos: &crate::logos::StationLogoManager) -> usize {
+        let mut list = self.items.write();
+        let mut migrated = 0usize;
+        for ch in list.iter_mut() {
+            if let Some(new_url) = logos.ingest_data_url(&ch.logo_url) {
+                ch.logo_url = new_url;
+                migrated += 1;
+            }
+            for sub in ch.dab_stations.iter_mut() {
+                if let Some(new_url) = logos.ingest_data_url(&sub.logo_url) {
+                    sub.logo_url = new_url;
+                    migrated += 1;
+                }
+            }
+        }
+        if migrated > 0 {
+            save_presets(&list);
+        }
+        migrated
+    }
 }
 
 fn save_presets(list: &[PredefinedChannel]) {

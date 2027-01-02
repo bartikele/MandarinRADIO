@@ -60,7 +60,7 @@
     mapVerifiedOnly: false,
     mapShowRfLines: true,
     mapShowLabels: true,
-    mapTileStyle: 'osm',
+    mapTileStyle: localStorage.getItem('rs_map_tile_style') || 'dark',
     mapTileLayer: null,
     mapHighlightCall: null,
     mapMarkersByCall: {},
@@ -295,9 +295,10 @@
     }
     if (!oobe.map) {
       const map = L.map(box, { zoomControl: true, attributionControl: true }).setView([52.069, 19.480], 6);
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '&copy; OpenStreetMap',
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+        subdomains: 'abcd',
+        maxZoom: 20,
+        attribution: '&copy; OpenStreetMap &copy; CARTO',
       }).addTo(map);
       map.on('click', (e) => placeOobeMarker(e.latlng.lat, e.latlng.lng, false));
       oobe.map = map;
@@ -628,6 +629,58 @@
     return 'account';
   }
 
+  const SETTINGS_MOB_PANE_META = [
+    { pane: 'my-channels', label: 'Moje grupy i kanały', icon: 'i-star', group: 'user' },
+    { pane: 'display', label: 'Spektrogram i Widok', icon: 'i-sliders', group: 'user' },
+    { pane: 'recording', label: 'Nagrywanie', icon: 'i-disc', group: 'user' },
+    { pane: 'account', label: 'Konto', icon: 'i-user', group: 'user' },
+    { pane: 'presets', label: 'Predefiniowane kanały', icon: 'i-layers', group: 'admin' },
+    { pane: 'iptv-admin', label: 'Kanały IPTV', icon: 'i-radio', group: 'admin' },
+    { pane: 'dmr-hotspot', label: 'DMR Virtual Hotspot', icon: 'i-globe', group: 'admin' },
+    { pane: 'users', label: 'Użytkownicy', icon: 'i-users', group: 'admin' },
+    { pane: 'feedback', label: 'Zgłoszenia', icon: 'i-message', group: 'admin' },
+    { pane: 'receiver', label: 'Konfiguracja odbiornika', icon: 'i-antenna', group: 'admin' },
+    { pane: 'fft', label: 'Silnik FFT i Waterfall', icon: 'i-sliders', group: 'admin' },
+    { pane: 'opmode', label: 'Tryb pracy odbiornika', icon: 'i-network', group: 'admin' },
+    { pane: 'resources', label: 'Zasoby', icon: 'i-activity', group: 'admin' },
+    { pane: 'manage', label: 'Zarządzanie', icon: 'i-wrench', group: 'admin' },
+  ];
+
+  function setMobileSettingsDropdownOpen(open) {
+    const dd = $('unifi-set-mob-dd');
+    const menu = $('unifi-set-mob-menu');
+    const btn = $('btn-unifi-mob-dd');
+    if (!dd || !menu || !btn) return;
+    const isOpen = !!open;
+    dd.classList.toggle('is-open', isOpen);
+    menu.classList.toggle('hidden', !isOpen);
+    btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
+
+  function syncMobileSettingsDropdown(paneName) {
+    const meta = SETTINGS_MOB_PANE_META.find((m) => m.pane === paneName) || SETTINGS_MOB_PANE_META[0];
+    if ($('unifi-mob-dd-label')) $('unifi-mob-dd-label').textContent = meta.label;
+    const icoEl = $('unifi-mob-dd-ico');
+    if (icoEl) {
+      const useEl = icoEl.querySelector('use');
+      if (useEl) useEl.setAttribute('href', `#${meta.icon}`);
+    }
+    const menu = $('unifi-set-mob-menu');
+    if (menu) {
+      menu.querySelectorAll('.unifi-mob-dd-item').forEach((item) => {
+        const active = item.dataset.pane === paneName;
+        item.classList.toggle('active', active);
+        item.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+    }
+    const trigBadge = $('unifi-mob-dd-badge');
+    if (trigBadge) {
+      const fbCnt = Number(($('adm-fb-nav-badge') && $('adm-fb-nav-badge').textContent) || 0);
+      trigBadge.textContent = String(fbCnt);
+      trigBadge.classList.toggle('hidden', !(paneName === 'feedback' && fbCnt > 0));
+    }
+  }
+
   function openSettingsPane(paneName) {
     if (!hasPanePerm(paneName)) {
       paneName = firstAllowedSettingsPane();
@@ -640,7 +693,8 @@
     document.querySelectorAll('.unifi-nav-item').forEach((b) => {
       b.classList.toggle('active', b.dataset.pane === paneName);
     });
-    if ($('unifi-set-mob-select')) $('unifi-set-mob-select').value = paneName;
+    syncMobileSettingsDropdown(paneName);
+    setMobileSettingsDropdownOpen(false);
 
     if (paneName === 'presets' || paneName === 'my-channels') {
       loadPresetsCatalog();
@@ -673,30 +727,38 @@
   }
 
   function rebuildMobileSettingsSelect() {
-    const sel = $('unifi-set-mob-select');
-    if (!sel) return;
-    const allOpts = [
-      ['my-channels', 'Moje grupy i kanały'],
-      ['display', 'Spektrogram i Widok'],
-      ['recording', 'Nagrywanie'],
-      ['account', 'Konto'],
-      ['presets', 'Administracja: Predefiniowane kanały'],
-      ['iptv-admin', 'Administracja: Kanały IPTV'],
-      ['dmr-hotspot', 'Administracja: DMR Virtual Hotspot'],
-      ['users', 'Administracja: Użytkownicy'],
-      ['feedback', 'Administracja: Zgłoszenia i pomysły'],
-      ['receiver', 'Administracja: Konfiguracja odbiornika'],
-      ['fft', 'Administracja: Silnik FFT i Waterfall'],
-      ['opmode', 'Administracja: Tryb pracy odbiornika'],
-      ['resources', 'Administracja: Zasoby'],
-      ['manage', 'Administracja: Zarządzanie'],
-    ];
-    const opts = allOpts.filter(([pane]) => hasPanePerm(pane));
-    sel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+    const menu = $('unifi-set-mob-menu');
+    if (!menu) return;
+    const allowed = SETTINGS_MOB_PANE_META.filter((m) => hasPanePerm(m.pane));
+    const userItems = allowed.filter((m) => m.group === 'user');
+    const adminItems = allowed.filter((m) => m.group === 'admin');
+    const fbCnt = Number(($('adm-fb-nav-badge') && $('adm-fb-nav-badge').textContent) || 0);
+    const renderItem = (m) => {
+      const fbBadge = m.pane === 'feedback'
+        ? `<span id="unifi-mob-dd-fb-badge" class="fb-nav-badge tnum${fbCnt > 0 ? '' : ' hidden'}">${fbCnt}</span>`
+        : '';
+      return `<button type="button" class="unifi-mob-dd-item" role="option" data-pane="${m.pane}" aria-selected="false">`
+        + `<svg class="ico"><use href="#${m.icon}"/></svg>`
+        + `<span class="unifi-mob-dd-item-label">${escapeHtml(m.label)}</span>`
+        + fbBadge
+        + `<svg class="ico unifi-mob-dd-item-check"><use href="#i-check"/></svg>`
+        + `</button>`;
+    };
+    let html = '';
+    if (userItems.length) {
+      html += `<div class="unifi-mob-dd-group">Użytkownik</div>` + userItems.map(renderItem).join('');
+    }
+    if (adminItems.length) {
+      html += `<div class="unifi-mob-dd-group">Administracja</div>` + adminItems.map(renderItem).join('');
+    }
+    menu.innerHTML = html;
+    menu.querySelectorAll('.unifi-mob-dd-item').forEach((btn) => {
+      btn.onclick = () => openSettingsPane(btn.dataset.pane);
+    });
     if (!hasPanePerm(state.activeSettingsPane)) {
       state.activeSettingsPane = firstAllowedSettingsPane();
     }
-    sel.value = state.activeSettingsPane;
+    syncMobileSettingsDropdown(state.activeSettingsPane);
   }
 
   function switchView(viewName, settingsPane = null) {
@@ -2127,6 +2189,16 @@
       badge.textContent = String(count);
       badge.classList.toggle('hidden', count <= 0);
     }
+    const mobFbBadge = $('unifi-mob-dd-fb-badge');
+    if (mobFbBadge) {
+      mobFbBadge.textContent = String(count);
+      mobFbBadge.classList.toggle('hidden', count <= 0);
+    }
+    const mobTrigBadge = $('unifi-mob-dd-badge');
+    if (mobTrigBadge) {
+      mobTrigBadge.textContent = String(count);
+      mobTrigBadge.classList.toggle('hidden', !(state.activeSettingsPane === 'feedback' && count > 0));
+    }
     if ($('adm-fb-count')) {
       $('adm-fb-count').textContent = String(count);
     }
@@ -2476,19 +2548,25 @@
       try { map.removeLayer(state.mapTileLayer); } catch (_) { }
       state.mapTileLayer = null;
     }
-    const s = style || state.mapTileStyle || 'osm';
-    let url = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-    let attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
-    let maxZoom = 19;
-    if (s === 'dark') {
-      url = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-      attr = '&copy; OpenStreetMap &copy; CARTO';
+    const s = style || state.mapTileStyle || 'dark';
+    let url = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+    let attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> &copy; CARTO';
+    let maxZoom = 20;
+    let subdomains = 'abcd';
+    if (s === 'osm') {
+      url = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+      attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+      maxZoom = 19;
+      subdomains = 'abc';
     } else if (s === 'topo') {
       url = 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png';
       attr = '&copy; OpenStreetMap &copy; OpenTopoMap';
       maxZoom = 17;
+      subdomains = 'abc';
     }
-    state.mapTileLayer = L.tileLayer(url, { maxZoom, attribution: attr }).addTo(map);
+    state.mapTileLayer = L.tileLayer(url, { maxZoom, subdomains, attribution: attr }).addTo(map);
+    const box = $('rf-map-container');
+    if (box) box.classList.toggle('is-light-map', s !== 'dark');
   }
 
   function ensureMapInit() {
@@ -2908,7 +2986,7 @@
         }
         const qthIcon = L.divIcon({
           className: '',
-          html: '<div class="map-qth-pin"><img src="/logo.png" alt="QTH"/></div>',
+          html: '<div class="map-qth-pin"><img src="/logo.svg" onerror="this.onerror=null;this.src=\'/logo.png\'" alt="QTH"/></div>',
           iconSize: [34, 34],
           iconAnchor: [17, 17],
         });
@@ -4708,13 +4786,84 @@
     renderBandPickerList($('band-picker-search') ? $('band-picker-search').value : '');
   }
 
-  function renderDecoders(decoders) {
-    state.decoders = decoders;
-    let html = `<div class="tool-row"><div><strong>Wbudowany silnik Rust DSP</strong><div class="tool-hint">WFM/RDS (240 kSPS + FEC), DAB/DAB+ (HE-AAC + MOT), DMR (BS/MS/DMO TS1/TS2 AMBE+2), P25 (IMBE + Trunking), NXDN48/96 (AMBE+2 + Scrambler), YSF (DN/VW), M17 (Codec2), D-STAR (AMBE), FT8 &amp; FT4 (Mapa), RTTY (Mapa), SSTV &amp; NOAA APT / METEOR-M2 (Obrazy Ziemi PNG), NFM (CTCSS/DCS), APRS 2m (Mapa), ACARS (AM-MSK 131.550 MHz), AIS (GMSK/FM Statki + Mapa), POCSAG, STQC (DSP-50 OSP/PSP), PSK31, CW, ADS-B, ISM 433 / LPD433 (Czujniki pogodowe OOK/ASK)</div></div><span class="tool-ok">WBUDOWANY</span></div>`;
-    for (const d of decoders) {
-      html += `<div class="tool-row"><div><strong>${d.tool}</strong> — ${d.modes}<div class="tool-hint">${d.available ? d.resolved_path : d.install_hint}</div></div><span class="${d.available ? 'tool-ok' : 'tool-miss'}">${d.available ? 'GOTOWY' : 'OPCJONALNY'}</span></div>`;
+  let decoderInstallPollTimer = null;
+
+  function scheduleDecoderPollIfInstalling(decoders) {
+    const anyInstalling = (decoders || []).some((d) => d.installing);
+    if (anyInstalling && !decoderInstallPollTimer) {
+      decoderInstallPollTimer = setInterval(async () => {
+        try {
+          const list = await apiFetch('/api/decoders').then((r) => r.json());
+          if (Array.isArray(list)) {
+            renderDecoders(list);
+            if (!list.some((d) => d.installing)) {
+              clearInterval(decoderInstallPollTimer);
+              decoderInstallPollTimer = null;
+            }
+          }
+        } catch (_) { }
+      }, 2500);
+    } else if (!anyInstalling && decoderInstallPollTimer) {
+      clearInterval(decoderInstallPollTimer);
+      decoderInstallPollTimer = null;
     }
-    $('decoder-tools').innerHTML = html;
+  }
+
+  async function triggerExternalDecoderInstall(tool, btnEl) {
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = 'Instalowanie…';
+    }
+    try {
+      const res = await apiFetch('/api/admin/decoders/install', {
+        method: 'POST',
+        body: JSON.stringify({ tool }),
+      }).then((r) => r.json());
+      if (res && Array.isArray(res.decoders)) {
+        renderDecoders(res.decoders);
+      }
+      // Refresh right away to pick up `installing: true`
+      setTimeout(async () => {
+        try {
+          const list = await apiFetch('/api/decoders').then((r) => r.json());
+          if (Array.isArray(list)) renderDecoders(list);
+        } catch (_) { }
+      }, 450);
+    } catch (_) {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = 'Zainstaluj';
+      }
+    }
+  }
+
+  function renderDecoders(decoders) {
+    state.decoders = decoders || [];
+    const canInstall = hasPerm('tab_manage');
+    const missingCount = state.decoders.filter((d) => !d.available).length;
+    const anyInstalling = state.decoders.some((d) => d.installing);
+
+    let html = '';
+    if (canInstall && missingCount > 0) {
+      html += `<div class="tool-row tool-row-head"><div><strong>Zewnętrzne dekodery SDR</strong><div class="tool-hint">Brakujących: ${missingCount} — instalują się automatycznie podczas pierwszej inicjalizacji lub jednym kliknięciem tutaj.</div></div><button type="button" class="btn btn-sm btn-primary" data-dec-install="all"${anyInstalling ? ' disabled' : ''}>${anyInstalling ? 'Instalowanie…' : 'Zainstaluj wszystkie'}</button></div>`;
+    }
+    html += `<div class="tool-row"><div><strong>Wbudowany silnik Rust DSP</strong><div class="tool-hint">WFM/RDS (240 kSPS + FEC), DAB/DAB+ (HE-AAC + MOT), DMR (BS/MS/DMO TS1/TS2 AMBE+2), P25 (IMBE + Trunking), NXDN48/96 (AMBE+2 + Scrambler), YSF (DN/VW), M17 (Codec2), D-STAR (AMBE), FT8 &amp; FT4 (Mapa), RTTY (Mapa), SSTV &amp; NOAA APT / METEOR-M2 (Obrazy Ziemi PNG), NFM (CTCSS/DCS), APRS 2m (Mapa), ACARS (AM-MSK 131.550 MHz), AIS (GMSK/FM Statki + Mapa), POCSAG, STQC (DSP-50 OSP/PSP), PSK31, CW, ADS-B, ISM 433 / LPD433 (Czujniki pogodowe OOK/ASK)</div></div><span class="tool-ok">WBUDOWANY</span></div>`;
+    for (const d of state.decoders) {
+      const hintTxt = d.available
+        ? (d.resolved_path || 'Gotowy')
+        : (d.last_message || d.install_hint || '');
+      const rightHtml = d.available
+        ? '<span class="tool-ok">GOTOWY</span>'
+        : `<div class="tool-right-act"><span class="tool-miss">${d.installing ? 'INSTALOWANIE…' : 'OPCJONALNY'}</span>${canInstall ? `<button type="button" class="btn btn-sm tool-install-btn" data-dec-install="${escapeHtml(d.tool)}"${d.installing ? ' disabled' : ''}>${d.installing ? 'Instalowanie…' : 'Zainstaluj'}</button>` : ''}</div>`;
+      html += `<div class="tool-row"><div><strong>${escapeHtml(d.tool)}</strong> — ${escapeHtml(d.modes)}<div class="tool-hint">${escapeHtml(hintTxt)}</div></div>${rightHtml}</div>`;
+    }
+    if ($('decoder-tools')) {
+      $('decoder-tools').innerHTML = html;
+      $('decoder-tools').querySelectorAll('[data-dec-install]').forEach((btn) => {
+        btn.onclick = () => triggerExternalDecoderInstall(btn.dataset.decInstall, btn);
+      });
+    }
+    scheduleDecoderPollIfInstalling(state.decoders);
   }
 
   function appendDigitalLog(msg) {
@@ -6041,10 +6190,14 @@
     state.mapVerifiedOnly = !!e.target.checked;
     renderMap();
   };
-  if ($('map-tile-style')) $('map-tile-style').onchange = (e) => {
-    state.mapTileStyle = e.target.value || 'osm';
-    if (state.leafletMap) applyMapTileLayer(state.leafletMap, state.mapTileStyle);
-  };
+  if ($('map-tile-style')) {
+    $('map-tile-style').value = state.mapTileStyle;
+    $('map-tile-style').onchange = (e) => {
+      state.mapTileStyle = e.target.value || 'dark';
+      try { localStorage.setItem('rs_map_tile_style', state.mapTileStyle); } catch (_) { }
+      if (state.leafletMap) applyMapTileLayer(state.leafletMap, state.mapTileStyle);
+    };
+  }
   setInterval(() => {
     const bar = $('ism433-sensor-bar');
     if (bar && !bar.classList.contains('hidden') && state.ism433Sensors && state.ism433Sensors.length) {
@@ -6638,9 +6791,22 @@
   document.querySelectorAll('.unifi-nav-item').forEach((btn) => {
     btn.onclick = () => openSettingsPane(btn.dataset.pane);
   });
-  if ($('unifi-set-mob-select')) {
-    $('unifi-set-mob-select').onchange = (e) => openSettingsPane(e.target.value);
+  if ($('btn-unifi-mob-dd')) {
+    $('btn-unifi-mob-dd').onclick = (e) => {
+      e.stopPropagation();
+      const dd = $('unifi-set-mob-dd');
+      setMobileSettingsDropdownOpen(!(dd && dd.classList.contains('is-open')));
+    };
   }
+  document.addEventListener('click', (e) => {
+    const dd = $('unifi-set-mob-dd');
+    if (dd && dd.classList.contains('is-open') && !dd.contains(e.target)) {
+      setMobileSettingsDropdownOpen(false);
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') setMobileSettingsDropdownOpen(false);
+  });
 
   // ---- Account: Change Username, Change Password & Logout ----
   async function performLogout() {
@@ -6767,14 +6933,76 @@
       if (match && $('pre-freq')) $('pre-freq').value = formatFreqMhzExact(match[1], 3);
     };
   }
+  async function uploadOptimizedStationLogo(file, targetInputId, statusElId) {
+    if (!file) return;
+    const statusEl = statusElId ? $(statusElId) : null;
+    if (statusEl) statusEl.textContent = 'Optymalizowanie logo (SVG / JXL / AVIF / WebP / PNG)…';
+    try {
+      const headers = authHeaders(false);
+      if (file.type) headers['Content-Type'] = file.type;
+      const resp = await fetch('/api/logos/upload', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: file,
+      });
+      const res = await resp.json();
+      if (res && res.ok && res.url) {
+        if ($(targetInputId)) $(targetInputId).value = res.url;
+        if (statusEl) {
+          const origKb = (Number(res.original_bytes || file.size) / 1024).toFixed(1);
+          const minKb = (Number(res.smallest_bytes || 0) / 1024).toFixed(1);
+          const fmts = Object.keys(res.variants || {}).map((k) => k.toUpperCase()).join('/');
+          statusEl.textContent = res.is_svg
+            ? `Zoptymalizowano SVG: ${origKb} KB → ${minKb} KB`
+            : `Zoptymalizowano logo (${fmts}): ${origKb} KB → od ${minKb} KB`;
+        }
+      } else if (statusEl) {
+        statusEl.textContent = (res && res.message) || 'Nie udało się zoptymalizować logo.';
+      }
+    } catch (_) {
+      if (statusEl) statusEl.textContent = 'Błąd przesyłania pliku logo.';
+    }
+  }
   if ($('pre-logo-file')) {
     $('pre-logo-file').onchange = (e) => {
       const f = e.target.files && e.target.files[0];
       if (!f) return;
-      const r = new FileReader();
-      r.onload = () => { if ($('pre-logo-url')) $('pre-logo-url').value = String(r.result || ''); };
-      r.readAsDataURL(f);
+      uploadOptimizedStationLogo(f, 'pre-logo-url', 'pre-save-msg');
+      e.target.value = '';
     };
+  }
+  if ($('pre-dab-sub-logo-file')) {
+    $('pre-dab-sub-logo-file').onchange = (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      uploadOptimizedStationLogo(f, 'pre-dab-sub-logo', 'pre-save-msg');
+      e.target.value = '';
+    };
+  }
+  if ($('adm-iptv-f-logo-file')) {
+    $('adm-iptv-f-logo-file').onchange = (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      uploadOptimizedStationLogo(f, 'adm-iptv-f-logo', 'adm-iptv-edit-msg');
+      e.target.value = '';
+    };
+  }
+  if ($('iptv-adm-logo-file')) {
+    $('iptv-adm-logo-file').onchange = (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      uploadOptimizedStationLogo(f, 'iptv-adm-logo', 'iptv-adm-msg');
+      e.target.value = '';
+    };
+  }
+
+  function optIptvLogoUrl(url) {
+    const raw = String(url || '').trim();
+    if (!raw) return '';
+    if (raw.startsWith('/api/logos/') || raw.startsWith('/api/iptv/logo') || raw.startsWith('/logo.')) return raw;
+    if (/^https?:\/\//i.test(raw)) return `/api/iptv/logo?url=${encodeURIComponent(raw)}`;
+    return raw;
   }
 
   function renderAdminDabSubs() {
@@ -8164,25 +8392,32 @@
   function readRecSquelchPayload(prefix) {
     const modeSel = $(`${prefix}-sq-mode`);
     const val = modeSel ? modeSel.value : 'auto:4.5';
+    if (val === 'beta_autocut') {
+      return { auto_squelch: true, snr_threshold_db: 4.5, squelch_db: -88.0, smart_autocut_beta: true };
+    }
     if (val === 'manual') {
       const db = Number($(`${prefix}-sq-db`) ? $(`${prefix}-sq-db`).value : -88);
-      return { auto_squelch: false, snr_threshold_db: 4.5, squelch_db: db };
+      return { auto_squelch: false, snr_threshold_db: 4.5, squelch_db: db, smart_autocut_beta: false };
     }
     const snrInp = $(`${prefix}-sq-snr`);
     const snrFromInp = snrInp ? Number(snrInp.value) : NaN;
     const snr = Number.isFinite(snrFromInp) ? snrFromInp : Number(val.split(':')[1] || 4.5);
-    return { auto_squelch: true, snr_threshold_db: snr, squelch_db: -88.0 };
+    return { auto_squelch: true, snr_threshold_db: snr, squelch_db: -88.0, smart_autocut_beta: false };
   }
 
   function updateRecSquelchUi(prefix, isWfm) {
     const modeRow = $(`${prefix}-sq-mode-row`) || $(`${prefix}-sq-row`);
     const snrMobRow = $(`${prefix}-sq-snr-mob-row`);
     const manRow = $(`${prefix}-sq-manual-row`);
+    const autocutNote = $(`${prefix}-autocut-note`);
     const modeSel = $(`${prefix}-sq-mode`);
     if (modeRow) modeRow.classList.toggle('hidden', !!isWfm);
-    const isManual = !isWfm && modeSel && modeSel.value === 'manual';
-    if (snrMobRow) snrMobRow.classList.toggle('hidden', !!isWfm || isManual);
+    const val = modeSel ? modeSel.value : 'auto:4.5';
+    const isManual = !isWfm && val === 'manual';
+    const isBetaAutocut = !isWfm && val === 'beta_autocut';
+    if (snrMobRow) snrMobRow.classList.toggle('hidden', !!isWfm || isManual || isBetaAutocut);
     if (manRow) manRow.classList.toggle('hidden', !isManual);
+    if (autocutNote) autocutNote.classList.toggle('hidden', !isBetaAutocut);
     const rng = $(`${prefix}-sq-db`);
     const lbl = $(`${prefix}-sq-db-val`);
     if (rng && lbl) lbl.textContent = `${rng.value} dBFS`;
@@ -8433,9 +8668,11 @@
       const t1 = new Date(s.end_ts * 1000).toLocaleString('pl-PL', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
       const sqLabel = s.continuous_fm
         ? 'FM Ciągłe'
-        : (s.auto_squelch !== false
-          ? `Auto SNR +${Number(s.snr_threshold_db || 4.5).toFixed(1)} dB`
-          : `Squelch ${Math.round(s.squelch_db || -88)} dBFS`);
+        : (s.smart_autocut_beta
+          ? 'Smart Auto-Cut BETA'
+          : (s.auto_squelch !== false
+            ? `Auto SNR +${Number(s.snr_threshold_db || 4.5).toFixed(1)} dB`
+            : `Squelch ${Math.round(s.squelch_db || -88)} dBFS`));
       return `<div class="drv-item">
         <div>
           <strong>${escapeHtml(s.channel_name)}</strong> <span class="pill">${escapeHtml(sqLabel)}</span>
@@ -9063,8 +9300,9 @@
     grid.innerHTML = list.map((ch, idx) => {
       const act = ch.url === iptvState.activeUrl;
       const initials = (ch.name || 'TV').replace(/[^A-Za-z0-9ĄĆĘŁŃÓŚŹŻ]/g, '').slice(0, 3).toUpperCase() || 'TV';
-      const logoHtml = ch.logo
-        ? `<img class="adv-iptv-logo" src="${escapeHtml(ch.logo)}" loading="lazy" alt="" onerror="this.style.display='none'" />`
+      const optLogo = optIptvLogoUrl(ch.logo);
+      const logoHtml = optLogo
+        ? `<img class="adv-iptv-logo" src="${escapeHtml(optLogo)}" loading="lazy" decoding="async" alt="" onerror="this.style.display='none'" />`
         : `<span class="adv-iptv-logo-fallback">${escapeHtml(initials)}</span>`;
       const sub = [ch.group, ch.country, ch.note].filter(Boolean).join(' • ');
       return `<button type="button" class="adv-iptv-card ${act ? 'active' : ''}" data-iptv-idx="${idx}" title="${escapeHtml(ch.name)}">
@@ -10095,10 +10333,10 @@
         decDetectVideoTech(vid);
       }
     });
+    // No buffering spinner or text overlay on waiting — keep clean pure-black screen!
     vid.addEventListener('waiting', () => {
-      if (decTv.open && decTv.activeSlot === slot && $('dec-loader')) {
-        $('dec-loader').classList.remove('hidden');
-        if ($('dec-loader-status')) $('dec-loader-status').textContent = 'Buforowanie…';
+      if (decTv.open && decTv.activeSlot === slot && !slot.failed && $('dec-loader')) {
+        $('dec-loader').classList.add('hidden');
       }
     });
 
@@ -10119,8 +10357,8 @@
           lowLatencyMode: true,
           startFragPrefetch: true,
           liveSyncDurationCount: 1,
-          maxBufferLength: 4,
-          maxMaxBufferLength: 6,
+          maxBufferLength: 6,
+          maxMaxBufferLength: 10,
           backBufferLength: 2,
           capLevelToPlayerSize: true,
         });
@@ -10129,6 +10367,12 @@
         hls.attachMedia(vid);
         hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
           vid.play().catch(() => { });
+        });
+        hls.on(HlsLib.Events.FRAG_BUFFERED, () => {
+          // Ensure preloaded prev/next slots keep playing muted so cutover is truly 0 ms!
+          if (decTv.open && slot.video && slot.video.paused) {
+            slot.video.play().catch(() => { });
+          }
         });
         hls.on(HlsLib.Events.ERROR, (_ev, data) => {
           if (data && data.fatal) {
@@ -10201,8 +10445,9 @@
     const logoImg = $('dec-osd-st-logo-img');
     const logoFb = $('dec-osd-st-logo-fb');
     if (logoImg && logoFb) {
-      if (ch.logo) {
-        logoImg.src = ch.logo;
+      const optLogo = optIptvLogoUrl(ch.logo);
+      if (optLogo) {
+        logoImg.src = optLogo;
         logoImg.classList.remove('hidden');
         logoFb.classList.add('hidden');
         logoImg.onerror = () => {
@@ -10261,6 +10506,9 @@
       slot = null;
     }
 
+    // Pure black screen while loading — NEVER show buffering spinner or text overlay!
+    if ($('dec-loader')) $('dec-loader').classList.add('hidden');
+
     let instantHit = false;
     if (slot && slot.video) {
       decTv.activeSlot = slot;
@@ -10270,24 +10518,18 @@
       slot.video.play().catch(() => { });
       if (slot.ready || slot.video.readyState >= 2) {
         instantHit = true;
-        if ($('dec-loader')) $('dec-loader').classList.add('hidden');
         decDetectVideoTech(slot.video);
-      } else {
-        if ($('dec-loader')) $('dec-loader').classList.remove('hidden');
-        if ($('dec-loader-status')) $('dec-loader-status').textContent = 'Przełączanie kanału…';
       }
     } else {
-      if ($('dec-loader')) $('dec-loader').classList.remove('hidden');
-      if ($('dec-loader-status')) $('dec-loader-status').textContent = 'Wczytywanie strumienia…';
       slot = decCreateSlot(ch, true);
       decTv.activeSlot = slot;
     }
 
-    // Immediately warm-preload new neighboring channels (slight stagger on cold miss so active gets priority)
+    // Immediately warm-preload neighboring prev (i-1) & next (i+1) channels for instant 0 ms zapping!
     clearTimeout(decTv.preloadTimer);
     decTv.preloadTimer = setTimeout(() => {
       decSyncNeighborPreloads();
-    }, instantHit ? 60 : 180);
+    }, instantHit ? 50 : 120);
   }
 
   function decRenderEpgChannelList() {
@@ -10308,8 +10550,9 @@
     box.innerHTML = rows.map(({ ch, idx }) => {
       const isPlay = idx === decTv.currentIndex;
       const isSel = idx === decTv.previewIndex;
-      const logo = ch.logo
-        ? `<img class="dec-epg-ch-logo" src="${escapeHtml(ch.logo)}" loading="lazy" alt="" onerror="this.style.display='none'" />`
+      const optLogo = optIptvLogoUrl(ch.logo);
+      const logo = optLogo
+        ? `<img class="dec-epg-ch-logo" src="${escapeHtml(optLogo)}" loading="lazy" decoding="async" alt="" onerror="this.style.display='none'" />`
         : '';
       return `<button type="button" class="dec-epg-ch-row ${isPlay ? 'playing' : ''} ${isSel ? 'selected' : ''}" data-dec-idx="${idx}">`
         + `<span class="dec-epg-ch-num tnum">${idx + 1}</span>`
@@ -10722,8 +10965,9 @@
     }
 
     listEl.innerHTML = filtered.map((ch, idx) => {
-      const logo = ch.logo
-        ? `<img class="adm-iptv-ch-logo" src="${escapeHtml(ch.logo)}" loading="lazy" alt="" onerror="this.style.display='none'" />`
+      const optLogo = optIptvLogoUrl(ch.logo);
+      const logo = optLogo
+        ? `<img class="adm-iptv-ch-logo" src="${escapeHtml(optLogo)}" loading="lazy" decoding="async" alt="" onerror="this.style.display='none'" />`
         : '';
       const okBadge = ch.last_check_ok === true
         ? `<span class="adm-iptv-badge-ok tnum">OK${ch.last_check_ms ? ` ${ch.last_check_ms} ms` : ''}</span>`
@@ -11511,19 +11755,23 @@
   // =========================================================================
   const RELEASE_CHANGELOG = [
     {
+      version: '0.3.0-beta.30',
+      title: 'Darkmode mapy, optymalizacja logotypów & zasobów, Smart Auto-Cut BETA i EPG',
+      items: [
+        { type: 'new', text: 'Tryb nagrywania Smart Auto-Cut [BETA] — słucha kanału ciągiem, uczy się tła szumu i automatycznie skleja wyłącznie momenty z transmisją (z pre-rollem i płynnym wyciszeniem).' },
+        { type: 'new', text: 'Serwerowa optymalizacja logotypów stacji radiowych, IPTV oraz logo aplikacji (SVG + automatyczna konwersja na JPEG XL, AVIF, WebP i PNG z wyborem najmniejszego formatu) + minifikacja i kompresja Brotli/Gzip wszystkich zasobów webowych.' },
+        { type: 'new', text: 'Custom dropdown zakładek w Ustawieniach na telefonie z identycznymi ikonkami SVG jak na PC i podziałem na Użytkownik / Administracja.' },
+        { type: 'new', text: 'Automatyczna instalacja dekoderów zewnętrznych przy pierwszej konfiguracji (OOBE) oraz przycisk „Zainstaluj” obok każdego dekodera opcjonalnego.' },
+        { type: 'imp', text: 'Pełny tryb ciemny mapy RF (CARTO Dark + ciemne kontrolki i etykiety), poprawiony układ pól QTH oraz automatyczna weryfikacja znaków i statków powietrznych równolegle w wielu bazach online.' },
+        { type: 'imp', text: 'Tryb dekodera IPTV bez napisu „Buforowanie” (czysty czarny ekran przy przełączaniu + mocniejszy preload sąsiednich kanałów) oraz realne polskie EPG z epg.ovh i programu TV Polsat.pl.' },
+        { type: 'fix', text: 'Poprawiona responsywność górnego paska na pośrednich szerokościach ekranu (821–1240 px), dopasowanie kolorów ekranu nagrywania do reszty aplikacji OLED oraz czyszczenie encji HTML (&amp;) w adresach logotypów IPTV.' },
+      ],
+    },
+    {
       version: '0.3.0-beta.29',
       title: 'Poprawka startu interfejsu (stepper Squelch)',
       items: [
         { type: 'fix', text: 'Naprawiono błąd inicjalizacji interfejsu przy uruchamianiu aplikacji (mobSqSteppers ReferenceError) oraz ostrzeżenie meta mobile-web-app-capable.' },
-      ],
-    },
-    {
-      version: '0.3.0-beta.28',
-      title: 'Stepper Squelch (+ / −) na telefony, mobilny skaner list i odświeżone „Co nowego”',
-      items: [
-        { type: 'new', text: 'Pionowy, smukły stepper Squelch (+ / wartość / −) na telefonach zamiast suwaka — dostępny zarówno w odsłuchu na żywo, jak i przy planowaniu nagrywania (Auto SNR i ręczny próg dBFS) oraz w edycji kanałów.' },
-        { type: 'fix', text: 'Skaner list kanałów jest teraz w pełni dostępny na telefonach bezpośrednio pod listą kanałów wraz z przyciskiem zarządzania listami skanowania.' },
-        { type: 'imp', text: 'Dopasowano wygląd okna „Co nowego” do matowej, grafitowej estetyki OLED reszty aplikacji RadioServer.' },
       ],
     },
     {
@@ -11674,7 +11922,7 @@
   function getEffectiveAppVersion() {
     if (state.appVersion) return state.appVersion;
     const first = RELEASE_CHANGELOG[0];
-    return first ? first.version : '0.3.0-beta.29';
+    return first ? first.version : '0.3.0-beta.30';
   }
 
   function renderWhatsNewModal(lastSeenVersion) {

@@ -82,7 +82,7 @@ mod web_assets {
     include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 }
 
-const LOGO_PNG: &[u8] = include_bytes!("static/logo.png");
+pub const LOGO_PNG: &[u8] = include_bytes!("static/logo.png");
 
 pub const AUDIO_FRAME_TAG: u8 = 0x02;
 
@@ -315,6 +315,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/driver/status", get(api_driver_status))
         .route("/api/driver/install", post(api_driver_install))
         .route("/api/decoders", get(api_decoders))
+        .route("/api/admin/decoders/install", post(api_admin_install_decoder))
         .route("/api/presets", get(api_presets))
         .route("/api/auth/logout", post(api_auth_logout))
         .route("/api/auth/password", post(api_auth_password))
@@ -368,6 +369,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/dab/probe", post(api_dab_probe))
         .route("/api/dab/icon/{sid}", get(api_dab_icon))
         .route("/api/station/logo", get(api_station_logo))
+        .route(
+            "/api/logos/upload",
+            post(api_upload_logo).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),
+        )
         // RF & Amateur Radio Map (APRS 2m, FT8/FT4, RTTY, Maidenhead QTH, Distance/Bearing)
         .route("/api/map/stations", get(api_map_stations).delete(api_map_clear))
         .route("/api/map/stations/verify", post(api_map_verify_station))
@@ -431,8 +436,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app.js", get(serve_js))
         .route("/audio-worklet.js", get(serve_worklet))
         .route("/manifest.json", get(serve_manifest))
+        .route("/logo.svg", get(serve_logo_svg))
         .route("/logo.png", get(serve_logo_png))
-        .route("/icon.png", get(serve_logo_png))
+        .route("/logo.jxl", get(serve_logo_jxl))
+        .route("/logo.avif", get(serve_logo_avif))
+        .route("/logo.webp", get(serve_logo_webp))
+        .route("/icon.png", get(serve_icon_png))
+        .route("/api/logos/{id}", get(api_serve_uploaded_logo))
+        .route("/api/iptv/logo", get(api_iptv_logo))
         .route("/api/auth/login", post(api_auth_login))
         .route("/api/auth/me", get(api_auth_me))
         .route("/api/version", get(api_version))
@@ -507,12 +518,52 @@ fn extract_token(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+fn accepts_encoding(headers: &HeaderMap, enc: &str) -> bool {
     headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_ascii_lowercase().contains("gzip"))
+        .map(|s| {
+            s.split(',').any(|part| {
+                let mut segs = part.trim().split(';');
+                let name = segs.next().unwrap_or("").trim();
+                if !name.eq_ignore_ascii_case(enc) {
+                    return false;
+                }
+                for param in segs {
+                    let p = param.trim().to_ascii_lowercase();
+                    if let Some(q) = p.strip_prefix("q=") {
+                        if q.trim().parse::<f32>().unwrap_or(1.0) <= 0.0 {
+                            return false;
+                        }
+                    }
+                }
+                true
+            })
+        })
         .unwrap_or(false)
+}
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    accepts_encoding(headers, "gzip")
+}
+
+fn accepts_brotli(headers: &HeaderMap) -> bool {
+    accepts_encoding(headers, "br")
+}
+
+fn header_accept(headers: &HeaderMap) -> &str {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("*/*")
+}
+
+fn gzip_dynamic_bytes(data: &[u8]) -> Option<Vec<u8>> {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+    let mut enc = GzEncoder::new(Vec::with_capacity(data.len() / 2), Compression::fast());
+    enc.write_all(data).ok()?;
+    enc.finish().ok()
 }
 
 fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
@@ -530,6 +581,7 @@ fn serve_precompressed_asset(
     headers: &HeaderMap,
     raw: &'static [u8],
     gz: &'static [u8],
+    br: &'static [u8],
     content_type: &'static str,
     etag: &'static str,
     cache_control: &'static str,
@@ -546,16 +598,21 @@ fn serve_precompressed_asset(
         return resp;
     }
 
-    let use_gz = accepts_gzip(headers);
-    let body: &'static [u8] = if use_gz { gz } else { raw };
+    let (body, encoding): (&'static [u8], Option<&'static str>) = if accepts_brotli(headers) {
+        (br, Some("br"))
+    } else if accepts_gzip(headers) {
+        (gz, Some("gzip"))
+    } else {
+        (raw, None)
+    };
     let mut resp = (StatusCode::OK, body).into_response();
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     h.insert(header::ETAG, HeaderValue::from_static(etag));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
     h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    if use_gz {
-        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    if let Some(enc) = encoding {
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static(enc));
     }
     if let Some(link) = preload_link {
         h.insert(header::LINK, HeaderValue::from_static(link));
@@ -568,6 +625,7 @@ async fn serve_index(headers: HeaderMap) -> Response {
         &headers,
         web_assets::INDEX_HTML_RAW,
         web_assets::INDEX_HTML_GZ,
+        web_assets::INDEX_HTML_BR,
         "text/html; charset=utf-8",
         web_assets::INDEX_HTML_ETAG,
         "no-store, no-cache, must-revalidate",
@@ -585,6 +643,7 @@ async fn serve_css(headers: HeaderMap, Query(q): Query<HashMap<String, String>>)
         &headers,
         web_assets::STYLE_CSS_RAW,
         web_assets::STYLE_CSS_GZ,
+        web_assets::STYLE_CSS_BR,
         "text/css; charset=utf-8",
         web_assets::STYLE_CSS_ETAG,
         cc,
@@ -602,6 +661,7 @@ async fn serve_js(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) 
         &headers,
         web_assets::APP_JS_RAW,
         web_assets::APP_JS_GZ,
+        web_assets::APP_JS_BR,
         "application/javascript; charset=utf-8",
         web_assets::APP_JS_ETAG,
         cc,
@@ -619,6 +679,7 @@ async fn serve_worklet(headers: HeaderMap, Query(q): Query<HashMap<String, Strin
         &headers,
         web_assets::WORKLET_JS_RAW,
         web_assets::WORKLET_JS_GZ,
+        web_assets::WORKLET_JS_BR,
         "application/javascript; charset=utf-8",
         web_assets::WORKLET_JS_ETAG,
         cc,
@@ -626,40 +687,268 @@ async fn serve_worklet(headers: HeaderMap, Query(q): Query<HashMap<String, Strin
     )
 }
 
-async fn serve_manifest() -> Response {
-    let manifest = r##"{"name":"RadioServer","short_name":"RadioServer","description":"RadioServer by Mandarin — WebSDR Receiver for RTL-SDR Blog V3 & V4","start_url":"/","display":"standalone","background_color":"#050507","theme_color":"#09090d","icons":[{"src":"/logo.png","sizes":"256x256","type":"image/png","purpose":"any"}]}"##;
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-        ],
-        manifest,
+async fn serve_manifest(headers: HeaderMap) -> Response {
+    serve_precompressed_asset(
+        &headers,
+        web_assets::MANIFEST_JSON_RAW,
+        web_assets::MANIFEST_JSON_GZ,
+        web_assets::MANIFEST_JSON_BR,
+        "application/manifest+json; charset=utf-8",
+        web_assets::MANIFEST_JSON_ETAG,
+        "public, max-age=86400",
+        None,
     )
-        .into_response()
 }
 
-async fn serve_logo_png(headers: HeaderMap) -> Response {
-    if etag_matches(&headers, web_assets::LOGO_PNG_ETAG) {
+async fn serve_logo_svg(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let cc = if q.contains_key("v") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=604800"
+    };
+    serve_precompressed_asset(
+        &headers,
+        web_assets::LOGO_SVG_RAW,
+        web_assets::LOGO_SVG_GZ,
+        web_assets::LOGO_SVG_BR,
+        "image/svg+xml; charset=utf-8",
+        web_assets::LOGO_SVG_ETAG,
+        cc,
+        None,
+    )
+}
+
+fn build_negotiated_image_response(
+    headers: &HeaderMap,
+    content_type: String,
+    bytes: Vec<u8>,
+    etag: String,
+    cache_control: &'static str,
+    is_svg: bool,
+    vary_accept: bool,
+) -> Response {
+    let vary_val = if is_svg {
+        "Accept-Encoding"
+    } else if vary_accept {
+        "Accept"
+    } else {
+        "Accept-Encoding"
+    };
+    if etag_matches(headers, &etag) {
         let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        if let Ok(hv) = HeaderValue::from_str(&etag) {
+            resp.headers_mut().insert(header::ETAG, hv);
+        }
         resp.headers_mut()
-            .insert(header::ETAG, HeaderValue::from_static(web_assets::LOGO_PNG_ETAG));
-        resp.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=604800, immutable"),
-        );
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
+        resp.headers_mut()
+            .insert(header::VARY, HeaderValue::from_static(vary_val));
         return resp;
     }
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "image/png"),
-            (header::ETAG, web_assets::LOGO_PNG_ETAG),
-            (header::CACHE_CONTROL, "public, max-age=604800, immutable"),
-        ],
-        LOGO_PNG,
-    )
-        .into_response()
+
+    let (body, gz_used) = if is_svg && accepts_gzip(headers) {
+        if let Some(gz) = gzip_dynamic_bytes(&bytes) {
+            if gz.len() < bytes.len() {
+                (gz, true)
+            } else {
+                (bytes, false)
+            }
+        } else {
+            (bytes, false)
+        }
+    } else {
+        (bytes, false)
+    };
+
+    let mut resp = (StatusCode::OK, body).into_response();
+    let h = resp.headers_mut();
+    if let Ok(hv) = HeaderValue::from_str(&content_type) {
+        h.insert(header::CONTENT_TYPE, hv);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&etag) {
+        h.insert(header::ETAG, hv);
+    }
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
+    h.insert(header::VARY, HeaderValue::from_static(vary_val));
+    if gz_used {
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    resp
+}
+
+async fn serve_logo_png(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let cc = if q.contains_key("v") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=604800"
+    };
+    let (ct, bytes, etag) = state
+        .logos
+        .serve_app_logo_raster(LOGO_PNG, header_accept(&headers), None);
+    build_negotiated_image_response(&headers, ct, bytes, etag, cc, false, true)
+}
+
+async fn serve_logo_jxl(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let (ct, bytes, etag) = state
+        .logos
+        .serve_app_logo_raster(LOGO_PNG, "image/jxl", Some("jxl"));
+    build_negotiated_image_response(&headers, ct, bytes, etag, "public, max-age=604800", false, false)
+}
+
+async fn serve_logo_avif(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let (ct, bytes, etag) = state
+        .logos
+        .serve_app_logo_raster(LOGO_PNG, "image/avif", Some("avif"));
+    build_negotiated_image_response(&headers, ct, bytes, etag, "public, max-age=604800", false, false)
+}
+
+async fn serve_logo_webp(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let (ct, bytes, etag) = state
+        .logos
+        .serve_app_logo_raster(LOGO_PNG, "image/webp", Some("webp"));
+    build_negotiated_image_response(&headers, ct, bytes, etag, "public, max-age=604800", false, false)
+}
+
+/// Always serves optimized PNG (required for iOS `apple-touch-icon` and PWA manifest fallback).
+async fn serve_icon_png(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let cc = if q.contains_key("v") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=604800"
+    };
+    let (ct, bytes, etag) = state
+        .logos
+        .serve_app_logo_raster(LOGO_PNG, "image/png", Some("png"));
+    build_negotiated_image_response(&headers, ct, bytes, etag, cc, false, false)
+}
+
+#[derive(Deserialize)]
+struct UploadLogoJsonReq {
+    data_url: String,
+}
+
+async fn api_upload_logo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(_user) = extract_token(&headers).and_then(|t| state.auth.session_user(&t)) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    let ct_hdr = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let (raw_bytes, mime_hint): (Vec<u8>, Option<String>) = if ct_hdr.contains("application/json") {
+        match serde_json::from_slice::<UploadLogoJsonReq>(&body) {
+            Ok(req) => match crate::logos::decode_data_image_url(req.data_url.trim()) {
+                Some((m, b)) => (b, Some(m)),
+                None => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "ok": false, "message": "Nieprawidłowe dane obrazu (data:image/...)." })),
+                    )
+                        .into_response();
+                }
+            },
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "message": "Nieprawidłowe żądanie JSON." })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        (body.to_vec(), if ct_hdr.is_empty() { None } else { Some(ct_hdr) })
+    };
+
+    let logos = state.logos.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        logos.store_uploaded_logo(&raw_bytes, mime_hint.as_deref())
+    })
+    .await;
+
+    match res {
+        Ok(Ok(info)) => Json(serde_json::json!({
+            "ok": true,
+            "id": info.id,
+            "url": info.url,
+            "is_svg": info.is_svg,
+            "original_bytes": info.original_bytes,
+            "smallest_bytes": info.smallest_bytes,
+            "variants": info.variants,
+        }))
+        .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "message": format!("Błąd przetwarzania logo: {}", e) })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_serve_uploaded_logo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let accept = header_accept(&headers);
+    if let Some((ct, bytes, etag, is_svg)) = state.logos.serve_uploaded_logo(&id, accept) {
+        let vary_accept = !is_svg && !id.contains('.');
+        return build_negotiated_image_response(
+            &headers,
+            ct,
+            bytes,
+            etag,
+            "public, max-age=31536000, immutable",
+            is_svg,
+            vary_accept,
+        );
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+async fn api_iptv_logo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(url) = q.get("url").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let accept = header_accept(&headers);
+    if let Some((ct, bytes, etag, is_svg)) = state.logos.get_or_fetch_iptv_logo(url, accept).await {
+        return build_negotiated_image_response(
+            &headers,
+            ct,
+            bytes,
+            etag,
+            "public, max-age=604800",
+            is_svg,
+            !is_svg,
+        );
+    }
+    StatusCode::NOT_FOUND.into_response()
 }
 
 #[derive(Serialize)]
@@ -842,6 +1131,51 @@ async fn api_driver_install() -> Json<WinDriverInstallResult> {
 
 async fn api_decoders() -> Json<Vec<crate::dsp::digital::external::DecoderStatus>> {
     Json(probe_all_decoders())
+}
+
+#[derive(Deserialize)]
+struct InstallDecoderReq {
+    tool: String,
+}
+
+async fn api_admin_install_decoder(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<InstallDecoderReq>,
+) -> Response {
+    let Some(tok) = extract_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "message": "Wymagane logowanie." })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state.auth.require_permission(&tok, "tab_manage") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
+        )
+            .into_response();
+    }
+    let tool = req.tool.trim().to_string();
+    if !crate::dsp::digital::external::is_known_decoder_tool(&tool) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": format!("Nieznany dekoder: {}", tool) })),
+        )
+            .into_response();
+    }
+    let tool_bg = tool.clone();
+    tokio::spawn(async move {
+        let _ = crate::dsp::digital::external::install_external_decoder(&tool_bg).await;
+    });
+    Json(serde_json::json!({
+        "ok": true,
+        "started": true,
+        "tool": tool,
+        "decoders": probe_all_decoders(),
+    }))
+    .into_response()
 }
 
 async fn api_ntp_status() -> Json<crate::ntp::NtpStatus> {
@@ -1161,13 +1495,29 @@ async fn run_initial_server_provisioning(state: AppState) {
         }
     }
 
-    // 3. Finalize DSP & waterfall optimization
+    // 3. On Linux/Raspberry Pi fresh OOBE initialization, automatically install external SDR decoders
+    #[cfg(not(windows))]
+    {
+        {
+            let mut p = state.provision_state.write();
+            p.progress_pct = 70;
+            p.stage = "install_decoders".to_string();
+            p.message = "Instalowanie dekoderów SDR (FreeDV, M17, TETRA, DSD-FME, NRSC5, WSJT-X, ADS-B)...".to_string();
+        }
+        let _ = tokio::time::timeout(
+            Duration::from_secs(240),
+            crate::dsp::digital::external::install_external_decoder("all"),
+        )
+        .await;
+    }
+
+    // 4. Finalize DSP & waterfall optimization
     {
         let mut p = state.provision_state.write();
-        p.progress_pct = 84;
+        p.progress_pct = 88;
         p.stage = "optimize_dsp".to_string();
         p.message = if iq_blocks > 0 {
-            "Test RTL-SDR OK (2.400 MSPS) — optymalizacja silnika FFT, Waterfall i Audio...".to_string()
+            "Test RTL-SDR OK (2.048 MSPS) — optymalizacja silnika FFT, Waterfall i Audio...".to_string()
         } else {
             "Optymalizacja silnika FFT (4096), Waterfall (30 FPS) i parametrów serwera...".to_string()
         };
@@ -1695,10 +2045,12 @@ async fn api_dab_probe(
 
 async fn api_dab_icon(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(sid): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let name_hint = params.get("name").map(|s| s.as_str()).unwrap_or(&sid);
+    let accept = header_accept(&headers);
     // 1. Live in-memory over-the-air DAB+ MOT Slideshow image (highest priority!)
     if let Some((ct, bytes)) = state.broadcast_store.dab_icons.read().get(&sid).cloned() {
         return (
@@ -1711,17 +2063,22 @@ async fn api_dab_icon(
         )
             .into_response();
     }
-    // 2. Real station logo from local ./logo_cache/ or open Radio-Browser API
-    if let Some((ct, bytes)) = state.logos.get_or_fetch_logo(Some(&sid), name_hint).await {
-        return (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, ct),
-                (header::CACHE_CONTROL, "public, max-age=3600".to_string()),
-            ],
+    // 2. Real station logo from local ./logo_cache/ or open Radio-Browser API (smallest supported format!)
+    if let Some((ct, bytes, etag)) = state
+        .logos
+        .get_or_fetch_logo_negotiated(Some(&sid), name_hint, accept)
+        .await
+    {
+        let is_svg = ct.contains("svg");
+        return build_negotiated_image_response(
+            &headers,
+            ct,
             bytes,
-        )
-            .into_response();
+            etag,
+            "public, max-age=86400",
+            is_svg,
+            !is_svg,
+        );
     }
     // 3. Offline fallback SVG monogram
     let (ct, bytes) = state.broadcast_store.get_icon_or_svg(&sid, name_hint);
@@ -1730,10 +2087,12 @@ async fn api_dab_icon(
 
 async fn api_station_logo(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let raw_name = params.get("name").map(|s| s.as_str()).unwrap_or("");
     let pi = params.get("pi").map(|s| s.as_str()).unwrap_or("");
+    let accept = header_accept(&headers);
     let canonical = if !pi.is_empty() {
         crate::dsp::digital::native::lookup_polish_rds_pi(pi)
     } else {
@@ -1741,16 +2100,21 @@ async fn api_station_logo(
     };
     let effective_name = canonical.unwrap_or(raw_name);
 
-    if let Some((ct, bytes)) = state.logos.get_or_fetch_logo(None, effective_name).await {
-        return (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, ct),
-                (header::CACHE_CONTROL, "public, max-age=3600".to_string()),
-            ],
+    if let Some((ct, bytes, etag)) = state
+        .logos
+        .get_or_fetch_logo_negotiated(None, effective_name, accept)
+        .await
+    {
+        let is_svg = ct.contains("svg");
+        return build_negotiated_image_response(
+            &headers,
+            ct,
             bytes,
-        )
-            .into_response();
+            etag,
+            "public, max-age=86400",
+            is_svg,
+            !is_svg,
+        );
     }
     let key = if !effective_name.is_empty() { effective_name } else { "FM" };
     let (ct, bytes) = state.broadcast_store.get_icon_or_svg(key, effective_name);
@@ -4243,7 +4607,7 @@ async fn api_presets_catalog(State(state): State<AppState>) -> Json<serde_json::
 async fn api_admin_upsert_preset(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(ch): Json<PredefinedChannel>,
+    Json(mut ch): Json<PredefinedChannel>,
 ) -> Response {
     let Some(tok) = extract_token(&headers) else {
         return (
@@ -4258,6 +4622,28 @@ async fn api_admin_upsert_preset(
             Json(serde_json::json!({ "ok": false, "message": e.to_string() })),
         )
             .into_response();
+    }
+    // Transparently optimize & transcode any inline data:image/... logos into /api/logos/<id>
+    if ch.logo_url.trim().starts_with("data:image/")
+        || ch.dab_stations.iter().any(|s| s.logo_url.trim().starts_with("data:image/"))
+    {
+        let logos = state.logos.clone();
+        let mut ch_in = ch.clone();
+        if let Ok(updated) = tokio::task::spawn_blocking(move || {
+            if let Some(u) = logos.ingest_data_url(&ch_in.logo_url) {
+                ch_in.logo_url = u;
+            }
+            for sub in ch_in.dab_stations.iter_mut() {
+                if let Some(u) = logos.ingest_data_url(&sub.logo_url) {
+                    sub.logo_url = u;
+                }
+            }
+            ch_in
+        })
+        .await
+        {
+            ch = updated;
+        }
     }
     match state.preset_store.upsert(ch) {
         Ok(saved) => Json(serde_json::json!({
@@ -4382,10 +4768,17 @@ async fn api_user_add_group_channel(
         )
             .into_response();
     };
-    // Auto-attach Admin logo matching this frequency if user didn't provide one
+    // Auto-attach Admin logo matching this frequency if user didn't provide one,
+    // or optimize inline data:image/... logo automatically into /api/logos/<id>
     if ch.logo_url.trim().is_empty() {
         if let Some(logo) = state.preset_store.find_logo_for_freq(ch.freq_hz) {
             ch.logo_url = logo;
+        }
+    } else if ch.logo_url.trim().starts_with("data:image/") {
+        let logos = state.logos.clone();
+        let raw_url = ch.logo_url.clone();
+        if let Ok(Some(new_url)) = tokio::task::spawn_blocking(move || logos.ingest_data_url(&raw_url)).await {
+            ch.logo_url = new_url;
         }
     }
     match state.auth.add_channel_to_group(&user.username, &group_id, ch) {
@@ -4740,6 +5133,8 @@ struct AddScheduleReq {
     auto_squelch: Option<bool>,
     #[serde(default)]
     snr_threshold_db: Option<f32>,
+    #[serde(default)]
+    smart_autocut_beta: Option<bool>,
 }
 
 async fn api_recordings_add_schedule(
@@ -4771,6 +5166,7 @@ async fn api_recordings_add_schedule(
         req.squelch_db,
         req.auto_squelch,
         req.snr_threshold_db,
+        req.smart_autocut_beta,
     ) {
         Ok(sched) => Json(serde_json::json!({ "ok": true, "schedule": sched })).into_response(),
         Err(e) => (
@@ -5399,18 +5795,27 @@ mod tests {
 
     #[test]
     fn test_web_assets_minified_and_precompressed() {
-        for (name, raw, gz, etag) in [
-            ("index.html", web_assets::INDEX_HTML_RAW, web_assets::INDEX_HTML_GZ, web_assets::INDEX_HTML_ETAG),
-            ("style.css", web_assets::STYLE_CSS_RAW, web_assets::STYLE_CSS_GZ, web_assets::STYLE_CSS_ETAG),
-            ("app.js", web_assets::APP_JS_RAW, web_assets::APP_JS_GZ, web_assets::APP_JS_ETAG),
-            ("audio-worklet.js", web_assets::WORKLET_JS_RAW, web_assets::WORKLET_JS_GZ, web_assets::WORKLET_JS_ETAG),
+        for (name, raw, gz, br, etag) in [
+            ("index.html", web_assets::INDEX_HTML_RAW, web_assets::INDEX_HTML_GZ, web_assets::INDEX_HTML_BR, web_assets::INDEX_HTML_ETAG),
+            ("style.css", web_assets::STYLE_CSS_RAW, web_assets::STYLE_CSS_GZ, web_assets::STYLE_CSS_BR, web_assets::STYLE_CSS_ETAG),
+            ("app.js", web_assets::APP_JS_RAW, web_assets::APP_JS_GZ, web_assets::APP_JS_BR, web_assets::APP_JS_ETAG),
+            ("audio-worklet.js", web_assets::WORKLET_JS_RAW, web_assets::WORKLET_JS_GZ, web_assets::WORKLET_JS_BR, web_assets::WORKLET_JS_ETAG),
+            ("manifest.json", web_assets::MANIFEST_JSON_RAW, web_assets::MANIFEST_JSON_GZ, web_assets::MANIFEST_JSON_BR, web_assets::MANIFEST_JSON_ETAG),
+            ("logo.svg", web_assets::LOGO_SVG_RAW, web_assets::LOGO_SVG_GZ, web_assets::LOGO_SVG_BR, web_assets::LOGO_SVG_ETAG),
         ] {
             assert!(!raw.is_empty(), "{name} raw must not be empty");
             assert!(gz.len() >= 18 && gz[0] == 0x1F && gz[1] == 0x8B, "{name} must have valid GZIP magic");
+            assert!(!br.is_empty(), "{name} Brotli must not be empty");
             assert!(
                 gz.len() < raw.len(),
                 "{name} gzipped ({}) must be smaller than raw ({})",
                 gz.len(),
+                raw.len()
+            );
+            assert!(
+                br.len() < raw.len(),
+                "{name} brotli ({}) must be smaller than raw ({})",
+                br.len(),
                 raw.len()
             );
             assert!(etag.starts_with("\"rs-") && etag.ends_with('"'), "{name} invalid ETag: {etag}");
@@ -5418,7 +5823,10 @@ mod tests {
         let html = std::str::from_utf8(web_assets::INDEX_HTML_RAW).unwrap();
         assert!(html.contains("/app.js?v="), "index.html must include versioned /app.js?v= for Cloudflare cache-busting");
         assert!(html.contains("/style.css?v="), "index.html must include versioned /style.css?v= for Cloudflare cache-busting");
+        assert!(html.contains("/logo.svg?v="), "index.html must include versioned /logo.svg?v=");
         let js = std::str::from_utf8(web_assets::APP_JS_RAW).unwrap();
         assert!(js.contains("/audio-worklet.js?v="), "app.js must include versioned /audio-worklet.js?v=");
+        let svg = std::str::from_utf8(web_assets::LOGO_SVG_RAW).unwrap();
+        assert!(svg.starts_with("<svg") && !svg.contains("CorelDRAW"), "logo.svg must be optimized");
     }
 }

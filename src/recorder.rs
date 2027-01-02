@@ -70,6 +70,10 @@ pub struct RecordingSchedule {
     /// Manual absolute carrier threshold (dBFS) used when `auto_squelch` is false.
     #[serde(default = "default_squelch")]
     pub squelch_db: f32,
+    /// BETA Smart Auto-Cut: records continuously with squelch wide open, automatically learns
+    /// the channel's background noise/hiss profile, and stitches ONLY real transmissions together!
+    #[serde(default)]
+    pub smart_autocut_beta: bool,
     pub start_ts: u64, // Unix epoch seconds
     pub end_ts: u64,   // Unix epoch seconds (max start + 24h, max now + 24h)
     pub created_at: u64,
@@ -224,6 +228,7 @@ impl RecorderManager {
         squelch_db: Option<f32>,
         auto_squelch: Option<bool>,
         snr_threshold_db: Option<f32>,
+        smart_autocut_beta: Option<bool>,
     ) -> Result<RecordingSchedule> {
         let now = now_secs();
         let clean_name = channel_name.trim().to_string();
@@ -275,6 +280,7 @@ impl RecorderManager {
             bail!("Przekroczono limit 30 godzin nagrań. Usuń stare nagrania w zakładce Replay lub poczekaj na automatyczne czyszczenie (7 dni).");
         }
 
+        let want_autocut = !want_continuous && smart_autocut_beta.unwrap_or(false);
         let sched = RecordingSchedule {
             id: format!("sch_{}", now_millis()),
             username: username.to_string(),
@@ -285,6 +291,7 @@ impl RecorderManager {
             auto_squelch: auto_squelch.unwrap_or(true),
             snr_threshold_db: snr_threshold_db.unwrap_or(4.5).clamp(2.0, 24.0),
             squelch_db: squelch_db.unwrap_or(-88.0).clamp(-115.0, -10.0),
+            smart_autocut_beta: want_autocut,
             start_ts,
             end_ts,
             created_at: now,
@@ -599,8 +606,224 @@ struct ActiveRecSession {
     last_flush_ts: tokio::time::Instant,
     /// Locked adaptive RF noise floor (dBFS) measured before this transmission started
     noise_floor_db: f32,
+    /// Optional BETA Smart Auto-Cut analyzer (active when `schedule.smart_autocut_beta` is true)
+    smart_autocut: Option<SmartAutoCutAnalyzer>,
     ddc: DigitalDownConverter,
     demod: Demodulator,
+}
+
+/// BETA Smart Auto-Cut Engine: continuously analyzes demodulated audio in 50 ms frames,
+/// automatically learns the channel's background hiss/noise fingerprint (Voice-band 300–2800 Hz
+/// vs High-freq Hiss >2.8 kHz + FM quieting + RF floor), discards pure static, and seamlessly
+/// stitches active transmissions together with 400 ms pre-roll & click-free 10 ms fades!
+struct SmartAutoCutAnalyzer {
+    frame_buf: Vec<i16>,
+    /// Pre-roll ring of recent 50 ms frames (max 8 frames = 400 ms) so first words are NEVER cut off
+    preroll: std::collections::VecDeque<Vec<i16>>,
+    // 1-pole filter states (48 kHz)
+    dc_state: f32,
+    lp_state: f32,
+    // Adaptive background noise fingerprint
+    warmup_frames: u32,
+    bg_vh_db: f32,
+    bg_hiss_db: f32,
+    bg_rms_db: f32,
+    bg_rf_db: f32,
+    // Gate state machine
+    active: bool,
+    need_fade_in: bool,
+    has_written_any: bool,
+    consec_active: u32,
+    hang_frames_left: u32,
+}
+
+impl SmartAutoCutAnalyzer {
+    const FRAME_SAMPLES: usize = 2400; // 50 ms @ 48 kHz
+    const PREROLL_FRAMES: usize = 8;   // 400 ms look-back
+    const HANG_FRAMES: u32 = 28;       // 1.4 s natural speech hangover
+    const FADE_SAMPLES: usize = 480;   // 10 ms click-free stitch fade
+
+    fn new(initial_rf_db: f32) -> Self {
+        Self {
+            frame_buf: Vec::with_capacity(Self::FRAME_SAMPLES * 2),
+            preroll: std::collections::VecDeque::with_capacity(Self::PREROLL_FRAMES + 1),
+            dc_state: 0.0,
+            lp_state: 0.0,
+            warmup_frames: 0,
+            bg_vh_db: 0.0,
+            bg_hiss_db: -25.0,
+            bg_rms_db: -25.0,
+            bg_rf_db: initial_rf_db,
+            active: false,
+            need_fade_in: false,
+            has_written_any: false,
+            consec_active: 0,
+            hang_frames_left: 0,
+        }
+    }
+
+    /// Feeds continuous 48 kHz PCM audio and current RF channel power (`cur_rf_db`),
+    /// appending ONLY detected non-noise transmissions (stitched cleanly) to `out`.
+    fn process(&mut self, pcm: &[i16], cur_rf_db: f32, out: &mut Vec<i16>) {
+        self.frame_buf.extend_from_slice(pcm);
+        while self.frame_buf.len() >= Self::FRAME_SAMPLES {
+            let frame: Vec<i16> = self.frame_buf.drain(..Self::FRAME_SAMPLES).collect();
+            self.process_frame(frame, cur_rf_db, out);
+        }
+    }
+
+    fn process_frame(&mut self, mut frame: Vec<i16>, cur_rf_db: f32, out: &mut Vec<i16>) {
+        let mut voice_sq = 0.0f64;
+        let mut hiss_sq = 0.0f64;
+        let mut total_sq = 0.0f64;
+
+        for &s in &frame {
+            let x = s as f32 / 32768.0;
+            // Gentle DC blocker (~30 Hz)
+            self.dc_state += 0.004 * (x - self.dc_state);
+            let ac = x - self.dc_state;
+            // 1-pole low-pass (~2.8 kHz @ 48 kHz) separates speech band from FM hiss band
+            self.lp_state += 0.27 * (ac - self.lp_state);
+            let voice = self.lp_state;
+            let hiss = ac - voice;
+            voice_sq += (voice * voice) as f64;
+            hiss_sq += (hiss * hiss) as f64;
+            total_sq += (ac * ac) as f64;
+        }
+
+        let inv_n = 1.0 / (frame.len().max(1) as f64);
+        let voice_rms = (voice_sq * inv_n).sqrt() as f32;
+        let hiss_rms = (hiss_sq * inv_n).sqrt() as f32;
+        let total_rms = (total_sq * inv_n).sqrt() as f32;
+
+        let voice_db = 20.0 * (voice_rms + 1e-6).log10();
+        let hiss_db = 20.0 * (hiss_rms + 1e-6).log10();
+        let total_db = 20.0 * (total_rms + 1e-6).log10();
+        let vh_db = voice_db - hiss_db;
+
+        // First 10 frames (0.5 s): establish initial channel background noise profile
+        if self.warmup_frames < 10 {
+            if self.warmup_frames == 0 {
+                self.bg_vh_db = vh_db;
+                self.bg_hiss_db = hiss_db;
+                self.bg_rms_db = total_db;
+                self.bg_rf_db = cur_rf_db;
+            } else {
+                self.bg_vh_db += 0.25 * (vh_db - self.bg_vh_db);
+                self.bg_hiss_db += 0.25 * (hiss_db - self.bg_hiss_db);
+                self.bg_rms_db += 0.25 * (total_db - self.bg_rms_db);
+                if cur_rf_db < self.bg_rf_db {
+                    self.bg_rf_db += 0.35 * (cur_rf_db - self.bg_rf_db);
+                } else {
+                    self.bg_rf_db += 0.15 * (cur_rf_db - self.bg_rf_db);
+                }
+            }
+            self.warmup_frames += 1;
+            self.push_preroll(frame);
+            return;
+        }
+
+        let voice_delta = vh_db - self.bg_vh_db;
+        let hiss_drop = self.bg_hiss_db - hiss_db;
+        let rms_jump = total_db - self.bg_rms_db;
+        let rf_snr = cur_rf_db - self.bg_rf_db;
+
+        // Classify whether this 50 ms frame contains genuine non-noise activity:
+        // 1) Speech/tone spectral dominance over learned static hiss
+        // 2) FM carrier quieting (high-freq hiss drops sharply while voice/carrier is present)
+        // 3) Clear RF carrier jump accompanied by audio deviation
+        // 4) Strong non-hiss audio transient (AM/SSB voice peak)
+        let frame_active = (voice_delta >= 5.5 && voice_db > -52.0)
+            || (hiss_drop >= 6.0 && (rf_snr >= 2.0 || voice_db > -48.0))
+            || (rf_snr >= 4.0 && (voice_delta >= 2.5 || rms_jump.abs() >= 3.0))
+            || (rms_jump >= 8.0 && voice_delta >= 1.5);
+
+        if frame_active {
+            self.consec_active = self.consec_active.saturating_add(1);
+            if !self.active && self.consec_active >= 2 {
+                self.active = true;
+                self.need_fade_in = true;
+                self.hang_frames_left = Self::HANG_FRAMES;
+                // Insert subtle 220 ms silence divider between distinct stitched transmissions
+                if self.has_written_any {
+                    out.resize(out.len() + 10_560, 0);
+                }
+                // Flush 400 ms pre-roll so the beginning of the transmission is never clipped!
+                let mut first = true;
+                while let Some(mut pre) = self.preroll.pop_front() {
+                    if first {
+                        Self::apply_fade_in(&mut pre);
+                        first = false;
+                        self.need_fade_in = false;
+                    }
+                    out.extend_from_slice(&pre);
+                    self.has_written_any = true;
+                }
+            }
+            if self.active {
+                self.hang_frames_left = Self::HANG_FRAMES;
+                if self.need_fade_in {
+                    Self::apply_fade_in(&mut frame);
+                    self.need_fade_in = false;
+                }
+                out.extend_from_slice(&frame);
+                self.has_written_any = true;
+            } else {
+                self.push_preroll(frame);
+            }
+        } else {
+            self.consec_active = 0;
+            if self.active {
+                if self.hang_frames_left > 0 {
+                    self.hang_frames_left -= 1;
+                    if self.hang_frames_left == 0 {
+                        Self::apply_fade_out(&mut frame);
+                        self.active = false;
+                    }
+                    out.extend_from_slice(&frame);
+                    self.has_written_any = true;
+                } else {
+                    self.active = false;
+                    self.push_preroll(frame);
+                }
+            } else {
+                // Idle background frame -> continuously refine the channel's noise fingerprint!
+                self.bg_vh_db += 0.035 * (vh_db - self.bg_vh_db);
+                self.bg_hiss_db += 0.035 * (hiss_db - self.bg_hiss_db);
+                self.bg_rms_db += 0.035 * (total_db - self.bg_rms_db);
+                if cur_rf_db < self.bg_rf_db {
+                    self.bg_rf_db += 0.12 * (cur_rf_db - self.bg_rf_db);
+                } else if rf_snr < 2.0 {
+                    self.bg_rf_db += 0.02 * (cur_rf_db - self.bg_rf_db);
+                }
+                self.push_preroll(frame);
+            }
+        }
+    }
+
+    fn push_preroll(&mut self, frame: Vec<i16>) {
+        if self.preroll.len() >= Self::PREROLL_FRAMES {
+            self.preroll.pop_front();
+        }
+        self.preroll.push_back(frame);
+    }
+
+    fn apply_fade_in(samples: &mut [i16]) {
+        let n = samples.len().min(Self::FADE_SAMPLES);
+        for (i, s) in samples.iter_mut().take(n).enumerate() {
+            let g = i as f32 / n as f32;
+            *s = (*s as f32 * g) as i16;
+        }
+    }
+
+    fn apply_fade_out(samples: &mut [i16]) {
+        let len = samples.len();
+        let n = len.min(Self::FADE_SAMPLES);
+        for i in 0..n {
+            let g = (n - 1 - i) as f32 / n as f32;
+            samples[len - n + i] = (samples[len - n + i] as f32 * g) as i16;
+        }
+    }
 }
 
 impl ActiveRecSession {
@@ -619,6 +842,11 @@ impl ActiveRecSession {
 
         let spec = sched.mode.spec();
         let ddc_rate = Demodulator::required_ddc_rate(sched.mode);
+        let smart_autocut = if sched.smart_autocut_beta && !sched.continuous_fm {
+            Some(SmartAutoCutAnalyzer::new(noise_floor_db))
+        } else {
+            None
+        };
         Ok(Self {
             schedule: sched,
             clip_id,
@@ -632,6 +860,7 @@ impl ActiveRecSession {
             last_signal_ts: tokio::time::Instant::now(),
             last_flush_ts: tokio::time::Instant::now(),
             noise_floor_db,
+            smart_autocut,
             ddc: DigitalDownConverter::new(ddc_rate, spec.default_low_cut, spec.default_high_cut),
             demod: Demodulator::new(),
         })
@@ -904,8 +1133,10 @@ pub async fn run_background_recorder(
                 params.low_cut_hz = spec.default_low_cut;
                 params.high_cut_hz = spec.default_high_cut;
                 // Give demodulator 4 dB extra margin below hold threshold so audio is NEVER prematurely muted!
-                params.squelch_db = if rec.schedule.continuous_fm {
-                    -120.0
+                // In BETA Smart Auto-Cut mode, keep demodulator squelch wide open (-125 dBFS) so the
+                // audio analyzer sees the full continuous stream and stitches only real transmissions.
+                params.squelch_db = if rec.schedule.continuous_fm || rec.schedule.smart_autocut_beta {
+                    -125.0
                 } else {
                     (hold_thresh_db - 4.0).clamp(-118.0, -15.0)
                 };
@@ -918,23 +1149,37 @@ pub async fn run_background_recorder(
                 params.fm_dehiss = rec.schedule.continuous_fm;
 
                 let res = rec.demod.demodulate(&bb_buf, &params);
-                let carrier_present = rec.schedule.continuous_fm || cur_db >= hold_thresh_db;
-
-                if carrier_present {
-                    rec.last_signal_ts = tokio::time::Instant::now();
-                    rec.write_audio_pcm(&res.audio_pcm);
-                    active = Some(rec);
-                } else if rec.last_signal_ts.elapsed() < Duration::from_millis(2000) {
-                    // 2.0 s carrier hang time so brief fades & pauses between words never chop clips
-                    rec.write_audio_pcm(&res.audio_pcm);
+                if rec.schedule.smart_autocut_beta && !rec.schedule.continuous_fm {
+                    // BETA Smart Auto-Cut: runs continuously across the scheduled window,
+                    // learns channel static/hiss, and writes ONLY stitched non-noise transmissions!
+                    let mut stitched = Vec::new();
+                    if let Some(ref mut analyzer) = rec.smart_autocut {
+                        analyzer.process(&res.audio_pcm, cur_db, &mut stitched);
+                    }
+                    if !stitched.is_empty() {
+                        rec.last_signal_ts = tokio::time::Instant::now();
+                        rec.write_audio_pcm(&stitched);
+                    }
                     active = Some(rec);
                 } else {
-                    // Seed probe noise floor with the latest quiet floor before closing
-                    if let Some(p) = probes.get_mut(&rec.schedule.id) {
-                        p.noise_floor_db = rec.noise_floor_db;
+                    let carrier_present = rec.schedule.continuous_fm || cur_db >= hold_thresh_db;
+
+                    if carrier_present {
+                        rec.last_signal_ts = tokio::time::Instant::now();
+                        rec.write_audio_pcm(&res.audio_pcm);
+                        active = Some(rec);
+                    } else if rec.last_signal_ts.elapsed() < Duration::from_millis(2000) {
+                        // 2.0 s carrier hang time so brief fades & pauses between words never chop clips
+                        rec.write_audio_pcm(&res.audio_pcm);
+                        active = Some(rec);
+                    } else {
+                        // Seed probe noise floor with the latest quiet floor before closing
+                        if let Some(p) = probes.get_mut(&rec.schedule.id) {
+                            p.noise_floor_db = rec.noise_floor_db;
+                        }
+                        rec.finalize(&mgr);
+                        *mgr.active_channel.write() = None;
                     }
-                    rec.finalize(&mgr);
-                    *mgr.active_channel.write() = None;
                 }
             }
             continue;
@@ -952,14 +1197,14 @@ pub async fn run_background_recorder(
             if mgr.user_quota_remaining(&sched.username) < 5.0 {
                 continue;
             }
-            if sched.continuous_fm {
-                match ActiveRecSession::open(sched.clone(), -120.0) {
+            if sched.continuous_fm || sched.smart_autocut_beta {
+                match ActiveRecSession::open(sched.clone(), -92.0) {
                     Ok(rec) => {
                         *mgr.active_channel.write() = Some(sched.channel_name.clone());
                         active = Some(rec);
                         break;
                     }
-                    Err(e) => warn!("Failed to start FM MP3 recording: {}", e),
+                    Err(e) => warn!("Failed to start continuous/smart-autocut MP3 recording: {}", e),
                 }
             } else {
                 // Dedicated per-channel DDC + adaptive SNR squelch probe
@@ -1121,5 +1366,72 @@ mod tests {
         }
         let (trig_hi, _) = p2.eval_power(-53.0, true, 4.5, -88.0);
         assert!(trig_hi, "Signal +7 dB above elevated -60 dBFS floor must trigger!");
+    }
+
+    #[test]
+    fn test_smart_autocut_beta_learns_fm_hiss_and_stitches_voice_segments() {
+        let mut analyzer = SmartAutoCutAnalyzer::new(-90.0);
+        let mut out: Vec<i16> = Vec::new();
+        let mut rng: u32 = 0x1234_5678;
+        let mut next_hiss = |n: usize| -> Vec<i16> {
+            let mut v = Vec::with_capacity(n);
+            for _ in 0..n {
+                // Deterministic xorshift32 white-noise FM static hiss
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                let norm = ((rng as i32) as f32) / (i32::MAX as f32);
+                v.push((norm * 6500.0) as i16);
+            }
+            v
+        };
+        let make_voice = |freq_hz: f32, n: usize| -> Vec<i16> {
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / REC_SAMPLE_RATE as f32;
+                    let sig = 0.65 * (TAU * freq_hz * t).sin() + 0.35 * (TAU * (freq_hz * 1.45) * t).sin();
+                    (sig * 14000.0) as i16
+                })
+                .collect()
+        };
+
+        // 1.5 s continuous FM static hiss -> learns channel noise, emits ZERO samples!
+        let hiss1 = next_hiss(REC_SAMPLE_RATE as usize * 3 / 2);
+        analyzer.process(&hiss1, -90.0, &mut out);
+        assert!(
+            out.is_empty(),
+            "Steady channel static hiss must produce 0 stitched samples, got {}",
+            out.len()
+        );
+
+        // 0.7 s voice transmission #1 (1 kHz formant + FM quieting + RF carrier)
+        let voice1 = make_voice(950.0, REC_SAMPLE_RATE as usize * 7 / 10);
+        analyzer.process(&voice1, -76.0, &mut out);
+        let after_v1 = out.len();
+        assert!(after_v1 > 0, "First voice transmission must be captured");
+
+        // 3.0 s static hiss pause -> hangover closes cleanly, remaining hiss discarded
+        let hiss2 = next_hiss(REC_SAMPLE_RATE as usize * 3);
+        analyzer.process(&hiss2, -90.0, &mut out);
+        let after_pause = out.len();
+
+        // 0.7 s voice transmission #2 (780 Hz formant)
+        let voice2 = make_voice(780.0, REC_SAMPLE_RATE as usize * 7 / 10);
+        analyzer.process(&voice2, -78.0, &mut out);
+        assert!(
+            out.len() > after_pause + 10_560,
+            "Second voice burst must be stitched after silence divider"
+        );
+
+        // Final 2.5 s static hiss -> closes smoothly; total stitched output much shorter than 8.4 s input
+        let hiss3 = next_hiss(REC_SAMPLE_RATE as usize * 5 / 2);
+        analyzer.process(&hiss3, -90.0, &mut out);
+        let total_in_samples = hiss1.len() + voice1.len() + hiss2.len() + voice2.len() + hiss3.len();
+        assert!(
+            out.len() < total_in_samples * 65 / 100,
+            "Smart Auto-Cut must discard dead static pauses (out={} vs in={})",
+            out.len(),
+            total_in_samples
+        );
     }
 }

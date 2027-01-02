@@ -1060,6 +1060,27 @@ impl AuthManager {
         save_db(&db)?;
         Ok(())
     }
+
+    /// Backfill: converts any legacy inline `data:image/...` logos in user channel groups
+    /// into deduplicated, optimized `/api/logos/<id>` URLs and persists `mandarinsdr_users.json`.
+    pub fn migrate_inline_logos(&self, logos: &crate::logos::StationLogoManager) -> usize {
+        let mut db = self.db.write();
+        let mut migrated = 0usize;
+        for u in db.users.iter_mut() {
+            for g in u.groups.iter_mut() {
+                for ch in g.channels.iter_mut() {
+                    if let Some(new_url) = logos.ingest_data_url(&ch.logo_url) {
+                        ch.logo_url = new_url;
+                        migrated += 1;
+                    }
+                }
+            }
+        }
+        if migrated > 0 {
+            let _ = save_db(&db);
+        }
+        migrated
+    }
 }
 
 fn save_db(db: &UsersDb) -> Result<()> {
