@@ -1935,13 +1935,13 @@
       return `<div>
         <div class="perm-group-title">${escapeHtml(g.title)}</div>
         ${items.map((p) => {
-          const cur = state.admPermDraft[p.key] || 'default';
-          const roleDef = isAdm ? !!p.default_admin : !!p.default_user;
-          const eff = cur === 'allow' ? true : cur === 'deny' ? false : roleDef;
-          const effHint = cur === 'default'
-            ? `Domyślnie → ${roleDef ? 'Zezwolono' : 'Odmówiono'}`
-            : (cur === 'allow' ? 'Zezwolono (nadpisane)' : 'Odmówiono (nadpisane)');
-          return `<div class="perm-row">
+        const cur = state.admPermDraft[p.key] || 'default';
+        const roleDef = isAdm ? !!p.default_admin : !!p.default_user;
+        const eff = cur === 'allow' ? true : cur === 'deny' ? false : roleDef;
+        const effHint = cur === 'default'
+          ? `Domyślnie → ${roleDef ? 'Zezwolono' : 'Odmówiono'}`
+          : (cur === 'allow' ? 'Zezwolono (nadpisane)' : 'Odmówiono (nadpisane)');
+        return `<div class="perm-row">
             <div class="perm-row-info">
               <div class="perm-row-name">
                 <span>${escapeHtml(p.label)}</span>
@@ -1955,7 +1955,7 @@
               <button type="button" class="perm-tri-btn is-allow${cur === 'allow' ? ' active' : ''}" data-pkey="${escapeHtml(p.key)}" data-pval="allow" title="Zezwolono">✓</button>
             </div>
           </div>`;
-        }).join('')}
+      }).join('')}
       </div>`;
     }).join('');
 
@@ -2473,7 +2473,7 @@
   function applyMapTileLayer(map, style) {
     if (!map || !window.L) return;
     if (state.mapTileLayer) {
-      try { map.removeLayer(state.mapTileLayer); } catch (_) {}
+      try { map.removeLayer(state.mapTileLayer); } catch (_) { }
       state.mapTileLayer = null;
     }
     const s = style || state.mapTileStyle || 'osm';
@@ -2572,7 +2572,7 @@
           renderSstvGallery();
         }
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   function handleSstvStatus(st) {
@@ -2789,7 +2789,7 @@
         state.leafletMap.flyTo([st.lat, st.lon], 11, { duration: 0.65 });
         const mk = state.mapMarkersByCall && state.mapMarkersByCall[key];
         if (mk && typeof mk.openPopup === 'function') {
-          setTimeout(() => { try { mk.openPopup(); } catch (_) {} }, 450);
+          setTimeout(() => { try { mk.openPopup(); } catch (_) { } }, 450);
         }
       }
     }, 120);
@@ -2838,7 +2838,7 @@
         const isVer = vi.status === 'verified';
         const adminBtns = isAdmin
           ? `<button type="button" class="map-st-act-btn" data-map-act="toggle-verify" data-call="${escapeHtml(s.callsign)}" data-next="${isVer ? '0' : '1'}" title="${isVer ? 'Cofnij weryfikację' : 'Oznacz ręcznie jako zweryfikowane'}">${isVer ? 'Cofnij ✓' : '✓ Zweryfikuj'}</button>`
-            + `<button type="button" class="map-st-act-btn is-danger" data-map-act="delete" data-call="${escapeHtml(s.callsign)}" title="Usuń stację z mapy">✕</button>`
+          + `<button type="button" class="map-st-act-btn is-danger" data-map-act="delete" data-call="${escapeHtml(s.callsign)}" title="Usuń stację z mapy">✕</button>`
           : '';
         return `
           <div class="scan-row map-st-row${hiCls}" data-call="${escapeHtml(s.callsign)}" data-lat="${s.lat}" data-lon="${s.lon}" style="cursor:pointer">
@@ -2871,18 +2871,18 @@
               apiFetch('/api/map/stations/recheck', {
                 method: 'POST',
                 body: JSON.stringify({ callsign: call }),
-              }).catch(() => {});
+              }).catch(() => { });
             } else if (act === 'toggle-verify') {
               const verified = btn.dataset.next === '1';
               apiFetch('/api/map/stations/verify', {
                 method: 'POST',
                 body: JSON.stringify({ callsign: call, verified }),
-              }).catch(() => {});
+              }).catch(() => { });
             } else if (act === 'delete') {
               apiFetch('/api/map/stations/delete', {
                 method: 'POST',
                 body: JSON.stringify({ callsign: call }),
-              }).catch(() => {});
+              }).catch(() => { });
             }
             return;
           }
@@ -4053,7 +4053,7 @@
         if (state.audioCtx && state.audioCtx.state === 'running') {
           state.audioCtx.suspend();
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     state.iptvLocalMode = true;
@@ -5990,7 +5990,7 @@
         await apiFetch('/api/sstv/images', { method: 'DELETE' });
       }
     } catch (_) {
-      try { await apiFetch('/api/sstv/images', { method: 'DELETE' }); } catch (__) {}
+      try { await apiFetch('/api/sstv/images', { method: 'DELETE' }); } catch (__) { }
     }
   }
 
@@ -6014,7 +6014,7 @@
     selectMode('ism433', { autoTune: false });
   };
   if ($('btn-ism433-clear')) $('btn-ism433-clear').onclick = async () => {
-    try { await apiFetch('/api/ism433/sensors', { method: 'DELETE' }); } catch (_) {}
+    try { await apiFetch('/api/ism433/sensors', { method: 'DELETE' }); } catch (_) { }
     state.ism433Sensors = [];
     renderIsm433Sensors();
   };
@@ -6280,8 +6280,8 @@
   $('set-rtltcp-profile').onchange = (e) => {
     const p = e.target.value;
     const presets = {
-      lan:       { buf: 2,  snd: 1024, coal: 64,  nd: true },
-      wifi:      { buf: 8,  snd: 2048, coal: 256, nd: false },
+      lan: { buf: 2, snd: 1024, coal: 64, nd: true },
+      wifi: { buf: 8, snd: 2048, coal: 256, nd: false },
       wifi_weak: { buf: 16, snd: 4096, coal: 512, nd: false },
     };
     if (presets[p]) {
@@ -7942,7 +7942,7 @@
         sysUpdState.initialBootId = v.boot_id || null;
         if (v.version) sysUpdState.initialVersion = v.version;
       }
-    } catch (_) {}
+    } catch (_) { }
 
     try {
       const res = await apiFetch('/api/admin/update/apply', { method: 'POST' }).then((r) => r.json());
@@ -8947,7 +8947,7 @@
 
   function stopIptvPlayback(silent = false) {
     if (iptvState.hls) {
-      try { iptvState.hls.destroy(); } catch (_) {}
+      try { iptvState.hls.destroy(); } catch (_) { }
       iptvState.hls = null;
     }
     const vid = $('iptv-video');
@@ -8956,7 +8956,7 @@
         vid.pause();
         vid.removeAttribute('src');
         vid.load();
-      } catch (_) {}
+      } catch (_) { }
     }
     iptvState.activeUrl = '';
     if (!silent) {
@@ -8995,7 +8995,7 @@
     if (!vid) return;
     if (isDirectVideo) {
       vid.src = proxied;
-      vid.play().catch(() => {});
+      vid.play().catch(() => { });
       if ($('iptv-overlay')) $('iptv-overlay').classList.add('hidden');
       if ($('iptv-status-pill')) $('iptv-status-pill').textContent = 'LIVE';
       return;
@@ -9016,7 +9016,7 @@
         const lvls = (data && data.levels) || [];
         const maxH = lvls.reduce((m, l) => Math.max(m, l.height || 0), 0);
         if ($('iptv-status-pill')) $('iptv-status-pill').textContent = maxH ? `LIVE • ${maxH}p` : 'LIVE • HLS';
-        vid.play().catch(() => {});
+        vid.play().catch(() => { });
       });
       hls.on(HlsLib.Events.ERROR, (_ev, data) => {
         if (data && data.fatal) {
@@ -9032,7 +9032,7 @@
       vid.onloadedmetadata = () => {
         if ($('iptv-overlay')) $('iptv-overlay').classList.add('hidden');
         if ($('iptv-status-pill')) $('iptv-status-pill').textContent = 'LIVE • HLS';
-        vid.play().catch(() => {});
+        vid.play().catch(() => { });
       };
       vid.onerror = () => {
         if ($('iptv-status-pill')) $('iptv-status-pill').textContent = 'Błąd strumienia';
@@ -9092,7 +9092,7 @@
       const res = await apiFetch('/api/iptv/sources').then((r) => r.json());
       iptvState.adminSources = Array.isArray(res.sources) ? res.sources : [];
       renderIptvAdminSources();
-    } catch (_) {}
+    } catch (_) { }
   }
 
   function renderIptvAdminSources() {
@@ -9136,7 +9136,7 @@
           iptvState.adminSources = Array.isArray(res.sources) ? res.sources : [];
           renderIptvAdminSources();
           loadIptvCatalog(iptvState.category, { refresh: true });
-        } catch (_) {}
+        } catch (_) { }
       };
     });
   }
@@ -9324,8 +9324,8 @@
         : 'Rust DSP';
       const badgeTip = codec
         ? (codec.installed
-            ? `Wbudowany Rust DSP + zainstalowany koder ${codec.binary}`
-            : `Wbudowany Rust DSP działa od razu; opcjonalny zewnętrzny koder ${codec.binary} można doinstalować w „Kodery Plug & Play”.`)
+          ? `Wbudowany Rust DSP + zainstalowany koder ${codec.binary}`
+          : `Wbudowany Rust DSP działa od razu; opcjonalny zewnętrzny koder ${codec.binary} można doinstalować w „Kodery Plug & Play”.`)
         : '100% wbudowany silnik Rust DSP (bez zewnętrznych programów)';
       const bwStr = f.id === 'tv_iptv' ? 'Internet HLS/M3U' : `BW ${formatAdvBw(f.native_bw_hz || Math.abs((f.high_cut_hz || 0) - (f.low_cut_hz || 0)))}`;
       const bwWarn = (f.hw_limit_note && f.id !== 'tv_iptv') ? ' ⚠' : '';
@@ -9831,8 +9831,8 @@
   if ($('btn-adv-media-fs')) $('btn-adv-media-fs').onclick = () => {
     const vp = $('adv-media-viewport');
     if (!vp) return;
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    else if (vp.requestFullscreen) vp.requestFullscreen().catch(() => {});
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
+    else if (vp.requestFullscreen) vp.requestFullscreen().catch(() => { });
   };
   document.querySelectorAll('#iptv-cat-tabs [data-iptv-cat]').forEach((btn) => {
     btn.onclick = () => loadIptvCatalog(btn.dataset.iptvCat);
@@ -9861,8 +9861,8 @@
   if ($('btn-iptv-fs')) $('btn-iptv-fs').onclick = () => {
     const vid = $('iptv-video');
     if (!vid) return;
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    else if (vid.requestFullscreen) vid.requestFullscreen().catch(() => {});
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
+    else if (vid.requestFullscreen) vid.requestFullscreen().catch(() => { });
   };
 
   // ============================================================================
@@ -10032,7 +10032,7 @@
   function decDestroySlot(slot) {
     if (!slot) return;
     if (slot.hls) {
-      try { slot.hls.destroy(); } catch (_) {}
+      try { slot.hls.destroy(); } catch (_) { }
       slot.hls = null;
     }
     if (slot.video) {
@@ -10041,7 +10041,7 @@
         slot.video.removeAttribute('src');
         slot.video.load();
         if (slot.video.parentElement) slot.video.parentElement.removeChild(slot.video);
-      } catch (_) {}
+      } catch (_) { }
       slot.video = null;
     }
   }
@@ -10106,7 +10106,7 @@
     const isDirect = /\.(mp4|webm|ogg)(\?|$)/i.test(ch.url);
     if (isDirect) {
       vid.src = proxied;
-      vid.play().catch(() => {});
+      vid.play().catch(() => { });
       return slot;
     }
 
@@ -10128,7 +10128,7 @@
         hls.loadSource(proxied);
         hls.attachMedia(vid);
         hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
-          vid.play().catch(() => {});
+          vid.play().catch(() => { });
         });
         hls.on(HlsLib.Events.ERROR, (_ev, data) => {
           if (data && data.fatal) {
@@ -10146,7 +10146,7 @@
         });
       } else if (vid.canPlayType('application/vnd.apple.mpegurl')) {
         vid.src = proxied;
-        vid.play().catch(() => {});
+        vid.play().catch(() => { });
       }
     });
 
@@ -10267,7 +10267,7 @@
       slot.video.classList.add('is-active');
       slot.video.muted = decTv.userMuted;
       slot.video.volume = decTv.userVolume;
-      slot.video.play().catch(() => {});
+      slot.video.play().catch(() => { });
       if (slot.ready || slot.video.readyState >= 2) {
         instantHit = true;
         if ($('dec-loader')) $('dec-loader').classList.add('hidden');
@@ -10445,7 +10445,7 @@
     clearInterval(decTv.clockTimer);
     clearInterval(decTv.epgTickTimer);
     decDestroyAllSlots();
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
     if ($('iptv-decoder-screen')) $('iptv-decoder-screen').classList.add('hidden');
   }
 
@@ -10465,8 +10465,8 @@
   if ($('btn-dec-fs')) $('btn-dec-fs').onclick = () => {
     const scr = $('iptv-decoder-screen');
     if (!scr) return;
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    else if (scr.requestFullscreen) scr.requestFullscreen().catch(() => {});
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
+    else if (scr.requestFullscreen) scr.requestFullscreen().catch(() => { });
   };
   if ($('dec-epg-search-input')) $('dec-epg-search-input').oninput = decRenderEpgChannelList;
   document.querySelectorAll('#dec-epg-cats [data-dec-cat]').forEach((btn) => {
@@ -10901,7 +10901,7 @@
       try {
         const res = await apiFetch('/api/admin/iptv/scan/stop', { method: 'POST' }).then((r) => r.json());
         if (res && res.scan) applyAdminIptvScanUi(res.scan, { skipReload: true });
-      } catch (_) {}
+      } catch (_) { }
     };
   }
 
@@ -11133,7 +11133,7 @@
             renderScanSavedLists();
             refreshScanListSelector();
           }
-        } catch (_) {}
+        } catch (_) { }
       };
     });
   }
@@ -11274,7 +11274,7 @@
           seen.add(k);
           channels.push(ch);
         }
-      } catch (_) {}
+      } catch (_) { }
     });
     for (const ch of bankScanUi.extraChannels) {
       const k = scanChannelKey(ch);
@@ -11511,6 +11511,13 @@
   // =========================================================================
   const RELEASE_CHANGELOG = [
     {
+      version: '0.3.0-beta.29',
+      title: 'Poprawka startu interfejsu (stepper Squelch)',
+      items: [
+        { type: 'fix', text: 'Naprawiono błąd inicjalizacji interfejsu przy uruchamianiu aplikacji (mobSqSteppers ReferenceError) oraz ostrzeżenie meta mobile-web-app-capable.' },
+      ],
+    },
+    {
       version: '0.3.0-beta.28',
       title: 'Stepper Squelch (+ / −) na telefony, mobilny skaner list i odświeżone „Co nowego”',
       items: [
@@ -11667,7 +11674,7 @@
   function getEffectiveAppVersion() {
     if (state.appVersion) return state.appVersion;
     const first = RELEASE_CHANGELOG[0];
-    return first ? first.version : '0.3.0-beta.28';
+    return first ? first.version : '0.3.0-beta.29';
   }
 
   function renderWhatsNewModal(lastSeenVersion) {
@@ -11864,10 +11871,10 @@
     },
   };
 
-  const mobSqSteppers = {};
+  var mobSqSteppers = mobSqSteppers || {};
 
   function syncMobileSquelchStepper(inputId) {
-    const entry = mobSqSteppers[inputId];
+    const entry = mobSqSteppers && mobSqSteppers[inputId];
     if (!entry) return;
     const { input, cfg, valEl, unitEl, hintEl, readoutEl, plusBtn, minusBtn, offBtn } = entry;
     const min = Number(input.min);
