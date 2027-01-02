@@ -1327,6 +1327,9 @@ input[type="range"] { accent-color: var(--mandarin); cursor: pointer; }
 .map-list-card { flex: 1; }
 .map-scan-list { max-height: 440px; }
 .leaflet-container { background: #0b0c0f; font-family: var(--sans); color: var(--text); }
+.leaflet-container.osm-dark-tiles .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(85%);
+}
 .leaflet-control-attribution {
   background: rgba(16, 16, 18, 0.78) !important; color: #a1a1a6 !important;
   font-size: 10px !important; backdrop-filter: blur(8px);

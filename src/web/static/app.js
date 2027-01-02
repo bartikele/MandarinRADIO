@@ -295,10 +295,10 @@
     }
     if (!oobe.map) {
       const map = L.map(box, { zoomControl: true, attributionControl: true }).setView([52.069, 19.480], 6);
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-        subdomains: 'abcd',
-        maxZoom: 20,
-        attribution: '&copy; OpenStreetMap &copy; CARTO',
+      map.getContainer().classList.add('osm-dark-tiles');
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
       }).addTo(map);
       map.on('click', (e) => placeOobeMarker(e.latlng.lat, e.latlng.lng, false));
       oobe.map = map;
@@ -2541,7 +2541,7 @@
     });
   }
 
-  // ---- Interactive APRS.fi-Style RF Distance Map (OpenStreetMap / Dark / Topo via Leaflet) ----
+  // ---- Interactive APRS.fi-Style RF Distance Map (OpenStreetMap Dark / Light / Topo via Leaflet) ----
   function applyMapTileLayer(map, style) {
     if (!map || !window.L) return;
     if (state.mapTileLayer) {
@@ -2549,24 +2549,22 @@
       state.mapTileLayer = null;
     }
     const s = style || state.mapTileStyle || 'dark';
-    let url = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-    let attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> &copy; CARTO';
-    let maxZoom = 20;
-    let subdomains = 'abcd';
-    if (s === 'osm') {
-      url = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-      attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
-      maxZoom = 19;
-      subdomains = 'abc';
-    } else if (s === 'topo') {
+    let url = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+    let attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+    let maxZoom = 19;
+    let subdomains = 'abc';
+    if (s === 'topo') {
       url = 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png';
       attr = '&copy; OpenStreetMap &copy; OpenTopoMap';
       maxZoom = 17;
       subdomains = 'abc';
     }
+    const isDarkOsm = s === 'dark';
     state.mapTileLayer = L.tileLayer(url, { maxZoom, subdomains, attribution: attr }).addTo(map);
+    const container = map.getContainer();
+    if (container) container.classList.toggle('osm-dark-tiles', isDarkOsm);
     const box = $('rf-map-container');
-    if (box) box.classList.toggle('is-light-map', s !== 'dark');
+    if (box) box.classList.toggle('is-light-map', !isDarkOsm);
   }
 
   function ensureMapInit() {
@@ -11755,6 +11753,13 @@
   // =========================================================================
   const RELEASE_CHANGELOG = [
     {
+      version: '0.3.0-beta.31',
+      title: 'Ciemna mapa na oryginalnych kafelkach OpenStreetMap',
+      items: [
+        { type: 'imp', text: 'Przywrócono pełne kafelki OpenStreetMap (tile.openstreetmap.org) w trybie ciemnym zarówno na mapie RF, jak i w kreatorze lokalizacji QTH (zamiast CARTO), z zachowaniem oryginalnych kolorów markerów, tras RF i etykiet.' },
+      ],
+    },
+    {
       version: '0.3.0-beta.30',
       title: 'Darkmode mapy, optymalizacja logotypów & zasobów, Smart Auto-Cut BETA i EPG',
       items: [
@@ -11922,7 +11927,7 @@
   function getEffectiveAppVersion() {
     if (state.appVersion) return state.appVersion;
     const first = RELEASE_CHANGELOG[0];
-    return first ? first.version : '0.3.0-beta.30';
+    return first ? first.version : '0.3.0-beta.31';
   }
 
   function renderWhatsNewModal(lastSeenVersion) {
