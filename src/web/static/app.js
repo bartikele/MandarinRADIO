@@ -1787,8 +1787,10 @@
       if ($('btn-feedback-open')) $('btn-feedback-open').classList.toggle('hidden', !hasPerm('feat_feedback'));
       if ($('btn-iptv-decoder-mode')) $('btn-iptv-decoder-mode').classList.toggle('hidden', !hasPerm('feat_iptv'));
       document.querySelectorAll('[data-mode="iptv"]').forEach((b) => b.classList.toggle('hidden', !hasPerm('feat_iptv')));
+      if ($('bank-scanner-bar')) $('bank-scanner-bar').classList.toggle('hidden', !hasPerm('feat_scanner'));
       if ($('btn-scan-toggle')) $('btn-scan-toggle').classList.toggle('hidden', !hasPerm('feat_scanner'));
       if ($('btn-scan-manage')) $('btn-scan-manage').classList.toggle('hidden', !hasPerm('feat_scanner'));
+      if ($('btn-scan-manage-inline')) $('btn-scan-manage-inline').classList.toggle('hidden', !hasPerm('feat_scanner'));
       for (const id of ['btn-mob-scan-fm', 'btn-mob-scan-dab', 'btn-fm-scan', 'btn-dab-scan']) {
         if ($(id)) $(id).classList.toggle('hidden', !hasPerm('feat_fm_dab_scan'));
       }
@@ -5212,6 +5214,7 @@
     if (typeof rx.squelch_db === 'number') {
       $('ctl-squelch').value = rx.squelch_db;
       $('val-squelch').textContent = rx.squelch_db <= -118 ? 'OFF' : `${Math.round(rx.squelch_db)} dB`;
+      syncMobileSquelchStepper('ctl-squelch');
     }
     if (typeof rx.agc_enabled === 'boolean') $('ctl-agc').checked = rx.agc_enabled;
     if (typeof rx.nr_enabled === 'boolean') $('ctl-nr').checked = rx.nr_enabled;
@@ -6408,6 +6411,7 @@
     if ($('savech-sql') && $('savech-sql-val')) {
       const s = Number($('savech-sql').value);
       $('savech-sql-val').textContent = s <= -118 ? 'OFF' : `${s} dB`;
+      syncMobileSquelchStepper('savech-sql');
     }
   }
 
@@ -6940,6 +6944,7 @@
       const sq = Math.max(-120, Math.min(-20, Math.round(ch.squelch_db)));
       if ($('ctl-squelch')) $('ctl-squelch').value = sq;
       if ($('val-squelch')) $('val-squelch').textContent = sq <= -118 ? 'OFF' : `${sq} dB`;
+      syncMobileSquelchStepper('ctl-squelch');
       audioPayload.squelch_db = sq;
       hasAudioOverrides = true;
     }
@@ -7376,6 +7381,7 @@
     if ($('usr-cust-sql') && $('usr-cust-sql-val')) {
       const s = Number($('usr-cust-sql').value);
       $('usr-cust-sql-val').textContent = s <= -118 ? 'OFF' : `${s} dB`;
+      syncMobileSquelchStepper('usr-cust-sql');
     }
   }
 
@@ -8162,28 +8168,47 @@
       const db = Number($(`${prefix}-sq-db`) ? $(`${prefix}-sq-db`).value : -88);
       return { auto_squelch: false, snr_threshold_db: 4.5, squelch_db: db };
     }
-    const snr = Number(val.split(':')[1] || 4.5);
+    const snrInp = $(`${prefix}-sq-snr`);
+    const snrFromInp = snrInp ? Number(snrInp.value) : NaN;
+    const snr = Number.isFinite(snrFromInp) ? snrFromInp : Number(val.split(':')[1] || 4.5);
     return { auto_squelch: true, snr_threshold_db: snr, squelch_db: -88.0 };
   }
 
   function updateRecSquelchUi(prefix, isWfm) {
     const modeRow = $(`${prefix}-sq-mode-row`) || $(`${prefix}-sq-row`);
+    const snrMobRow = $(`${prefix}-sq-snr-mob-row`);
     const manRow = $(`${prefix}-sq-manual-row`);
     const modeSel = $(`${prefix}-sq-mode`);
     if (modeRow) modeRow.classList.toggle('hidden', !!isWfm);
     const isManual = !isWfm && modeSel && modeSel.value === 'manual';
+    if (snrMobRow) snrMobRow.classList.toggle('hidden', !!isWfm || isManual);
     if (manRow) manRow.classList.toggle('hidden', !isManual);
     const rng = $(`${prefix}-sq-db`);
     const lbl = $(`${prefix}-sq-db-val`);
     if (rng && lbl) lbl.textContent = `${rng.value} dBFS`;
+    const snrRng = $(`${prefix}-sq-snr`);
+    const snrLbl = $(`${prefix}-sq-snr-val`);
+    if (snrRng && snrLbl) snrLbl.textContent = `+${Number(snrRng.value).toFixed(1)} dB`;
+    syncMobileSquelchStepper(`${prefix}-sq-db`);
+    syncMobileSquelchStepper(`${prefix}-sq-snr`);
   }
 
   wireRecTimePicker('rec');
   wireRecTimePicker('qrec');
   if ($('rec-mode')) $('rec-mode').onchange = () => updateRecSquelchUi('rec', $('rec-mode').value === 'wfm');
-  if ($('rec-sq-mode')) $('rec-sq-mode').onchange = () => updateRecSquelchUi('rec', $('rec-mode') && $('rec-mode').value === 'wfm');
+  if ($('rec-sq-mode')) $('rec-sq-mode').onchange = () => {
+    const v = $('rec-sq-mode').value || '';
+    if (v.startsWith('auto:') && $('rec-sq-snr')) $('rec-sq-snr').value = v.split(':')[1] || '4.5';
+    updateRecSquelchUi('rec', $('rec-mode') && $('rec-mode').value === 'wfm');
+  };
+  if ($('rec-sq-snr')) $('rec-sq-snr').oninput = () => updateRecSquelchUi('rec', $('rec-mode') && $('rec-mode').value === 'wfm');
   if ($('rec-sq-db')) $('rec-sq-db').oninput = () => updateRecSquelchUi('rec', $('rec-mode') && $('rec-mode').value === 'wfm');
-  if ($('qrec-sq-mode')) $('qrec-sq-mode').onchange = () => updateRecSquelchUi('qrec', !!(quickRecChannel && quickRecChannel.mode === 'wfm'));
+  if ($('qrec-sq-mode')) $('qrec-sq-mode').onchange = () => {
+    const v = $('qrec-sq-mode').value || '';
+    if (v.startsWith('auto:') && $('qrec-sq-snr')) $('qrec-sq-snr').value = v.split(':')[1] || '4.5';
+    updateRecSquelchUi('qrec', !!(quickRecChannel && quickRecChannel.mode === 'wfm'));
+  };
+  if ($('qrec-sq-snr')) $('qrec-sq-snr').oninput = () => updateRecSquelchUi('qrec', !!(quickRecChannel && quickRecChannel.mode === 'wfm'));
   if ($('qrec-sq-db')) $('qrec-sq-db').oninput = () => updateRecSquelchUi('qrec', !!(quickRecChannel && quickRecChannel.mode === 'wfm'));
 
   function initDefaultRecordingWindow() {
@@ -11316,13 +11341,27 @@
       }
     };
   }
-  if ($('btn-scan-manage')) {
-    $('btn-scan-manage').onclick = () => {
-      renderScanSavedLists();
-      populateScanListEditor(null);
-      if ($('scan-list-modal')) $('scan-list-modal').classList.remove('hidden');
-    };
+  const openScanListManager = () => {
+    renderScanSavedLists();
+    populateScanListEditor(null);
+    if ($('scan-list-modal')) $('scan-list-modal').classList.remove('hidden');
+  };
+  if ($('btn-scan-manage')) $('btn-scan-manage').onclick = openScanListManager;
+  if ($('btn-scan-manage-inline')) $('btn-scan-manage-inline').onclick = openScanListManager;
+
+  function relocateBankScannerBar() {
+    const bar = $('bank-scanner-bar');
+    const mobSlot = $('mob-bank-scanner-slot');
+    const deskSlot = $('desk-bank-scanner-slot');
+    if (!bar || !mobSlot || !deskSlot) return;
+    const isMob = window.innerWidth <= 820;
+    const target = isMob ? mobSlot : deskSlot;
+    if (bar.parentElement !== target) {
+      target.appendChild(bar);
+    }
   }
+  relocateBankScannerBar();
+  window.addEventListener('resize', relocateBankScannerBar);
   if ($('btn-scan-modal-close')) $('btn-scan-modal-close').onclick = () => $('scan-list-modal')?.classList.add('hidden');
   if ($('btn-scan-cancel')) $('btn-scan-cancel').onclick = () => $('scan-list-modal')?.classList.add('hidden');
   if ($('btn-scan-new-list')) $('btn-scan-new-list').onclick = () => populateScanListEditor(null);
@@ -11472,19 +11511,28 @@
   // =========================================================================
   const RELEASE_CHANGELOG = [
     {
+      version: '0.3.0-beta.28',
+      title: 'Stepper Squelch (+ / −) na telefony, mobilny skaner list i odświeżone „Co nowego”',
+      items: [
+        { type: 'new', text: 'Pionowy, smukły stepper Squelch (+ / wartość / −) na telefonach zamiast suwaka — dostępny zarówno w odsłuchu na żywo, jak i przy planowaniu nagrywania (Auto SNR i ręczny próg dBFS) oraz w edycji kanałów.' },
+        { type: 'fix', text: 'Skaner list kanałów jest teraz w pełni dostępny na telefonach bezpośrednio pod listą kanałów wraz z przyciskiem zarządzania listami skanowania.' },
+        { type: 'imp', text: 'Dopasowano wygląd okna „Co nowego” do matowej, grafitowej estetyki OLED reszty aplikacji RadioServer.' },
+      ],
+    },
+    {
+      version: '0.3.0-beta.28',
+      title: 'Stepper Squelch (+ / −) na telefony, mobilny skaner list i odświeżone „Co nowego”',
+      items: [
+        { type: 'new', text: 'Pionowy, smukły stepper Squelch (+ / wartość / −) na telefonach zamiast suwaka — dostępny zarówno w odsłuchu na żywo, jak i przy planowaniu nagrywania (Auto SNR i ręczny próg dBFS) oraz w edycji kanałów.' },
+        { type: 'fix', text: 'Skaner list kanałów jest teraz w pełni dostępny na telefonach bezpośrednio pod listą kanałów wraz z przyciskiem zarządzania listami skanowania.' },
+        { type: 'imp', text: 'Dopasowano wygląd okna „Co nowego” do matowej, grafitowej estetyki OLED reszty aplikacji RadioServer.' },
+      ],
+    },
+    {
       version: '0.3.0-beta.27',
       title: 'Adaptacyjny squelch nagrywania, nowy wybór godzin i „Co nowego”',
       items: [
         { type: 'fix', text: 'Adaptacyjny squelch (Auto SNR) w nagrywaniu kanałów — na bieżąco mierzy szum tła i łapie nawet słabsze transmisje widoczne na wodospadzie, bez fałszywego blokowania.' },
-        { type: 'new', text: 'Nowy, przejrzysty wybór daty i godzin rozpoczęcia/zakończenia nagrywania z przyciskami Dziś / Jutro / Teraz, szybkim czasem trwania (+15m do +24h, Noc 22–06) i regulacją czułości squelch.' },
-        { type: 'new', text: 'Okno „Co nowego” po aktualizacji systemu — zapamiętuje ostatnią widzianą wersję użytkownika i wyświetla również przegapione aktualizacje na przewijanej liście.' },
-        { type: 'imp', text: 'Automatyczny bieżący rok w stopkach aplikacji (Mandarin © 2027+).' },
-      ],
-    },
-    {
-      version: '0.3.0-beta.26',
-      title: 'Wielu administratorów i szczegółowe uprawnienia (styl Discord)',
-      items: [
         { type: 'new', text: 'Możliwość nadawania i odbierania uprawnień Administratora istniejącym kontom (obsługa wielu administratorów z ochroną ostatniego admina).' },
         { type: 'new', text: 'Szczegółowy edytor permisji użytkownika (Zezwól / Domyślnie / Odmów) osobno dla każdej zakładki Ustawień i każdej funkcji aplikacji.' },
         { type: 'fix', text: 'Poprawiono licznik zapisanych kanałów na liście użytkowników (sumuje teraz wszystkie kanały z grup oraz zakładek).' },
@@ -11619,7 +11667,7 @@
   function getEffectiveAppVersion() {
     if (state.appVersion) return state.appVersion;
     const first = RELEASE_CHANGELOG[0];
-    return first ? first.version : '0.3.0-beta.27';
+    return first ? first.version : '0.3.0-beta.28';
   }
 
   function renderWhatsNewModal(lastSeenVersion) {
@@ -11658,7 +11706,6 @@
     }
 
     const unseenSet = new Set(unseenEntries.map((e) => e.version));
-    const tagLabel = { new: 'Nowość', fix: 'Poprawka', imp: 'Zmiana' };
 
     listEl.innerHTML = entries.map((rel, idx) => {
       const isUnseen = unseenSet.has(rel.version);
@@ -11666,11 +11713,9 @@
       const badgeHtml = isUnseen
         ? `<span class="wn-rel-badge is-new">${isCur ? 'NOWA' : 'PRZEGAPIONA'}</span>`
         : (isCur ? '<span class="wn-rel-badge is-cur">AKTUALNA</span>' : '');
-      const itemsHtml = (rel.items || []).map((it) => {
-        const cls = it.type === 'fix' ? 'is-fix' : (it.type === 'imp' ? 'is-imp' : 'is-new');
-        const lbl = tagLabel[it.type] || 'Zmiana';
-        return `<li class="wn-rel-item"><span class="wn-tag ${cls}">${lbl}</span><span>${escapeHtml(it.text)}</span></li>`;
-      }).join('');
+      const itemsHtml = (rel.items || []).map((it) => (
+        `<li class="wn-rel-item">${escapeHtml(it.text)}</li>`
+      )).join('');
       return `
         <article class="wn-release${isUnseen ? ' is-unseen' : ''}">
           <div class="wn-rel-head">
@@ -11753,6 +11798,200 @@
       }
     };
   }
+
+  // =========================================================================
+  // APPLE-STYLE VERTICAL SQUELCH STEPPER (+ / VALUE / -) FOR MOBILE PHONES
+  // =========================================================================
+  const MOB_SQ_STEPPER_CONFIGS = {
+    'ctl-squelch': {
+      title: 'Squelch',
+      unit: 'dB',
+      offAtMin: true,
+      offThreshold: -118,
+      hint: (v) => (v <= -118 ? 'Wyłączony — słyszysz pełny szum' : `Blokada szumów aktywna (${Math.round(v)} dB)`),
+      formatVal: (v) => (v <= -118 ? 'OFF' : String(Math.round(v))),
+      formatUnit: (v) => (v <= -118 ? 'WYŁ.' : 'dB'),
+    },
+    'rec-sq-snr': {
+      title: 'Czułość Auto SNR',
+      unit: 'dB',
+      offAtMin: false,
+      hint: (v) => `Nagrywa sygnały od +${Number(v).toFixed(1)} dB ponad szum tła`,
+      formatVal: (v) => `+${Number(v).toFixed(1)}`,
+      formatUnit: () => 'dB SNR',
+    },
+    'rec-sq-db': {
+      title: 'Ręczny próg Squelch',
+      unit: 'dBFS',
+      offAtMin: false,
+      hint: (v) => `Nagrywa powyżej stałego progu ${Math.round(v)} dBFS`,
+      formatVal: (v) => String(Math.round(v)),
+      formatUnit: () => 'dBFS',
+    },
+    'qrec-sq-snr': {
+      title: 'Czułość Auto SNR',
+      unit: 'dB',
+      offAtMin: false,
+      hint: (v) => `Nagrywa sygnały od +${Number(v).toFixed(1)} dB ponad szum tła`,
+      formatVal: (v) => `+${Number(v).toFixed(1)}`,
+      formatUnit: () => 'dB SNR',
+    },
+    'qrec-sq-db': {
+      title: 'Ręczny próg Squelch',
+      unit: 'dBFS',
+      offAtMin: false,
+      hint: (v) => `Nagrywa powyżej stałego progu ${Math.round(v)} dBFS`,
+      formatVal: (v) => String(Math.round(v)),
+      formatUnit: () => 'dBFS',
+    },
+    'usr-cust-sql': {
+      title: 'Squelch kanału',
+      unit: 'dB',
+      offAtMin: true,
+      offThreshold: -118,
+      hint: (v) => (v <= -118 ? 'Domyślnie wyłączony' : `Ustawi squelch na ${Math.round(v)} dB`),
+      formatVal: (v) => (v <= -118 ? 'OFF' : String(Math.round(v))),
+      formatUnit: (v) => (v <= -118 ? 'WYŁ.' : 'dB'),
+    },
+    'savech-sql': {
+      title: 'Squelch kanału',
+      unit: 'dB',
+      offAtMin: true,
+      offThreshold: -118,
+      hint: (v) => (v <= -118 ? 'Domyślnie wyłączony' : `Ustawi squelch na ${Math.round(v)} dB`),
+      formatVal: (v) => (v <= -118 ? 'OFF' : String(Math.round(v))),
+      formatUnit: (v) => (v <= -118 ? 'WYŁ.' : 'dB'),
+    },
+  };
+
+  const mobSqSteppers = {};
+
+  function syncMobileSquelchStepper(inputId) {
+    const entry = mobSqSteppers[inputId];
+    if (!entry) return;
+    const { input, cfg, valEl, unitEl, hintEl, readoutEl, plusBtn, minusBtn, offBtn } = entry;
+    const min = Number(input.min);
+    const max = Number(input.max);
+    const val = Number(input.value);
+    const isOff = !!(cfg.offAtMin && val <= (cfg.offThreshold ?? min));
+    valEl.textContent = cfg.formatVal(val);
+    unitEl.textContent = cfg.formatUnit(val);
+    hintEl.textContent = cfg.hint(val);
+    readoutEl.classList.toggle('is-off', isOff);
+    readoutEl.classList.toggle('is-active', !isOff);
+    plusBtn.disabled = val >= max - 1e-6;
+    minusBtn.disabled = val <= min + 1e-6;
+    if (offBtn) offBtn.classList.toggle('hidden', isOff);
+  }
+
+  function initMobileSquelchSteppers() {
+    document.querySelectorAll('.has-mob-sq-stepper[data-sq-for]').forEach((row) => {
+      const inputId = row.dataset.sqFor;
+      const input = $(inputId);
+      const cfg = MOB_SQ_STEPPER_CONFIGS[inputId];
+      if (!input || !cfg || mobSqSteppers[inputId]) return;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'mob-sq-stepper-wrap';
+      wrap.innerHTML = `
+        <div class="mob-sq-info">
+          <span class="mob-sq-title">${escapeHtml(cfg.title)}</span>
+          <span class="mob-sq-hint"></span>
+          ${cfg.offAtMin ? '<button type="button" class="mob-sq-quick-off hidden">Wyłącz (OFF)</button>' : ''}
+        </div>
+        <div class="mob-sq-capsule" role="group" aria-label="${escapeHtml(cfg.title)}">
+          <button type="button" class="mob-sq-btn is-plus" aria-label="Zwiększ">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <div class="mob-sq-readout">
+            <span class="mob-sq-val tnum"></span>
+            <span class="mob-sq-unit"></span>
+          </div>
+          <button type="button" class="mob-sq-btn is-minus" aria-label="Zmniejsz">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/></svg>
+          </button>
+        </div>`;
+      row.appendChild(wrap);
+
+      const valEl = wrap.querySelector('.mob-sq-val');
+      const unitEl = wrap.querySelector('.mob-sq-unit');
+      const hintEl = wrap.querySelector('.mob-sq-hint');
+      const readoutEl = wrap.querySelector('.mob-sq-readout');
+      const plusBtn = wrap.querySelector('.mob-sq-btn.is-plus');
+      const minusBtn = wrap.querySelector('.mob-sq-btn.is-minus');
+      const offBtn = wrap.querySelector('.mob-sq-quick-off');
+
+      mobSqSteppers[inputId] = { input, cfg, valEl, unitEl, hintEl, readoutEl, plusBtn, minusBtn, offBtn };
+
+      const applyStep = (dir, mult = 1) => {
+        const min = Number(input.min);
+        const max = Number(input.max);
+        const step = Number(input.step || 1);
+        const cur = Number(input.value);
+        // When stepping up from OFF (-120) on live squelch, jump cleanly to -115 so user feels immediate response
+        let next = cur + dir * step * mult;
+        if (cfg.offAtMin && dir > 0 && cur <= (cfg.offThreshold ?? min)) {
+          next = Math.min(max, Math.max(cur + step, -110));
+        }
+        next = Math.min(max, Math.max(min, Math.round(next / step) * step));
+        // Clean floating point noise for 0.5 steps
+        next = Math.round(next * 10) / 10;
+        if (Math.abs(next - cur) < 1e-6) return;
+        input.value = String(next);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        syncMobileSquelchStepper(inputId);
+      };
+
+      const bindHoldButton = (btn, dir) => {
+        let holdTimer = null;
+        let repeatTimer = null;
+        let ticks = 0;
+        const stopHold = () => {
+          if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+          if (repeatTimer) { clearInterval(repeatTimer); repeatTimer = null; }
+          ticks = 0;
+        };
+        btn.addEventListener('pointerdown', (e) => {
+          if (btn.disabled) return;
+          e.preventDefault();
+          applyStep(dir, 1);
+          stopHold();
+          holdTimer = setTimeout(() => {
+            repeatTimer = setInterval(() => {
+              ticks++;
+              applyStep(dir, ticks > 10 ? 2 : 1);
+            }, 85);
+          }, 340);
+        });
+        btn.addEventListener('pointerup', stopHold);
+        btn.addEventListener('pointercancel', stopHold);
+        btn.addEventListener('pointerleave', stopHold);
+        // Keyboard accessibility (Enter / Space)
+        btn.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            applyStep(dir, 1);
+          }
+        });
+      };
+
+      bindHoldButton(plusBtn, 1);
+      bindHoldButton(minusBtn, -1);
+
+      if (offBtn) {
+        offBtn.onclick = () => {
+          input.value = String(input.min);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          syncMobileSquelchStepper(inputId);
+        };
+      }
+
+      input.addEventListener('input', () => syncMobileSquelchStepper(inputId));
+      input.addEventListener('change', () => syncMobileSquelchStepper(inputId));
+      syncMobileSquelchStepper(inputId);
+    });
+  }
+  initMobileSquelchSteppers();
 
   renderFreqDigits();
   checkSession();

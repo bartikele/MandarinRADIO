@@ -448,7 +448,7 @@
     <footer class="rs-footer-bar">
       <div class="rs-footer-brand">
         <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.27 - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
+        <span id="rs-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.28 - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
       </div>
     </footer>
   </div>
@@ -694,6 +694,9 @@
             <div class="mode-desc" style="padding:10px">Brak zapisanych kanałów — użyj gwiazdki u góry, aby dodać stację.</div>
           </div>
         </div>
+
+        <!-- Mobile host slot for Channel Bank Scanner (automatically moved here on <=820px!) -->
+        <div id="mob-bank-scanner-slot" class="mob-scan-slot"></div>
 
         <!-- Quick Disclosure Drawer for Audio, Modulation, Effects & Decoders -->
         <div class="mob-quick-actions">
@@ -1139,7 +1142,7 @@
               <input id="ctl-audio-gain" type="range" min="0" max="24" step="1" value="0" />
               <span id="val-audio-gain" class="tnum">0 dB</span>
             </div>
-            <div class="slider-row">
+            <div class="slider-row has-mob-sq-stepper" data-sq-for="ctl-squelch">
               <label>Squelch</label>
               <input id="ctl-squelch" type="range" min="-120" max="-10" step="1" value="-120" />
               <span id="val-squelch" class="tnum">OFF</span>
@@ -1274,37 +1277,40 @@
             </div>
           </div>
 
-          <!-- Compact Normal-Mode Channel Bank Scanner Bar (PC & Mobile) -->
-          <div id="bank-scanner-bar" class="bank-scan-bar">
-            <div class="bank-scan-row">
-              <select id="scan-list-select" class="compact-sel bank-scan-sel" aria-label="Wybierz listę skanowania">
-                <option value="__fav__">★ Skanuj: Wszystkie Ulubione</option>
-              </select>
-              <button id="btn-scan-toggle" type="button" class="btn btn-sm btn-primary bank-scan-btn"><svg class="ico"><use href="#i-play"/></svg> <span id="btn-scan-toggle-lbl">Skanuj</span></button>
-            </div>
+          <!-- Compact Normal-Mode Channel Bank Scanner Bar (PC & Mobile via responsive slot) -->
+          <div id="desk-bank-scanner-slot">
+            <div id="bank-scanner-bar" class="bank-scan-bar">
+              <div class="bank-scan-row">
+                <select id="scan-list-select" class="compact-sel bank-scan-sel" aria-label="Wybierz listę skanowania">
+                  <option value="__fav__">★ Skanuj: Wszystkie Ulubione</option>
+                </select>
+                <button id="btn-scan-toggle" type="button" class="btn btn-sm btn-primary bank-scan-btn"><svg class="ico"><use href="#i-play"/></svg> <span id="btn-scan-toggle-lbl">Skanuj</span></button>
+                <button id="btn-scan-manage-inline" type="button" class="btn btn-sm mobile-only bank-scan-manage-mob" title="Twórz i edytuj listy skanowania"><svg class="ico"><use href="#i-list"/></svg> Listy</button>
+              </div>
 
-            <div id="bank-scanner-live" class="bank-scan-live hidden">
-              <div class="bank-scan-live-top">
-                <span id="scan-live-badge" class="bank-scan-badge is-scanning">SKANOWANIE…</span>
-                <strong id="scan-live-ch" class="bank-scan-ch tnum">—</strong>
-                <span id="scan-live-snr" class="pill tnum">SNR 0.0 dB</span>
-              </div>
-              <div class="bank-scan-live-sub">
-                <span id="scan-live-meta" class="mode-desc tnum">Kanał 0 / 0 • Trafień: 0</span>
-                <div class="bank-scan-live-acts">
-                  <button id="btn-scan-hold" type="button" class="btn btn-sm" title="Wstrzymaj skanowanie na tym kanale">Wstrzymaj</button>
-                  <button id="btn-scan-skip" type="button" class="btn btn-sm" title="Pomiń ten kanał w bieżącej sesji skanowania">Pomiń</button>
+              <div id="bank-scanner-live" class="bank-scan-live hidden">
+                <div class="bank-scan-live-top">
+                  <span id="scan-live-badge" class="bank-scan-badge is-scanning">SKANOWANIE…</span>
+                  <strong id="scan-live-ch" class="bank-scan-ch tnum">—</strong>
+                  <span id="scan-live-snr" class="pill tnum">SNR 0.0 dB</span>
                 </div>
-              </div>
-              <div class="bank-scan-live-sliders">
-                <label class="bank-scan-sl">
-                  <span>Próg ponad szum: <strong id="scan-live-snr-val" class="tnum">8 dB</strong></span>
-                  <input id="scan-live-snr-range" type="range" min="4" max="22" step="1" value="8" />
-                </label>
-                <label class="bank-scan-sl">
-                  <span>Podtrzymanie: <strong id="scan-live-hold-val" class="tnum">2.5 s</strong></span>
-                  <input id="scan-live-hold-range" type="range" min="0.5" max="10" step="0.5" value="2.5" />
-                </label>
+                <div class="bank-scan-live-sub">
+                  <span id="scan-live-meta" class="mode-desc tnum">Kanał 0 / 0 • Trafień: 0</span>
+                  <div class="bank-scan-live-acts">
+                    <button id="btn-scan-hold" type="button" class="btn btn-sm" title="Wstrzymaj skanowanie na tym kanale">Wstrzymaj</button>
+                    <button id="btn-scan-skip" type="button" class="btn btn-sm" title="Pomiń ten kanał w bieżącej sesji skanowania">Pomiń</button>
+                  </div>
+                </div>
+                <div class="bank-scan-live-sliders">
+                  <label class="bank-scan-sl">
+                    <span>Próg ponad szum: <strong id="scan-live-snr-val" class="tnum">8 dB</strong></span>
+                    <input id="scan-live-snr-range" type="range" min="4" max="22" step="1" value="8" />
+                  </label>
+                  <label class="bank-scan-sl">
+                    <span>Podtrzymanie: <strong id="scan-live-hold-val" class="tnum">2.5 s</strong></span>
+                    <input id="scan-live-hold-range" type="range" min="0.5" max="10" step="0.5" value="2.5" />
+                  </label>
+                </div>
               </div>
             </div>
           </div>
@@ -2204,7 +2210,7 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="title-with-ico"><svg class="ico rs-field-ico"><use href="#i-download"/></svg> Aktualizacja aplikacji RadioServer</h3>
-                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.27</span>
+                <span class="pill tnum" id="upd-cur-ver">v0.3.0-beta.28</span>
               </div>
               <div class="danger-zone-body">
                 <div class="danger-zone-desc">
@@ -2404,7 +2410,7 @@
                     <label>Wzmocnienie (<span id="usr-cust-gain-val" class="tnum">0 dB</span>)</label>
                     <input id="usr-cust-gain" type="range" min="0" max="24" step="1" value="0" />
                   </div>
-                  <div class="form-row">
+                  <div class="form-row has-mob-sq-stepper" data-sq-for="usr-cust-sql">
                     <label>Squelch (<span id="usr-cust-sql-val" class="tnum">OFF</span>)</label>
                     <input id="usr-cust-sql" type="range" min="-120" max="-20" value="-120" />
                   </div>
@@ -2486,7 +2492,11 @@
                     <option value="manual">Ręczny próg (dBFS)</option>
                   </select>
                 </div>
-                <div id="rec-sq-manual-row" class="form-row hidden">
+                <div id="rec-sq-snr-mob-row" class="form-row mob-only-sq-row has-mob-sq-stepper" data-sq-for="rec-sq-snr">
+                  <label>Czułość Auto SNR: <strong id="rec-sq-snr-val" class="tnum">+4.5 dB</strong></label>
+                  <input id="rec-sq-snr" type="range" min="2" max="16" step="0.5" value="4.5" />
+                </div>
+                <div id="rec-sq-manual-row" class="form-row hidden has-mob-sq-stepper" data-sq-for="rec-sq-db">
                   <label>Ręczny próg squelch: <strong id="rec-sq-db-val" class="tnum">-88 dBFS</strong></label>
                   <input id="rec-sq-db" type="range" min="-115" max="-35" step="1" value="-88" />
                 </div>
@@ -2684,7 +2694,7 @@
               <svg class="ico"><use href="#i-logout"/></svg>
               <span>Wyloguj</span>
             </button>
-            <div id="set-sidebar-ver" class="set-sidebar-ver tnum" role="button" tabindex="0" title="Kliknij, aby zobaczyć historię zmian (Co nowego)">v0.3.0-beta.27</div>
+            <div id="set-sidebar-ver" class="set-sidebar-ver tnum" role="button" tabindex="0" title="Kliknij, aby zobaczyć historię zmian (Co nowego)">v0.3.0-beta.28</div>
           </div>
         </aside>
       </div>
@@ -2721,7 +2731,11 @@
                 <option value="manual">Ręczny próg (dBFS)</option>
               </select>
             </div>
-            <div id="qrec-sq-manual-row" class="form-row hidden" style="grid-column:1 / -1">
+            <div id="qrec-sq-snr-mob-row" class="form-row mob-only-sq-row has-mob-sq-stepper" style="grid-column:1 / -1" data-sq-for="qrec-sq-snr">
+              <label>Czułość Auto SNR: <strong id="qrec-sq-snr-val" class="tnum">+4.5 dB</strong></label>
+              <input id="qrec-sq-snr" type="range" min="2" max="16" step="0.5" value="4.5" />
+            </div>
+            <div id="qrec-sq-manual-row" class="form-row hidden has-mob-sq-stepper" style="grid-column:1 / -1" data-sq-for="qrec-sq-db">
               <label>Ręczny próg squelch: <strong id="qrec-sq-db-val" class="tnum">-88 dBFS</strong></label>
               <input id="qrec-sq-db" type="range" min="-115" max="-35" step="1" value="-88" />
             </div>
@@ -2868,7 +2882,7 @@
                   <label>Wzmocnienie (<span id="savech-gain-val" class="tnum">0 dB</span>)</label>
                   <input id="savech-gain" type="range" min="0" max="24" step="1" value="0" />
                 </div>
-                <div class="form-row">
+                <div class="form-row has-mob-sq-stepper" data-sq-for="savech-sql">
                   <label>Squelch (<span id="savech-sql-val" class="tnum">OFF</span>)</label>
                   <input id="savech-sql" type="range" min="-120" max="-20" value="-120" />
                 </div>
@@ -3255,26 +3269,21 @@
       </div>
     </div>
 
-    <!-- WHAT'S NEW / RELEASE NOTES MODAL (Shown once per version per user, blurred backdrop, fixed height + bottom fade) -->
+    <!-- WHAT'S NEW / RELEASE NOTES MODAL (Native RadioServer OLED Graphite style) -->
     <div id="whats-new-modal" class="wn-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="wn-title">
       <div class="wn-dialog">
         <div class="wn-head">
           <div class="wn-head-left">
-            <div class="wn-icon-badge" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/>
-                <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>
-              </svg>
-            </div>
+            <img src="/logo.png" alt="Mandarin" class="wn-head-logo" decoding="async" />
             <div class="wn-head-titles">
               <div class="wn-title-row">
-                <h2 id="wn-title">Co nowego w RadioServer</h2>
-                <span id="wn-cur-ver" class="wn-ver-pill tnum">v0.3.0-beta.27</span>
+                <h2 id="wn-title">Co nowego</h2>
+                <span id="wn-cur-ver" class="wn-ver-pill tnum">v0.3.0-beta.28</span>
               </div>
-              <p id="wn-subtitle" class="wn-subtitle">Sprawdź najnowsze funkcje i poprawki w systemie.</p>
+              <p id="wn-subtitle" class="wn-subtitle">Historia zmian systemu RadioServer.</p>
             </div>
           </div>
-          <button id="btn-wn-close" type="button" class="wn-close-btn" aria-label="Zamknij">&times;</button>
+          <button id="btn-wn-close" type="button" class="oobe-icon-close" aria-label="Zamknij"><svg class="ico"><use href="#i-x"/></svg></button>
         </div>
 
         <div class="wn-body-wrap">
@@ -3286,10 +3295,9 @@
 
         <div class="wn-foot">
           <div class="wn-foot-meta">
-            <img src="/logo.png" alt="Mandarin" class="wn-foot-logo" decoding="async" />
-            <span>RadioServer <strong id="wn-foot-ver" class="tnum">V0.3.0-beta.27</strong> &bull; Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
+            <span>RadioServer <strong id="wn-foot-ver" class="tnum">V0.3.0-beta.28</strong> &bull; Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
           </div>
-          <button id="btn-wn-ok" type="button" class="rs-login-btn wn-ok-btn"><span class="rs-login-btn-label">OK, rozumiem</span></button>
+          <button id="btn-wn-ok" type="button" class="rs-login-btn wn-ok-btn"><span class="rs-login-btn-label">OK</span></button>
         </div>
       </div>
     </div>
@@ -3317,7 +3325,7 @@
       <footer class="rs-footer-bar sys-upd-footer">
         <div class="rs-footer-brand">
           <img src="/logo.png" alt="Mandarin" class="rs-footer-logo" decoding="async" />
-          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.27 - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
+          <span id="sys-upd-footer-ver" class="rs-footer-text">RadioServer V0.3.0-beta.28 - by Mandarin<sup>&copy;</sup> <span class="rs-copy-year">2027</span></span>
         </div>
       </footer>
     </div>
